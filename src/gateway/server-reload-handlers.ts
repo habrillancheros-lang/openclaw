@@ -531,11 +531,31 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
           "skipping channel reload (OPENCLAW_SKIP_CHANNELS=1 or OPENCLAW_SKIP_PROVIDERS=1)",
         );
       } else {
-        let cancelledByRestart = pluginReloadAborted;
-        if (!plan.reloadPlugins && !cancelledByRestart) {
-          cancelledByRestart = await waitForActiveWorkBeforeChannelReload(
-            channelsToRestart,
-            nextConfig,
+        if (!plan.reloadPlugins) {
+          await waitForActiveWorkBeforeChannelReload(channelsToRestart, nextConfig);
+        }
+        const restartChannel = async (name: ChannelKind) => {
+          if (plan.reloadPlugins && activePluginChannelsAfterReload?.has(name) === false) {
+            return;
+          }
+          params.logChannels.info(`restarting ${name} channel`);
+          if (!channelsStoppedBeforePluginReload.has(name)) {
+            await params.stopChannel(name, undefined, { manual: false });
+          }
+          await params.startChannel(name, undefined, { includeKnownAccounts: true });
+        };
+        const restartFailures = await collectChannelOperationFailures({
+          channels: channelsToRestart,
+          run: restartChannel,
+          onFailure: (channel, err) => {
+            params.logChannels.error(
+              `failed to restart ${channel} channel during hot reload: ${formatErrorMessage(err)}`,
+            );
+          },
+        });
+        if (restartFailures.length > 0) {
+          throw new Error(
+            `failed to restart channels during hot reload: ${restartFailures.join(", ")}`,
           );
         }
         if (cancelledByRestart) {
