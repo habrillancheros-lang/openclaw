@@ -1950,7 +1950,6 @@ export async function dispatchReplyFromConfig(
   const willUseCaptionedFinalTts =
     canCaptionFinalTts && captionedFinalTtsStatus?.autoMode !== "tagged";
 
-
   let normalizeReplyMediaPaths:
     | ReturnType<
         (typeof import("./reply-media-paths.runtime.js"))["createReplyMediaPathNormalizer"]
@@ -2696,6 +2695,7 @@ export async function dispatchReplyFromConfig(
       routedFinalCount: number;
       deliveredMedia: boolean;
       deliveredFinal: boolean;
+      dispatcherFinalOutcomeBefore?: { cancelled: number; failed: number };
     }> => {
       const abortSignal = options.abortSignal ?? getDispatchAbortSignal();
       const throwIfFinalDeliveryAborted = () => {
@@ -2833,6 +2833,10 @@ export async function dispatchReplyFromConfig(
       if (finalDeliveryCapture) {
         setReplyPayloadMetadata(normalizedPayload, { finalDeliveryCapture });
       }
+      // Capture outcome counts before the enqueue so a captioned-final caller can
+      // detect an async failure/cancel of this direct voice after settlement and
+      // recover the suppressed block text. sendFinalReply only proves admission.
+      const dispatcherFinalOutcomeBefore = getDispatcherFinalOutcomeCounts(dispatcher);
       const queuedFinal = dispatcher.sendFinalReply(normalizedPayload);
       if (queuedFinal && deliveredTranscriptMirror && finalOutcomeBefore) {
         // The common settle owner runs this after successful delivery or
@@ -2852,6 +2856,9 @@ export async function dispatchReplyFromConfig(
         routedFinalCount: 0,
         deliveredMedia: payloadHasMedia && queuedFinal,
         deliveredFinal: queuedFinal,
+        // Direct-dispatcher enqueue proves admission, not delivery: surface the
+        // pre-send counts so the captioned-final fallback can recover async failures.
+        dispatcherFinalOutcomeBefore: queuedFinal ? dispatcherFinalOutcomeBefore : undefined,
       };
     };
 
@@ -3944,6 +3951,36 @@ export async function dispatchReplyFromConfig(
     let deliveredFinalToUser = false;
     let attemptedFinalDelivery = false;
     let finalDeliveryFailed = false;
+    // Captioned-final mode suppresses the streamed block text so the final voice can
+    // carry it as a caption. A voice sent through the raw dispatcher only proves
+    // admission when sendFinalReply returns — the visible send (e.g. Telegram
+    // sendVoice) settles async and can still fail. This registers a post-settlement
+    // recovery (a sibling of the transcript-mirror settle task) that re-sends the
+    // accumulated block text as a text-only final when that voice failed/cancelled,
+    // so suppressed content is never silently dropped. It runs after waitForIdle
+    // inside settleReplyDispatcher, out of the reply hot path, so it never blocks
+    // completion the way an inline waitForIdle would (the deadlock removed in #99549).
+    const registerCaptionedFinalTextRecovery = (before: { cancelled: number; failed: number }) => {
+      const directiveFallbackText =
+        !deliveredAnyVisibleBlockText && cleanBlockTtsDirectiveText
+          ? resolveDirectiveOnlyTtsCaptionText(accumulatedBlockText)
+          : undefined;
+      const fallbackText = directiveFallbackText ?? accumulatedBlockText;
+      if (!fallbackText.trim()) {
+        return;
+      }
+      registerReplyDispatcherSettledTask(dispatcher, async () => {
+        const after = getDispatcherFinalOutcomeCounts(dispatcher);
+        // The captioned voice reached the user; its caption already carried the text.
+        if (!(after.cancelled > before.cancelled || after.failed > before.failed)) {
+          return;
+        }
+        dispatcher.sendFinalReply({ text: fallbackText });
+        // Re-drain so the recovery text flushes before settle completes; the enqueue
+        // extends the same send chain waitForIdle returns.
+        await dispatcher.waitForIdle();
+      });
+    };
     // Explicit command turns (native or authorized text-slash like /compact) are
     // user-initiated, so a marked terminal reply for the command bypasses
     // room_event suppression. Ambient marked notices (no CommandTurn) stay
@@ -3994,6 +4031,17 @@ export async function dispatchReplyFromConfig(
       deliveredFinalTtsMedia = finalReply.deliveredMedia || deliveredFinalTtsMedia;
       deliveredFinalToUser = finalReply.deliveredFinal || deliveredFinalToUser;
       routedFinalCount += finalReply.routedFinalCount;
+      // A captioned final voice delivered through the raw dispatcher is only admitted
+      // here, not confirmed delivered. Recover the suppressed block text if it fails
+      // async (dispatcherFinalOutcomeBefore is set only on the direct-dispatcher path;
+      // the routed path already knows delivery synchronously).
+      if (
+        willUseCaptionedFinalTts &&
+        finalReply.deliveredMedia &&
+        finalReply.dispatcherFinalOutcomeBefore
+      ) {
+        registerCaptionedFinalTextRecovery(finalReply.dispatcherFinalOutcomeBefore);
+      }
       if (!finalReply.queuedFinal && finalReply.routedFinalCount === 0) {
         finalDeliveryFailed = true;
       }
@@ -4089,9 +4137,18 @@ export async function dispatchReplyFromConfig(
             } else {
               throwIfDispatchOperationAborted();
               markInboundDedupeReplayUnsafe();
+              const ttsOutcomeBefore = getDispatcherFinalOutcomeCounts(dispatcher);
               const didQueue = dispatcher.sendFinalReply(normalizedTtsPayload);
               queuedFinal = didQueue || queuedFinal;
+              // sendFinalReply only enqueues; the synthesized voice settles async and
+              // can still fail. Optimistically suppress the inline text fallback and
+              // register a post-settlement recovery that re-sends the block text if the
+              // voice fails/cancels — matching the direct-final recovery, and keeping the
+              // reply operation off waitForIdle (the deadlock removed in #99549).
               ttsMediaDelivered = didQueue;
+              if (didQueue) {
+                registerCaptionedFinalTextRecovery(ttsOutcomeBefore);
+              }
             }
           }
         } catch (err) {
