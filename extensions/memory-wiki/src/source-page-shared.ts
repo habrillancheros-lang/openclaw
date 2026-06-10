@@ -11,13 +11,48 @@ import {
 import { writeGuardedVaultPage } from "./vault-page-write.js";
 
 type ImportedSourceState = Parameters<typeof shouldSkipImportedSourceWrite>[0]["state"];
-type VaultRoot = Awaited<ReturnType<typeof fsRoot>>;
+type ImportedSourceVault = Awaited<ReturnType<typeof fsRoot>>;
+type WriteImportedSourcePageParams = {
+  vaultRoot: string;
+  syncKey: string;
+  sourcePath: string;
+  sourceUpdatedAtMs: number;
+  sourceSize: number;
+  renderFingerprint: string;
+  pagePath: string;
+  group: MemoryWikiImportedSourceGroup;
+  state: ImportedSourceState;
+  buildRendered: (raw: string, updatedAt: string) => string;
+};
+
+const IMPORTED_SOURCE_PAGE_PATH_MISMATCH_RETRIES = 2;
+
+function isPathMismatchError(error: unknown): error is FsSafeError {
+  return error instanceof FsSafeError && error.code === "path-mismatch";
+}
 
 function isUnreadableImportedSourcePage(error: unknown): boolean {
   return error instanceof FsSafeError && (error.code === "not-file" || error.code === "hardlink");
 }
 
-async function readExistingImportedSourcePage(vault: VaultRoot, pagePath: string): Promise<string> {
+function wrapImportedSourcePageFsSafeError(error: FsSafeError, pagePath: string): Error {
+  if (error.code === "symlink" || error.code === "path-alias") {
+    return new Error(`Refusing to write imported source page through symlink: ${pagePath}`, {
+      cause: error,
+    });
+  }
+  return new Error(
+    `Refusing to write imported source page (${error.code}): ${pagePath}: ${error.message}`,
+    {
+      cause: error,
+    },
+  );
+}
+
+async function readExistingImportedSourcePage(
+  vault: ImportedSourceVault,
+  pagePath: string,
+): Promise<string> {
   let readError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -32,20 +67,8 @@ async function readExistingImportedSourcePage(vault: VaultRoot, pagePath: string
   throw readError;
 }
 
-export async function writeImportedSourcePage(params: {
-  vaultRoot: string;
-  syncKey: string;
-  sourcePath: string;
-  sourceUpdatedAtMs: number;
-  sourceSize: number;
-  renderFingerprint: string;
-  pagePath: string;
-  group: MemoryWikiImportedSourceGroup;
-  state: ImportedSourceState;
-  buildRendered: (raw: string, updatedAt: string) => string;
-}): Promise<{ pagePath: string; changed: boolean; created: boolean }> {
-  const vault = await fsRoot(params.vaultRoot);
-  const pageStat = await vault.stat(params.pagePath).catch((error: unknown) => {
+async function statImportedSourcePage(vault: ImportedSourceVault, pagePath: string) {
+  return await vault.stat(pagePath).catch((error: unknown) => {
     if (
       error instanceof FsSafeError &&
       (error.code === "not-found" || error.code === "path-alias")
@@ -54,6 +77,13 @@ export async function writeImportedSourcePage(params: {
     }
     throw error;
   });
+}
+
+async function writeImportedSourcePageOnce(
+  vault: ImportedSourceVault,
+  params: WriteImportedSourcePageParams,
+): Promise<{ pagePath: string; changed: boolean; created: boolean }> {
+  const pageStat = await statImportedSourcePage(vault, params.pagePath);
   const created = !pageStat;
   const updatedAt = timestampMsToIsoString(params.sourceUpdatedAtMs) ?? new Date().toISOString();
   const shouldSkip = await shouldSkipImportedSourceWrite({
@@ -97,4 +127,24 @@ export async function writeImportedSourcePage(params: {
     },
   });
   return { pagePath: params.pagePath, changed: existing !== nextRendered, created };
+}
+
+export async function writeImportedSourcePage(
+  params: WriteImportedSourcePageParams,
+): Promise<{ pagePath: string; changed: boolean; created: boolean }> {
+  const vault = await fsRoot(params.vaultRoot);
+  for (let attempt = 0; attempt <= IMPORTED_SOURCE_PAGE_PATH_MISMATCH_RETRIES; attempt += 1) {
+    try {
+      return await writeImportedSourcePageOnce(vault, params);
+    } catch (error) {
+      if (isPathMismatchError(error) && attempt < IMPORTED_SOURCE_PAGE_PATH_MISMATCH_RETRIES) {
+        continue;
+      }
+      if (error instanceof FsSafeError) {
+        throw wrapImportedSourcePageFsSafeError(error, params.pagePath);
+      }
+      throw error;
+    }
+  }
+  throw new Error("Imported source page write retry loop exited unexpectedly");
 }
