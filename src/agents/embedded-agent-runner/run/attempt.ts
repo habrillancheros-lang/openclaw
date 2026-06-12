@@ -1402,6 +1402,10 @@ export async function runEmbeddedAttempt(
                     params.replyOperation?.acceptedSteeredInboundAudio === true,
                 }
               : {}),
+            isFallbackRun: params.isFallback === true,
+            completionAnnounceTriggered:
+              params.inputProvenance?.kind === "inter_session" &&
+              params.inputProvenance.sourceTool === "subagent_announce",
             includeCoreTools: toolConstructionPlan.includeCoreTools,
             includeToolSearchControls: toolSearchControlsEnabledForRun,
             toolSearchCatalogExecutor: (toolParams) => {
