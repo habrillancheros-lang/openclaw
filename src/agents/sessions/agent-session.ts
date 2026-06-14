@@ -34,6 +34,7 @@ import type {
   TextContent,
 } from "../../llm/types.js";
 import { isRetryableAssistantError } from "../../llm/utils/retry.js";
+import { isCompactionTimeoutResultAccepted } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import type {
   Agent,
   AgentEvent,
@@ -335,7 +336,7 @@ function estimateMessagesFromContent(messages: AgentMessage[]): number {
 }
 
 function isCompactionTimeoutAbortReason(reason: unknown): boolean {
-  return reason instanceof Error && reason.name === "CompactionTimeoutError";
+  return isCompactionTimeoutResultAccepted(reason);
 }
 
 // ============================================================================
