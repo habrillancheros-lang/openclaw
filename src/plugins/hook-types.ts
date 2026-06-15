@@ -456,6 +456,7 @@ export type PluginHookAfterCompactionEvent = {
   sessionFile?: string;
   /** Physical session generation replaced by this compaction, when it rotated. */
   previousSessionId?: string;
+  reason?: string;
 };
 
 export type PluginHookInboundClaimResult = {
