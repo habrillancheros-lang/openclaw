@@ -2998,7 +2998,10 @@ async function runAgentTurnWithFallbackInternal(
 
         if (preservedPromptError) {
           err = preservedPromptError;
-        } else {
+        } else if (
+          !isReplyOperationRestartAbort(params.replyOperation) &&
+          !isReplyOperationUserAbort(params.replyOperation)
+        ) {
           params.replyOperation?.fail("run_failed", err);
           const text = params.isHeartbeat
             ? HEARTBEAT_EXTERNAL_RUN_FAILURE_TEXT
@@ -3015,6 +3018,13 @@ async function runAgentTurnWithFallbackInternal(
             }),
           };
         }
+        // Abort ownership wins: when a gateway restart or user stop already
+        // aborted the reply operation, a takeover error thrown during cleanup
+        // must not clobber the established lifecycle outcome with resend
+        // guidance. Fall through so the isReplyOperationRestartAbort /
+        // isReplyOperationUserAbort checks below emit the restart text /
+        // silent token. The classification between here and those checks has
+        // no early return and reads replyOperation.result, not err.
       }
 
       const message = formatErrorMessage(err);
