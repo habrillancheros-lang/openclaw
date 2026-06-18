@@ -26,6 +26,8 @@ import {
 } from "../agents/tools/sessions-helpers.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
+import { getFollowupQueueDepth } from "../auto-reply/reply/queue/enqueue.js";
+import { resolveQueueSettings } from "../auto-reply/reply/queue/settings-runtime.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import { toAgentModelListLike } from "../config/model-input.js";
 import type { SessionEntry } from "../config/sessions.js";
@@ -56,11 +58,12 @@ import {
   shouldUseCodexSyntheticUsageForRuntime,
 } from "./codex-synthetic-usage.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
+import { buildStatusMessage } from "./status-message.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
 // Status text assembly gathers runtime/model/session/task facts, then delegates
-// final formatting to status-message.runtime through lazy imports.
+// final formatting to the statically imported buildStatusMessage.
 const USAGE_OAUTH_ONLY_PROVIDERS = new Set([
   "anthropic",
   "github-copilot",
@@ -100,23 +103,50 @@ export function resolveStatusChannelFeatureLine(params: {
     : "Telegram rich messages: off · set channels.telegram.richMessages=true for tables/details/rich media";
 }
 
-const loadStatusMessageRuntime = createLazyPromise(
-  () =>
-    import("./status-message.runtime.js").then((module) => module.loadStatusMessageRuntimeModule()),
-  { cacheRejections: true },
-);
-const loadAgentHarnessSelectionRuntime = createLazyRuntimeModule(
-  () => import("../agents/harness/selection.js"),
-);
-const loadStatusSubagentsRuntime = createLazyRuntimeModule(
-  () => import("./status-subagents.runtime.js"),
-);
+let agentHarnessSelectionRuntimePromise: Promise<
+  typeof import("../agents/harness/selection.js")
+> | null = null;
+let statusSubagentsRuntimePromise: Promise<typeof import("./status-subagents.runtime.js")> | null =
+  null;
+let statusPluginHealthRuntimePromise: Promise<
+  typeof import("./status-plugin-health.runtime.js")
+> | null = null;
 
-const loadStatusQueueRuntime = createLazyRuntimeModule(() => import("./status-queue.runtime.js"));
+function loadAgentHarnessSelectionRuntime(): Promise<
+  typeof import("../agents/harness/selection.js") | undefined
+> {
+  if (!agentHarnessSelectionRuntimePromise) {
+    agentHarnessSelectionRuntimePromise = import("../agents/harness/selection.js").catch(() => {
+      agentHarnessSelectionRuntimePromise = null;
+      return undefined as any;
+    });
+  }
+  return agentHarnessSelectionRuntimePromise;
+}
 
-const loadStatusPluginHealthRuntime = createLazyRuntimeModule(
-  () => import("./status-plugin-health.runtime.js"),
-);
+function loadStatusSubagentsRuntime(): Promise<
+  typeof import("./status-subagents.runtime.js") | undefined
+> {
+  if (!statusSubagentsRuntimePromise) {
+    statusSubagentsRuntimePromise = import("./status-subagents.runtime.js").catch(() => {
+      statusSubagentsRuntimePromise = null;
+      return undefined as any;
+    });
+  }
+  return statusSubagentsRuntimePromise;
+}
+
+function loadStatusPluginHealthRuntime(): Promise<
+  typeof import("./status-plugin-health.runtime.js") | undefined
+> {
+  if (!statusPluginHealthRuntimePromise) {
+    statusPluginHealthRuntimePromise = import("./status-plugin-health.runtime.js").catch(() => {
+      statusPluginHealthRuntimePromise = null;
+      return undefined as any;
+    });
+  }
+  return statusPluginHealthRuntimePromise;
+}
 
 // Context lookup stays synchronous/non-refreshing so status output does not
 // trigger provider/catalog IO while rendering a command response.
@@ -214,8 +244,8 @@ async function resolveStatusHarnessId(params: {
   sessionEntry?: SessionEntry;
 }): Promise<string | undefined> {
   try {
-    const { selectAgentHarness } = await loadAgentHarnessSelectionRuntime();
-    const selected = selectAgentHarness({
+    const { selectAgentHarness } = (await loadAgentHarnessSelectionRuntime()) ?? {};
+    const selected = selectAgentHarness?.({
       provider: params.provider,
       modelId: params.model,
       config: params.cfg,
@@ -223,7 +253,7 @@ async function resolveStatusHarnessId(params: {
       sessionKey: params.sessionKey,
       agentHarnessId: params.sessionEntry?.agentHarnessId,
     });
-    const id = normalizeOptionalLowercaseString(selected.id);
+    const id = normalizeOptionalLowercaseString(selected?.id);
     return id || undefined;
   } catch {
     // Harness selection is nice-to-have for display. Status should still render
@@ -276,8 +306,8 @@ function buildStatusUptimeLine(): string {
 
 async function resolveRuntimePluginHealthLine(): Promise<string | undefined> {
   try {
-    const { collectRuntimePluginHealthSnapshot } = await loadStatusPluginHealthRuntime();
-    return formatCompactPluginHealthLine(collectRuntimePluginHealthSnapshot());
+    const { collectRuntimePluginHealthSnapshot } = (await loadStatusPluginHealthRuntime()) ?? {};
+    return formatCompactPluginHealthLine(collectRuntimePluginHealthSnapshot?.() ?? ({} as any));
   } catch {
     return "⚠️ Plugins: health unavailable";
   }
@@ -493,11 +523,6 @@ export async function buildStatusText(params: BuildStatusTextParams): Promise<st
       usageLine = null;
     }
   }
-  const queueRuntime = await loadStatusQueueRuntime().catch(() => undefined);
-  const { getFollowupQueueDepth, resolveQueueSettings } = queueRuntime ?? {
-    getFollowupQueueDepth: () => 0,
-    resolveQueueSettings: () => ({ mode: "steer", debounceMs: 0, cap: 0, dropPolicy: "old" }),
-  };
   const queueSettings = resolveQueueSettings({
     cfg,
     channel: statusChannel,
@@ -567,11 +592,7 @@ export async function buildStatusText(params: BuildStatusTextParams): Promise<st
     statusAccountId: params.statusAccountId,
     sessionEntry,
   });
-  const statusMessageModule = await loadStatusMessageRuntime().catch(() => undefined);
   await waitForContextWindowCacheLoad();
-  const { buildStatusMessage } = statusMessageModule ?? {
-    buildStatusMessage: () => "⚠️ Status message unavailable",
-  };
   const explicitThinkingDefault =
     (agentConfig?.thinkingDefault as ThinkLevel | undefined) ??
     (agentDefaults.thinkingDefault as ThinkLevel | undefined);
