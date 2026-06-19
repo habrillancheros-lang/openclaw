@@ -181,7 +181,7 @@ function logLineHttpError(err: unknown, context: string): void {
   };
   if (typeof body === "string") {
     const summary = status ? `${status} ${statusText ?? ""}`.trim() : "unknown status";
-    warn(`line: ${context} failed (${summary}): ${body}`);
+    logVerbose(`line: ${context} failed (${summary}): ${body}`);
   }
 }
 
