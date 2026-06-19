@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildStatusText, resolveStatusChannelFeatureLine } from "./status-text.js";
+import type { BuildStatusTextParams } from "./status-text.types.js";
 
 function minimalBuildStatusTextParams(
-  overrides?: Partial<Parameters<typeof buildStatusText>[0]>,
-): Parameters<typeof buildStatusText>[0] {
+  overrides?: Partial<BuildStatusTextParams>,
+): BuildStatusTextParams {
   return {
     cfg: {},
     sessionEntry: { sessionId: "retry-test", updatedAt: 0 },
