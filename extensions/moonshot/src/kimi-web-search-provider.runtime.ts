@@ -248,6 +248,14 @@ async function runKimiSearch(params: {
         res,
       ): Promise<{ done: true; content: string; citations: string[] } | { done: false }> => {
         if (!res.ok) {
+          if (res.status === 401) {
+            throw new Error(
+              "Kimi API error (401): Invalid Authentication. " +
+                "Verify that the base URL region matches your API key " +
+                "(api.moonshot.ai for international keys, api.moonshot.cn for China keys). " +
+                "Set plugins.entries.moonshot.config.webSearch.baseUrl explicitly for custom proxies.",
+            );
+          }
           throw await createProviderHttpError(res, "Kimi API error");
         }
 
