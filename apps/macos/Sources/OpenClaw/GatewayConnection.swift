@@ -5,6 +5,8 @@ import OpenClawProtocol
 import OSLog
 
 private let gatewayConnectionLogger = Logger(subsystem: "ai.openclaw", category: "gateway.connection")
+private let defaultChatSendAgentTimeoutMs = 300_000
+private let defaultChatSendRequestTimeoutMs = 30_000
 
 enum GatewayAgentChannel: String, Codable, CaseIterable {
     case last
@@ -779,7 +781,7 @@ extension GatewayConnection {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
-        timeoutMs: Int = 30000,
+        timeoutMs: Int = defaultChatSendAgentTimeoutMs,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -821,12 +823,15 @@ extension GatewayConnection {
             let data = try await request(
                 method: Method.chatSend.rawValue,
                 params: params,
-                timeoutMs: Double(timeoutMs),
+                timeoutMs: Double(defaultChatSendRequestTimeoutMs),
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
             return try self.decoder.decode(OpenClawChatSendResponse.self, from: data)
         }
-        return try await self.requestDecoded(method: .chatSend, params: params, timeoutMs: Double(timeoutMs))
+        return try await self.requestDecoded(
+            method: .chatSend,
+            params: params,
+            timeoutMs: Double(defaultChatSendRequestTimeoutMs))
     }
 
     func chatAbort(sessionKey: String, runId: String) async throws -> Bool {
