@@ -14,6 +14,7 @@ import {
   XMLISH_FUNCTION_CALLS_OPEN_RE,
   XMLISH_INVOKE_CLOSE_RE,
   XMLISH_INVOKE_OPEN_RE,
+  XMLISH_INVOKE_SELF_CLOSE_RE,
   XMLISH_PARAMETER_CLOSE_RE,
   XMLISH_PARAMETER_OPEN_RE,
   xmlishParameterName,
@@ -64,6 +65,9 @@ type PlainTextToolCallOpening = {
   // kind closes with `</function>`.
   kind: "bracket" | "harmony" | "tool-bracket" | "xml-function" | "xml-invoke";
   name: string;
+  // A self-closing invoke (`<invoke name="x"/>`) already closed at the open tag;
+  // only an optional `</function_calls>` wrapper close may still follow.
+  selfClosed?: boolean;
 };
 
 function parseBracketOpening(text: string, start: number): PlainTextToolCallOpening | null {
@@ -160,6 +164,15 @@ function parseXmlishInvokeOpening(text: string, start: number): PlainTextToolCal
   const wrapperMatch = XMLISH_FUNCTION_CALLS_OPEN_RE.exec(text.slice(cursor));
   if (wrapperMatch) {
     cursor = skipWhitespace(text, cursor + wrapperMatch[0].length);
+  }
+  const selfCloseMatch = XMLISH_INVOKE_SELF_CLOSE_RE.exec(text.slice(cursor));
+  if (selfCloseMatch?.[1]) {
+    return {
+      end: cursor + selfCloseMatch[0].length,
+      kind: "xml-invoke",
+      name: stripXmlishAttributeQuotes(selfCloseMatch[1]),
+      selfClosed: true,
+    };
   }
   const invokeMatch = XMLISH_INVOKE_OPEN_RE.exec(text.slice(cursor));
   if (!invokeMatch?.[1]) {
@@ -362,6 +375,20 @@ function findXmlishInvokeClose(
   return { closeStart, end };
 }
 
+// A self-closing invoke (`<invoke name="x"/>`) already closed at the open tag, so no
+// `</invoke>` follows; only an optional `</function_calls>` wrapper close may remain.
+// Reports `closeStart` like the other close finders so the trailing-byte budget applies.
+function findSelfClosedXmlishInvokeClose(
+  text: string,
+  start: number,
+): { closeStart: number; end: number } {
+  const wrapperCursor = skipWhitespace(text, start);
+  const wrapperClose = XMLISH_FUNCTION_CALLS_CLOSE_RE.exec(text.slice(wrapperCursor));
+  return wrapperClose
+    ? { closeStart: wrapperCursor, end: wrapperCursor + wrapperClose[0].length }
+    : { closeStart: start, end: start };
+}
+
 // Attribute-dialect invokes close with `</invoke>`; every other xmlish opening closes
 // with `</function>`. Both report `closeStart` so callers apply one trailing-byte budget
 // check regardless of dialect.
@@ -370,6 +397,10 @@ function findXmlishToolCallClose(
   start: number,
   opening: PlainTextToolCallOpening,
 ): { closeStart: number; end: number } | null {
+  if (opening.selfClosed) {
+    // Already closed at the open tag; only an optional wrapper close may follow.
+    return findSelfClosedXmlishInvokeClose(text, start);
+  }
   return opening.kind === "xml-invoke"
     ? findXmlishInvokeClose(text, start)
     : findXmlishFunctionClose(text, start);
@@ -381,18 +412,15 @@ function parseXmlishPlainTextToolCallBlockEndAt(text: string, start: number): nu
     return null;
   }
 
+  // 0-param/self-closing invokes are strippable here; promotion is gated
+  // separately in parseXmlishPlainTextToolCallBlockAt so they are never executed.
   let cursor = opening.end;
-  let hasParameters = false;
   while (true) {
     const parameter = findXmlishParameterBlock(text, cursor);
     if (!parameter) {
       break;
     }
-    hasParameters = true;
     cursor = parameter.end;
-  }
-  if (!hasParameters && opening.kind !== "xml-function") {
-    return null;
   }
   const close = findXmlishToolCallClose(text, cursor, opening);
   return close?.end ?? (opening.kind === "tool-bracket" ? cursor : null);
