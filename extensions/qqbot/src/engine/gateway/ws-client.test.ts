@@ -19,6 +19,7 @@ vi.mock("ws", () => ({
 
 type CreateQQWSClient = typeof import("./ws-client.js").createQQWSClient;
 let createQQWSClient: CreateQQWSClient;
+let qqbotGatewayMaxPayloadBytes: number;
 let priorProxyEnv: Partial<Record<ProxyEnvKey, string | undefined>> = {};
 
 beforeAll(async () => {
@@ -33,7 +34,9 @@ beforeAll(async () => {
       ),
     ),
   }));
-  ({ createQQWSClient } = await import("./ws-client.js"));
+  const wsClient = await import("./ws-client.js");
+  createQQWSClient = wsClient.createQQWSClient;
+  qqbotGatewayMaxPayloadBytes = wsClient.QQBOT_GATEWAY_MAX_PAYLOAD_BYTES;
 });
 
 function expectWebSocketCtorCall(expected: unknown[]): void {
@@ -77,6 +80,7 @@ describe("createQQWSClient", () => {
       "wss://qq.example.test/ws",
       {
         headers: { "User-Agent": "openclaw-qqbot-test" },
+        maxPayload: qqbotGatewayMaxPayloadBytes,
       },
     ]);
   });
@@ -96,6 +100,7 @@ describe("createQQWSClient", () => {
       {
         agent: { proxied: true },
         headers: { "User-Agent": "openclaw-qqbot-test" },
+        maxPayload: qqbotGatewayMaxPayloadBytes,
       },
     ]);
   });
@@ -115,6 +120,7 @@ describe("createQQWSClient", () => {
       {
         agent: { proxied: true },
         headers: { "User-Agent": "openclaw-qqbot-test" },
+        maxPayload: qqbotGatewayMaxPayloadBytes,
       },
     ]);
   });
@@ -134,6 +140,7 @@ describe("createQQWSClient", () => {
       {
         agent: { proxied: true },
         headers: { "User-Agent": "openclaw-qqbot-test" },
+        maxPayload: qqbotGatewayMaxPayloadBytes,
       },
     ]);
   });
