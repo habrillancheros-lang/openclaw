@@ -368,14 +368,40 @@ export async function mirrorCodexAppServerTranscript(params: {
       update: {
         ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
-        message: update.message,
-        messageId: update.messageId,
-        messageSeq: update.messageSeq,
+        ...buildMirrorTranscriptPublishedUpdate(update),
       },
     });
   }
 
   return { userMessagesPresent };
+}
+
+function buildMirrorTranscriptPublishedUpdate(update: {
+  messageId: string;
+  message: AgentMessage;
+  messageSeq: number;
+}): {
+  message?: AgentMessage;
+  messageId: string;
+  messageSeq: number;
+} {
+  // Tool results must remain in the JSONL transcript, but live inline updates
+  // are consumed by display/delivery paths that expect user-visible messages.
+  return {
+    ...(isInlineMirrorTranscriptUpdateMessage(update.message) ? { message: update.message } : {}),
+    messageId: update.messageId,
+    messageSeq: update.messageSeq,
+  };
+}
+
+function isInlineMirrorTranscriptUpdateMessage(message: AgentMessage): boolean {
+  switch (message.role) {
+    case "user":
+    case "assistant":
+      return true;
+    default:
+      return false;
+  }
 }
 
 function resolveCodexMirrorTranscriptTarget(params: {
