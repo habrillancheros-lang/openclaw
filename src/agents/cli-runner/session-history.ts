@@ -131,10 +131,14 @@ function coerceSenderLabel(value: unknown): string | undefined {
 /** Resolves a sender field from the message, checking top-level first then
  *  the `__openclaw` envelope (used by durable sender metadata persistence). */
 function resolveSenderField(message: unknown, field: string): unknown {
-  if (!message || typeof message !== "object") return undefined;
+  if (!message || typeof message !== "object") {
+    return undefined;
+  }
   const msg = message as Record<string, unknown>;
   const top = msg[field];
-  if (top !== undefined && top !== null) return top;
+  if (top !== undefined && top !== null) {
+    return top;
+  }
   const openclaw = msg["__openclaw"];
   if (openclaw && typeof openclaw === "object") {
     return (openclaw as Record<string, unknown>)[field];
