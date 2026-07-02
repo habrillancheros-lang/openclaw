@@ -156,6 +156,7 @@ describe("reconcileSessionStoreCompactionCountAfterSuccess", () => {
 
       expect(nextCount).toBe(2);
       expect(await readCompactionCount(storePath, sessionKey)).toBe(2);
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -179,6 +180,7 @@ describe("reconcileSessionStoreCompactionCountAfterSuccess", () => {
 
       expect(nextCount).toBe(3);
       expect(await readCompactionCount(storePath, sessionKey)).toBe(3);
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 });
@@ -232,6 +234,7 @@ describe("compaction lifecycle logging", () => {
       expect(endMeta.consoleMessage).toBe(
         "embedded run auto-compaction complete: runId=run-test reason=threshold compactionCount=1 willRetry=false",
       );
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -283,6 +286,7 @@ describe("compaction lifecycle logging", () => {
       expect(endMeta.consoleMessage).toBe(
         "embedded run manual compaction incomplete: runId=run-test reason=manual aborted=false willRetry=false",
       );
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -332,6 +336,7 @@ describe("compaction lifecycle logging", () => {
       expect(endMeta.consoleMessage).toBe(
         "embedded run auto-compaction complete: runId=run-test reason=threshold compactionCount=1 willRetry=false",
       );
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 });
@@ -369,6 +374,7 @@ describe("handleCompactionEnd", () => {
 
       expect(await readCompactionCount(storePath, sessionKey)).toBe(2);
       expect(ctx.noteCompactionTokensAfter).toHaveBeenCalledWith(undefined);
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -405,6 +411,7 @@ describe("handleCompactionEnd", () => {
       const freshAssistant = messages[3] as Extract<AgentMessage, { role: "assistant" }>;
       expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
       expect(freshAssistant.usage).toEqual(freshUsage);
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -441,6 +448,7 @@ describe("handleCompactionEnd", () => {
       const freshAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
       expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
       expect(freshAssistant.usage).toEqual(freshUsage);
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -474,6 +482,7 @@ describe("handleCompactionEnd", () => {
       const freshAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
       expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
       expect(freshAssistant.usage).toEqual(freshUsage);
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -507,6 +516,7 @@ describe("handleCompactionEnd", () => {
       const secondAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
       expect(firstAssistant.usage).toEqual(makeZeroUsageSnapshot());
       expect(secondAssistant.usage).toEqual(makeZeroUsageSnapshot());
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 
@@ -534,6 +544,7 @@ describe("handleCompactionEnd", () => {
 
       const freshAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
       expect(freshAssistant.usage).toEqual(freshUsage);
+      await drainSessionStoreWriterQueuesForTest();
     });
   });
 });
