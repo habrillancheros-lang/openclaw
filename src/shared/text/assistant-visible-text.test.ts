@@ -974,6 +974,85 @@ describe("sanitizeAssistantVisibleText", () => {
     expect(sanitizeAssistantVisibleText(input)).toBe("Before\nAfter");
   });
 
+  it("strips an unfenced standalone mm: invoke block on the delivery path", () => {
+    const ns = "mm:";
+    const input = [
+      "Before",
+      `<${ns}invoke name="exec">`,
+      `<${ns}parameter name="command">`,
+      "ls",
+      `</${ns}parameter>`,
+      `</${ns}invoke>`,
+      "After",
+    ].join("\n");
+
+    expect(sanitizeAssistantVisibleText(input)).toBe("Before\nAfter");
+  });
+
+  it("strips an unfenced standalone bare (no-namespace) invoke block on the delivery path", () => {
+    const ns = "";
+    const input = [
+      "Before",
+      `<${ns}invoke name="exec">`,
+      `<${ns}parameter name="command">`,
+      "ls",
+      `</${ns}parameter>`,
+      `</${ns}invoke>`,
+      "After",
+    ].join("\n");
+
+    expect(sanitizeAssistantVisibleText(input)).toBe("Before\nAfter");
+  });
+
+  it("strips a pure standalone invoke block with no surrounding prose (mm:)", () => {
+    // The full-line standalone invoke block is the real leak shape; with no
+    // surrounding prose the whole thing scrubs to empty.
+    const ns = "mm:";
+    const input = [
+      `<${ns}invoke name="exec">`,
+      `<${ns}parameter name="command">`,
+      "ls",
+      `</${ns}parameter>`,
+      `</${ns}invoke>`,
+    ].join("\n");
+
+    expect(sanitizeAssistantVisibleText(input)).toBe("");
+  });
+
+  it("preserves a fenced mm: invoke block through the full delivery pipeline", () => {
+    const ns = "mm:";
+    const input = [
+      "Example tool call:",
+      "```xml",
+      `<${ns}invoke name="exec">`,
+      `<${ns}parameter name="command">`,
+      "ls",
+      `</${ns}parameter>`,
+      `</${ns}invoke>`,
+      "```",
+      "Done.",
+    ].join("\n");
+
+    expect(sanitizeAssistantVisibleText(input)).toBe(input);
+  });
+
+  it("preserves a fenced bare invoke block through the full delivery pipeline", () => {
+    const ns = "";
+    const input = [
+      "Example tool call:",
+      "```xml",
+      `<${ns}invoke name="exec">`,
+      `<${ns}parameter name="command">`,
+      "ls",
+      `</${ns}parameter>`,
+      `</${ns}invoke>`,
+      "```",
+      "Done.",
+    ].join("\n");
+
+    expect(sanitizeAssistantVisibleText(input)).toBe(input);
+  });
+
   it("strips relevant-memories blocks on the canonical user-visible path", () => {
     const input = [
       "<relevant-memories>",
