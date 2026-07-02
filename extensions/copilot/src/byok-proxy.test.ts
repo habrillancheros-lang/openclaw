@@ -162,6 +162,31 @@ describe("createCopilotByokProxy", () => {
     await responsePromise;
   });
 
+  it("rejects oversized request bodies before forwarding upstream", async () => {
+    const resolvedProvider = resolveCopilotProvider({
+      model: {
+        provider: "custom-proxy",
+        api: "openai-responses",
+        id: "proxy-model",
+        baseUrl: "https://proxy.example/v1",
+      },
+    });
+    const proxy = await createCopilotByokProxy(resolvedProvider);
+
+    try {
+      const response = await fetch(`${proxy?.provider.provider?.baseUrl}/responses`, {
+        method: "POST",
+        body: "x".repeat(16 * 1024 * 1024 + 1),
+      });
+
+      expect(response.status).toBe(413);
+      expect(await response.text()).toBe("Payload too large");
+      expect(ssrfRuntimeMock.fetchWithSsrFGuard).not.toHaveBeenCalled();
+    } finally {
+      await proxy?.close();
+    }
+  });
+
   it("accepts Azure SDK paths that are rebuilt from the proxy origin", async () => {
     ssrfRuntimeMock.fetchWithSsrFGuard.mockResolvedValue({
       response: new Response("azure-ok", { status: 200 }),
