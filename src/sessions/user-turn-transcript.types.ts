@@ -86,6 +86,12 @@ export type UserTurnTranscriptRecorder = {
   persistApproved: (params?: {
     target?: UserTurnTranscriptTargetResolver;
     updateMode?: UserTurnTranscriptUpdateMode;
+    /**
+     * Persists this message instead of the recorder's captured input. Used by
+     * before_agent_run transform decisions, which redact after the recorder
+     * already captured the raw message.
+     */
+    overrideMessage?: PersistedUserTurnMessage;
   }) => Promise<UserTurnTranscriptPersistResult | undefined>;
   persistFallback: (params?: {
     target?: UserTurnTranscriptTargetResolver;
