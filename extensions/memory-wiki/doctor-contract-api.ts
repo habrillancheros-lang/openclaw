@@ -16,6 +16,7 @@ import {
   listMemoryWikiImportRunRecords,
   MEMORY_WIKI_IMPORT_RUN_STATE_MAX_ENTRIES,
   MEMORY_WIKI_IMPORT_RUN_STATE_NAMESPACE,
+  normalizeMemoryWikiImportRunRecord,
   readLegacyMemoryWikiImportRunRecords,
   resolveMemoryWikiImportRunsDir,
   writeMemoryWikiImportRunRecord,
@@ -72,16 +73,21 @@ async function archiveLegacyImportRunRecords(params: {
       continue;
     }
     const filePath = path.join(importRunsDir, entry.name);
-    // Only archive files the reader would accept. Malformed or schema-invalid
-    // files were skipped by readLegacyMemoryWikiImportRunRecords; leave them
-    // in place for the user to inspect and repair.
+    // Only archive files that the reader would actually accept as a valid
+    // import-run record. The reader runs the raw parse through
+    // normalizeMemoryWikiImportRunRecord, which checks version, importType,
+    // and mandatory fields. Use the same criterion so a schema-invalid file
+    // is also left in place.
     try {
       const raw = await fs.readFile(filePath, "utf8");
-      JSON.parse(raw);
+      const record = normalizeMemoryWikiImportRunRecord(JSON.parse(raw));
+      if (!record) {
+        throw new Error("schema-invalid");
+      }
     } catch {
       params.warnings.push(
-        `Skipped malformed legacy import-run file ${filePath} — not archived. ` +
-        `Inspect or delete the file, then re-run \`openclaw doctor --fix\`.`,
+        `Skipped legacy import-run file ${filePath} (malformed or schema-invalid) — not archived. ` +
+          `Inspect or delete the file, then re-run \`openclaw doctor --fix\`.`,
       );
       continue;
     }
