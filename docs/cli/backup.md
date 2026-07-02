@@ -54,7 +54,26 @@ skipped.
 
 The archive payload stores file contents from those source trees, and the embedded `manifest.json` records the resolved absolute source paths plus the archive layout used for each asset.
 
-During archive creation, OpenClaw skips known live-mutation files that do not have restoration value, including active agent session transcripts, cron run logs, rolling logs, delivery queues, socket/pid/temp files under the state directory, and related durable-queue temp files. The JSON result includes `skippedVolatileCount` so automation can see how many files were intentionally omitted.
+During archive creation, OpenClaw skips volatile files that do not have
+restoration value. These files are live-mutation targets — they are actively
+written to while `tar` reads them, which can race with the size recorded at
+`lstat()` time and produce incomplete snapshots. Skipping them is safe: they
+are either recreated on startup, are transient by nature, or have durable
+equivalents elsewhere in state.
+
+The volatile-path filter skips the following paths under each backed-up state
+directory:
+
+- **Legacy session transcripts:** `{stateDir}/sessions/**/*.{jsonl,log}`
+- **Agent session transcripts:** `{stateDir}/agents/<agentId>/sessions/**/*.{jsonl,log}`
+- **Cron run logs:** `{stateDir}/cron/runs/**/*.{jsonl,log}`
+- **Rolling logs:** `{stateDir}/logs/**/*.{jsonl,log}`
+- **Delivery queues:** `{stateDir}/delivery-queue/**/*.{json,delivered,tmp}`
+- **Session delivery queues:** `{stateDir}/session-delivery-queue/**/*.{json,delivered,tmp}`
+- **Socket, PID, and temp files:** `{stateDir}/**/*.{sock,pid,tmp}`
+
+The JSON result includes `skippedVolatileCount` so automation can see how many
+files were intentionally omitted.
 
 Installed plugin source and manifest files under the state directory's
 `extensions/` tree are included, but their nested `node_modules/` dependency
