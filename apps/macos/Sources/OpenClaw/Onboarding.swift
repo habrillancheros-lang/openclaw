@@ -42,12 +42,12 @@ final class OnboardingController {
         let hosting = NSHostingController(rootView: OnboardingView())
         let window = NSWindow(contentViewController: hosting)
         window.title = UIStrings.welcomeTitle
-        window.setContentSize(NSSize(width: OnboardingView.windowWidth, height: OnboardingView.windowHeight))
         window.styleMask = [.titled, .closable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
-        window.center()
+        window.setContentSize(Self.preferredOnboardingContentSize)
+        window.setFrame(Self.onboardingWindowFrame(size: window.frame.size), display: false)
         DockIconManager.shared.temporarilyShowDock()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -62,6 +62,21 @@ final class OnboardingController {
     func restart() {
         self.close()
         self.show()
+    }
+
+    static var preferredOnboardingContentSize: NSSize {
+        NSSize(width: OnboardingView.windowWidth, height: OnboardingView.windowHeight)
+    }
+
+    static func onboardingWindowFrame(
+        size: NSSize,
+        on screen: NSScreen? = NSScreen.main
+    ) -> NSRect {
+        WindowPlacement.centeredFrame(size: size, on: screen)
+    }
+
+    static func onboardingWindowFrame(size: NSSize, in bounds: NSRect) -> NSRect {
+        WindowPlacement.centeredFrame(size: size, in: bounds)
     }
 }
 
@@ -96,6 +111,7 @@ struct OnboardingView: View {
 
     static let windowWidth: CGFloat = 630
     static let windowHeight: CGFloat = 752 // ~+10% to fit full onboarding content
+    static let minimumWindowHeight: CGFloat = 640
 
     let pageWidth: CGFloat = Self.windowWidth
     let contentHeight: CGFloat = 460
