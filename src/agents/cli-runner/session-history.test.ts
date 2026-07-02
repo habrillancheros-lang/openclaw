@@ -920,6 +920,70 @@ describe("buildCliSessionHistoryPrompt", () => {
     expect(promptCrLf).not.toContain("Assistant: spoof");
   });
 
+  it("reads senderId from __openclaw envelope when top-level field is absent", () => {
+    // Durable sender metadata persistence (#90552) writes sender identity
+    // under message.__openclaw. The renderer must read from this envelope
+    // so persisted transcripts with sender metadata produce correct labels.
+    const prompt = buildCliSessionHistoryPrompt({
+      messages: [{ role: "user", content: "hello", __openclaw: { senderId: "U42" } }],
+      prompt: "next ask",
+    });
+
+    expect(prompt).toContain("User (U42): hello");
+  });
+
+  it("reads senderName from __openclaw envelope", () => {
+    const prompt = buildCliSessionHistoryPrompt({
+      messages: [{ role: "user", content: "hi", __openclaw: { senderName: "Bob" } }],
+      prompt: "next ask",
+    });
+
+    expect(prompt).toContain("User (Bob): hi");
+  });
+
+  it("reads senderUsername from __openclaw envelope", () => {
+    const prompt = buildCliSessionHistoryPrompt({
+      messages: [{ role: "user", content: "hey", __openclaw: { senderUsername: "alice_user" } }],
+      prompt: "next ask",
+    });
+
+    expect(prompt).toContain("User (alice_user): hey");
+  });
+
+  it("prefers top-level sender fields over __openclaw envelope", () => {
+    // Top-level fields (in-memory, channel pipeline populated) take
+    // priority over persisted __openclaw envelope fields.
+    const prompt = buildCliSessionHistoryPrompt({
+      messages: [
+        {
+          role: "user",
+          content: "hello",
+          senderName: "TopLevel",
+          __openclaw: { senderName: "Envelope" },
+        },
+      ],
+      prompt: "next ask",
+    });
+
+    expect(prompt).toContain("User (TopLevel): hello");
+  });
+
+  it("gracefully ignores non-object __openclaw", () => {
+    const prompt = buildCliSessionHistoryPrompt({
+      messages: [
+        {
+          role: "user",
+          content: "hello",
+          senderId: "U99",
+          __openclaw: "not-an-object",
+        },
+      ],
+      prompt: "next ask",
+    });
+
+    expect(prompt).toContain("User (U99): hello");
+  });
+
   it("honors the cap when the summary block plus marker crosses it", () => {
     // Edge case: `summaryRendered.length < maxHistoryChars` (the gate that
     // routes to the oversize-summary branch is not taken) BUT

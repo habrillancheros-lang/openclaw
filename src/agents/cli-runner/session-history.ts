@@ -128,6 +128,20 @@ function coerceSenderLabel(value: unknown): string | undefined {
   return undefined;
 }
 
+/** Resolves a sender field from the message, checking top-level first then
+ *  the `__openclaw` envelope (used by durable sender metadata persistence). */
+function resolveSenderField(message: unknown, field: string): unknown {
+  if (!message || typeof message !== "object") return undefined;
+  const msg = message as Record<string, unknown>;
+  const top = msg[field];
+  if (top !== undefined && top !== null) return top;
+  const openclaw = msg["__openclaw"];
+  if (openclaw && typeof openclaw === "object") {
+    return (openclaw as Record<string, unknown>)[field];
+  }
+  return undefined;
+}
+
 function historyEntryToContextEngineMessage(entry: HistoryEntry): AgentMessage | undefined {
   if (entry.type === "message") {
     return entry.message as AgentMessage;
@@ -179,12 +193,14 @@ function renderHistoryMessage(message: unknown): string | undefined {
   // Nest sender identity under the fixed user role so sender labels never
   // replace the role — a malicious display name cannot spoof the model's
   // understanding of who is speaking.
+  // Resolve each field from top-level first, then fall back to the
+  // `__openclaw` envelope (used by durable sender metadata persistence).
   const senderLabel =
     entry.role === "user"
-      ? (coerceSenderLabel(entry.senderLabel) ??
-        coerceSenderLabel(entry.senderName) ??
-        coerceSenderLabel(entry.senderUsername) ??
-        coerceSenderLabel(entry.senderId))
+      ? (coerceSenderLabel(resolveSenderField(message, "senderLabel")) ??
+        coerceSenderLabel(resolveSenderField(message, "senderName")) ??
+        coerceSenderLabel(resolveSenderField(message, "senderUsername")) ??
+        coerceSenderLabel(resolveSenderField(message, "senderId")))
       : undefined;
   const role = senderLabel ? `${baseRole} (${senderLabel})` : baseRole;
   const text =
