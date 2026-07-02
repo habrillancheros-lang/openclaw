@@ -4303,7 +4303,7 @@ export async function runEmbeddedAttempt(
               ? "model-prompt"
               : "runtime-event",
           });
-          const promptForSession = buildCurrentInboundPrompt({
+          let promptForSession = buildCurrentInboundPrompt({
             context: params.currentInboundContext,
             prompt: promptSubmission.prompt,
           });
@@ -4457,6 +4457,16 @@ export async function runEmbeddedAttempt(
             } else if (beforeRunDecision?.outcome === "transform") {
               modelBoundPrompt = beforeRunDecision.prompt;
               beforeAgentRunTransformedPrompt = true;
+              // A transform outcome carries a security/redaction intent: what the
+              // model sees must also be what gets persisted, otherwise the raw
+              // text re-enters context on the next turn via session history.
+              promptForSession = modelBoundPrompt;
+              if (currentUserTimestampOverride) {
+                currentUserTimestampOverride = {
+                  timestamp: currentUserTimestampOverride.timestamp,
+                  text: promptForSession,
+                };
+              }
             }
           }
           if (systemPromptReport?.currentTurn) {
