@@ -71,8 +71,22 @@ async function archiveLegacyImportRunRecords(params: {
     if (!entry.isFile() || !entry.name.endsWith(".json")) {
       continue;
     }
+    const filePath = path.join(importRunsDir, entry.name);
+    // Only archive files the reader would accept. Malformed or schema-invalid
+    // files were skipped by readLegacyMemoryWikiImportRunRecords; leave them
+    // in place for the user to inspect and repair.
+    try {
+      const raw = await fs.readFile(filePath, "utf8");
+      JSON.parse(raw);
+    } catch {
+      params.warnings.push(
+        `Skipped malformed legacy import-run file ${filePath} — not archived. ` +
+        `Inspect or delete the file, then re-run \`openclaw doctor --fix\`.`,
+      );
+      continue;
+    }
     await archiveLegacyStateSource({
-      filePath: path.join(importRunsDir, entry.name),
+      filePath,
       label: "Memory Wiki import-run",
       changes: params.changes,
       warnings: params.warnings,
