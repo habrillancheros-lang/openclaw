@@ -15,6 +15,9 @@ import { resolveUserPath } from "../../utils.js";
 import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
 import { sanitizeEnvVars } from "./sanitize-env-vars.js";
 
+/** Safety cap for stdout+stderr accumulated per SSH sandbox command (16 MiB). */
+const SSH_SANDBOX_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
 export type SshSandboxSettings = {
   command: string;
   target: string;
@@ -682,6 +685,8 @@ export async function runSshSandboxCommand(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let settled = false;
+    let outputBytes = 0;
+    let outputCapped = false;
 
     // Child and stdio errors can race with close. Settle once so an unusable
     // transport is terminated exactly once and later events stay harmless.
@@ -702,16 +707,41 @@ export async function runSshSandboxCommand(
     const fail = (error: unknown, terminate = false) => {
       finish(() => reject(toErrorObject(error, "Non-Error rejection")), terminate);
     };
+    const appendOutput = (chunk: Buffer, sink: Buffer[]) => {
+      if (outputCapped) {
+        return;
+      }
+      outputBytes += chunk.length;
+      if (outputBytes > SSH_SANDBOX_MAX_OUTPUT_BYTES) {
+        outputCapped = true;
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Close handler owns cap rejection when kill fails.
+        }
+        return;
+      }
+      sink.push(chunk);
+    };
 
-    child.stdout.on("data", (chunk) => stdoutChunks.push(Buffer.from(chunk)));
+    child.stdout.on("data", (chunk) => appendOutput(Buffer.from(chunk), stdoutChunks));
     child.stdout.on("error", (error) => fail(error, true));
-    child.stderr.on("data", (chunk) => stderrChunks.push(Buffer.from(chunk)));
+    child.stderr.on("data", (chunk) => appendOutput(Buffer.from(chunk), stderrChunks));
     child.stderr.on("error", (error) => fail(error, true));
     child.on("error", fail);
     child.on("close", (code) => {
       finish(() => {
         const stdout = Buffer.concat(stdoutChunks);
         const stderr = Buffer.concat(stderrChunks);
+        if (outputCapped) {
+          reject(
+            Object.assign(
+              new Error(`Command output exceeded ${SSH_SANDBOX_MAX_OUTPUT_BYTES} byte limit`),
+              { code: code ?? null, stdout, stderr },
+            ),
+          );
+          return;
+        }
         const exitCode = code ?? 0;
         if (exitCode !== 0 && !params.allowFailure) {
           reject(
