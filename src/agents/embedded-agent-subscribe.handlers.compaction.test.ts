@@ -234,6 +234,11 @@ describe("compaction lifecycle logging", () => {
       expect(endMeta.consoleMessage).toBe(
         "embedded run auto-compaction complete: runId=run-test reason=threshold compactionCount=1 willRetry=false",
       );
+      await waitForCompactionCount({
+        storePath,
+        sessionKey,
+        expected: 1,
+      });
       await drainSessionStoreWriterQueuesForTest();
     });
   });
@@ -336,6 +341,11 @@ describe("compaction lifecycle logging", () => {
       expect(endMeta.consoleMessage).toBe(
         "embedded run auto-compaction complete: runId=run-test reason=threshold compactionCount=1 willRetry=false",
       );
+      await waitForCompactionCount({
+        storePath,
+        sessionKey,
+        expected: 1,
+      });
       await drainSessionStoreWriterQueuesForTest();
     });
   });
