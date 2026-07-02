@@ -20,10 +20,16 @@ import {
 } from "./paths.js";
 import {
   applySessionEntryLifecycleMutation,
+  cleanupSessionArchivedTranscriptFiles,
   purgeDeletedAgentSessionEntries,
   type SessionEntryLifecycleRemoval,
 } from "./session-accessor.js";
 import { cloneSessionStoreRecord } from "./store-cache.js";
+import {
+  EMPTY_SESSION_ARCHIVE_CLEANUP_REPORT,
+  resolveSessionArchiveCleanupRules,
+  type SessionArchiveCleanupReport,
+} from "./store-maintenance-operations.js";
 import { collectSessionMaintenancePreserveKeys } from "./store-maintenance-preserve.js";
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import {
@@ -33,11 +39,6 @@ import {
   shouldRunModelRunPrune,
   type ResolvedSessionMaintenanceConfig,
 } from "./store-maintenance.js";
-import {
-  EMPTY_SESSION_ARCHIVE_CLEANUP_REPORT,
-  resolveSessionArchiveCleanupRules,
-  type SessionArchiveCleanupReport,
-} from "./store-maintenance-operations.js";
 import { loadSessionStore } from "./store.js";
 import {
   resolveSessionStoreTargets,
@@ -110,27 +111,19 @@ export type SessionsCleanupRunResult = {
 
 const EMPTY_TRANSCRIPT_MAX_BYTES = 4096;
 
-let sessionArchiveRuntimePromise: Promise<
-  typeof import("../../gateway/session-archive.runtime.js")
-> | null = null;
-
-function loadSessionArchiveRuntime() {
-  sessionArchiveRuntimePromise ??= import("../../gateway/session-archive.runtime.js");
-  return sessionArchiveRuntimePromise;
-}
-
 async function cleanupArchivedTranscriptsForSummary(params: {
   storePath: string;
   maintenance: ResolvedSessionMaintenanceConfig;
   dryRun: boolean;
   excludeCanonicalPaths?: ReadonlySet<string>;
+  onRemoveFile?: (canonicalPath: string) => void;
 }): Promise<SessionArchiveCleanupReport> {
-  const { cleanupArchivedSessionTranscripts } = await loadSessionArchiveRuntime();
-  const result = await cleanupArchivedSessionTranscripts({
+  const result = await cleanupSessionArchivedTranscriptFiles({
     directories: [path.dirname(path.resolve(params.storePath))],
     rules: resolveSessionArchiveCleanupRules(params.maintenance),
     dryRun: params.dryRun,
     excludeCanonicalPaths: params.excludeCanonicalPaths,
+    onRemoveFile: params.onRemoveFile,
   });
   return {
     scannedFiles: result.scanned,
@@ -456,6 +449,15 @@ async function previewStoreCleanup(params: {
     storePath: params.target.storePath,
     keys: dmScopeRetiredKeys,
   });
+  const archiveCleanupFilePaths = new Set<string>();
+  const archiveCleanup = await cleanupArchivedTranscriptsForSummary({
+    storePath: params.target.storePath,
+    maintenance: params.maintenance,
+    dryRun: true,
+    onRemoveFile: (canonicalPath) => {
+      archiveCleanupFilePaths.add(canonicalPath);
+    },
+  });
   const beforeBudgetStore = cloneSessionStoreRecord(previewStore);
   const budgetRemovedFilePaths = new Set<string>();
   const diskBudget = await enforceSessionDiskBudget({
@@ -466,6 +468,7 @@ async function previewStoreCleanup(params: {
     maintenance: params.maintenance,
     warnOnly: false,
     dryRun: true,
+    excludeCanonicalPaths: archiveCleanupFilePaths,
     onRemoveFile: (canonicalPath) => {
       budgetRemovedFilePaths.add(canonicalPath);
     },
@@ -475,13 +478,11 @@ async function previewStoreCleanup(params: {
     storePath: params.target.storePath,
     olderThanMs: params.maintenance.pruneAfterMs,
     dryRun: true,
-    excludeCanonicalPaths: new Set([...budgetRemovedFilePaths, ...entryCleanupArtifactPaths]),
-  });
-  const archiveCleanup = await cleanupArchivedTranscriptsForSummary({
-    storePath: params.target.storePath,
-    maintenance: params.maintenance,
-    dryRun: true,
-    excludeCanonicalPaths: budgetRemovedFilePaths,
+    excludeCanonicalPaths: new Set([
+      ...archiveCleanupFilePaths,
+      ...budgetRemovedFilePaths,
+      ...entryCleanupArtifactPaths,
+    ]),
   });
   const budgetEvictedKeys = new Set<string>();
   for (const key of Object.keys(beforeBudgetStore)) {
