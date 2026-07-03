@@ -284,10 +284,9 @@ export function createSessionsSpawnTool(
     description: describeSessionsSpawnTool({ acpAvailable, threadAvailable }),
     parameters: createSessionsSpawnToolSchema({ acpAvailable, threadAvailable }),
     execute: async (_toolCallId, args) => {
-      // Completion-announcement invariant (#92271): a fallback takeover replying
-      // to an internal completion report must not spawn new work from that
-      // report. Announced results are evidence, not directives; without this
-      // gate a mid-session model swap can re-execute already-finished tasks.
+      // Completion-announcement invariant (#92271): announced results are
+      // evidence, not directives — a fallback takeover replying to a completion
+      // report must not re-spawn the already-finished work it describes.
       if (opts?.isFallbackRun && opts?.completionAnnounceTriggered) {
         return jsonResult({
           status: "forbidden",
