@@ -70,8 +70,8 @@ final class OnboardingController {
 
     static func onboardingWindowFrame(
         size: NSSize,
-        on screen: NSScreen? = NSScreen.main
-    ) -> NSRect {
+        on screen: NSScreen? = NSScreen.main) -> NSRect
+    {
         WindowPlacement.centeredFrame(size: size, on: screen)
     }
 
