@@ -160,6 +160,47 @@ describe("infra runtime", () => {
       }
     });
 
+    it("carries scheduler audit metadata into emit audit rows", async () => {
+      const handler = () => {};
+      const events: Array<Record<string, unknown>> = [];
+      process.on("SIGUSR1", handler);
+      testing.setRestartAuditEventWriterOverride((event) => {
+        events.push(event as unknown as Record<string, unknown>);
+      });
+      try {
+        scheduleGatewaySigusr1Restart({
+          delayMs: 1_000,
+          reason: "config reload forced restart",
+          sessionKey: "agent:main:session-A",
+          skipCooldown: true,
+          audit: {
+            source: "config_write",
+            actor: "test-runner",
+            preflight: { check: "passed" },
+          },
+        });
+
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        const emitEvent = events.find((event) => event.eventType === "emit_requested");
+        expect(emitEvent).toEqual(
+          expect.objectContaining({
+            eventType: "emit_requested",
+            reason: "config reload forced restart",
+            sessionKey: "agent:main:session-A",
+            source: "config_write",
+            audit: expect.objectContaining({
+              actor: "test-runner",
+              source: "config_write",
+              preflight: { check: "passed" },
+            }),
+          }),
+        );
+      } finally {
+        process.removeListener("SIGUSR1", handler);
+      }
+    });
+
     it("suppresses duplicate emit until the restart cycle is marked handled", () => {
       const emitSpy = vi.spyOn(process, "emit");
       const handler = () => {};

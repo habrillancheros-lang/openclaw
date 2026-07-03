@@ -56,6 +56,7 @@ let pendingRestartDueAt = 0;
 let pendingRestartReason: string | undefined;
 let pendingRestartEmitHooks: RestartEmitHooks | undefined;
 let pendingRestartSessionKey: string | undefined;
+let pendingRestartAudit: RestartAuditEvent | undefined;
 let pendingRestartSkipDeferral = false;
 let pendingRestartPreparing = false;
 const activeDeferralPolls = new Set<ReturnType<typeof setInterval>>();
@@ -77,6 +78,7 @@ function clearPendingScheduledRestart(): void {
   pendingRestartReason = undefined;
   pendingRestartEmitHooks = undefined;
   pendingRestartSessionKey = undefined;
+  pendingRestartAudit = undefined;
   pendingRestartSkipDeferral = false;
   pendingRestartPreparing = false;
 }
@@ -86,14 +88,22 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
     () => {
       const scheduledReason = pendingRestartReason;
       const scheduledSkipDeferral = pendingRestartSkipDeferral;
+      const scheduledAudit = pendingRestartAudit;
       pendingRestartTimer = null;
       pendingRestartDueAt = 0;
       pendingRestartReason = undefined;
+      pendingRestartAudit = undefined;
       pendingRestartSkipDeferral = false;
       pendingRestartPreparing = true;
       const pendingCheck = preRestartCheck;
       if (scheduledSkipDeferral || !pendingCheck) {
-        void emitPreparedGatewayRestart(undefined, scheduledReason);
+        void emitPreparedGatewayRestart(
+          undefined,
+          scheduledReason,
+          undefined,
+          undefined,
+          scheduledAudit,
+        );
         return;
       }
       const cfg = getRuntimeConfig();
@@ -103,6 +113,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       deferGatewayRestartUntilIdle({
         getPendingCount: pendingCheck,
         maxWaitMs: deferralTimeoutMs,
+        auditEvent: scheduledAudit,
         reason: scheduledReason,
         timeoutIntent: { force: true, ...(scheduledReason ? { reason: scheduledReason } : {}) },
       });
@@ -524,6 +535,7 @@ export function setPreRestartDeferralCheck(fn: () => number): void {
 export function emitGatewayRestart(
   reasonOverride?: string,
   intent?: GatewayRestartIntent,
+  auditEvent?: RestartAuditEvent,
 ): boolean {
   if (hasUnconsumedRestartSignal()) {
     clearActiveDeferralPolls();
@@ -562,18 +574,20 @@ export function emitGatewayRestart(
     // Roll back first so audit storage cannot delay restart availability.
     rollBackGatewayRestartEmission();
     writeGatewayRestartAuditEventSync({
+      ...auditEvent,
       eventType: "emit_failed",
       reason: emittedRestartReason,
-      source: intent?.reason ?? reasonOverride,
+      source: auditEvent?.source ?? intent?.reason ?? reasonOverride,
     });
     return false;
   }
   lastRestartEmittedAt = Date.now();
   // Restart progress must never wait for the shared state database.
   writeGatewayRestartAuditEventSync({
+    ...auditEvent,
     eventType: "emit_requested",
     reason: emittedRestartReason,
-    source: intent?.reason ?? reasonOverride,
+    source: auditEvent?.source ?? intent?.reason ?? reasonOverride,
   });
   return true;
 }
@@ -713,6 +727,7 @@ async function emitPreparedGatewayRestart(
   reasonOverride?: string,
   intent?: GatewayRestartIntent,
   afterEmit?: () => void,
+  auditEvent?: RestartAuditEvent,
 ): Promise<void> {
   let nextHooks = hooks ?? pendingRestartEmitHooks;
   // Keep pendingRestartSessionKey alive across the await beforeEmit() window:
@@ -746,7 +761,7 @@ async function emitPreparedGatewayRestart(
     pendingRestartSessionKey = undefined;
   }
 
-  const emitted = emitGatewayRestart(reasonOverride, intent);
+  const emitted = emitGatewayRestart(reasonOverride, intent, auditEvent);
   afterEmit?.();
   if (!emitted) {
     await preparedHooks?.afterEmitRejected?.().catch(() => undefined);
@@ -760,6 +775,7 @@ async function emitPreparedGatewayRestart(
  */
 export function deferGatewayRestartUntilIdle(opts: {
   getPendingCount: () => number;
+  auditEvent?: RestartAuditEvent;
   hooks?: RestartDeferralHooks;
   emitHooks?: RestartEmitHooks;
   pollMs?: number;
@@ -778,12 +794,24 @@ export function deferGatewayRestartUntilIdle(opts: {
     pending = opts.getPendingCount();
   } catch (err) {
     opts.hooks?.onCheckError?.(err);
-    void emitPreparedGatewayRestart(opts.emitHooks, opts.reason);
+    void emitPreparedGatewayRestart(
+      opts.emitHooks,
+      opts.reason,
+      undefined,
+      undefined,
+      opts.auditEvent,
+    );
     return;
   }
   if (pending <= 0) {
     opts.hooks?.onReady?.();
-    void emitPreparedGatewayRestart(opts.emitHooks, opts.reason);
+    void emitPreparedGatewayRestart(
+      opts.emitHooks,
+      opts.reason,
+      undefined,
+      undefined,
+      opts.auditEvent,
+    );
     return;
   }
 
@@ -798,14 +826,26 @@ export function deferGatewayRestartUntilIdle(opts: {
       clearInterval(poll);
       activeDeferralPolls.delete(poll);
       opts.hooks?.onCheckError?.(err);
-      void emitPreparedGatewayRestart(opts.emitHooks, opts.reason);
+      void emitPreparedGatewayRestart(
+        opts.emitHooks,
+        opts.reason,
+        undefined,
+        undefined,
+        opts.auditEvent,
+      );
       return;
     }
     if (current <= 0) {
       clearInterval(poll);
       activeDeferralPolls.delete(poll);
       opts.hooks?.onReady?.();
-      void emitPreparedGatewayRestart(opts.emitHooks, opts.reason);
+      void emitPreparedGatewayRestart(
+        opts.emitHooks,
+        opts.reason,
+        undefined,
+        undefined,
+        opts.auditEvent,
+      );
       return;
     }
     const elapsedMs = Date.now() - startedAt;
@@ -817,7 +857,13 @@ export function deferGatewayRestartUntilIdle(opts: {
       clearInterval(poll);
       activeDeferralPolls.delete(poll);
       opts.hooks?.onTimeout?.(current, elapsedMs);
-      void emitPreparedGatewayRestart(opts.emitHooks, opts.reason, opts.timeoutIntent);
+      void emitPreparedGatewayRestart(
+        opts.emitHooks,
+        opts.reason,
+        opts.timeoutIntent,
+        undefined,
+        opts.auditEvent,
+      );
     }
   }, pollMs);
   activeDeferralPolls.add(poll);
@@ -1023,6 +1069,18 @@ export function scheduleGatewaySigusr1Restart(opts?: {
   const skipDeferral = opts?.skipDeferral === true;
   let nextPendingEmitHooks = opts?.emitHooks;
   let nextPendingSessionKey = opts?.sessionKey;
+  let nextPendingAudit: RestartAuditEvent | undefined = {
+    eventType: "scheduled",
+    reason,
+    source: opts?.audit?.source,
+    mode,
+    delayMs: Math.max(0, requestedDueAt - nowMs),
+    dueAt: requestedDueAt,
+    cooldownMs: cooldownMsApplied,
+    coalesced: false,
+    sessionKey: opts?.sessionKey,
+    audit: opts?.audit,
+  };
   let rescheduleAudit: RestartAuditEvent | undefined;
 
   if (hasUnconsumedRestartSignal()) {
@@ -1079,21 +1137,28 @@ export function scheduleGatewaySigusr1Restart(opts?: {
       if (!preservePendingHooks) {
         pendingRestartEmitHooks = opts?.emitHooks;
         pendingRestartSessionKey = opts?.sessionKey;
+        pendingRestartAudit = nextPendingAudit;
       }
-      void emitPreparedGatewayRestart(undefined, reason, undefined, () => {
-        writeGatewayRestartAuditEventSync({
-          eventType: "bypassed_deferral",
-          reason,
-          source: opts?.audit?.source,
-          mode,
-          delayMs: 0,
-          dueAt: nowMs,
-          cooldownMs: cooldownMsApplied,
-          coalesced: false,
-          sessionKey: opts?.sessionKey,
-          audit: opts?.audit,
-        });
-      });
+      void emitPreparedGatewayRestart(
+        undefined,
+        reason,
+        undefined,
+        () => {
+          writeGatewayRestartAuditEventSync({
+            eventType: "bypassed_deferral",
+            reason,
+            source: opts?.audit?.source,
+            mode,
+            delayMs: 0,
+            dueAt: nowMs,
+            cooldownMs: cooldownMsApplied,
+            coalesced: false,
+            sessionKey: opts?.sessionKey,
+            audit: opts?.audit,
+          });
+        },
+        pendingRestartAudit ?? nextPendingAudit,
+      );
       return {
         ok: true,
         pid: process.pid,
@@ -1128,6 +1193,7 @@ export function scheduleGatewaySigusr1Restart(opts?: {
         pendingRestartTimer = null;
         pendingRestartDueAt = requestedDueAt;
         pendingRestartReason = reason;
+        pendingRestartAudit = nextPendingAudit;
         pendingRestartSkipDeferral = pendingRestartSkipDeferral || skipDeferral;
         armPendingRestartTimer(requestedDueAt, nowMs);
         writeGatewayRestartAuditEventSync({
@@ -1156,6 +1222,7 @@ export function scheduleGatewaySigusr1Restart(opts?: {
       }
       const preservedEmitHooks = preservePendingHooks ? pendingRestartEmitHooks : undefined;
       const preservedSessionKey = preservePendingHooks ? pendingRestartSessionKey : undefined;
+      const preservedAudit = preservePendingHooks ? pendingRestartAudit : undefined;
       rescheduleAudit = {
         eventType: "rescheduled",
         reason,
@@ -1175,10 +1242,12 @@ export function scheduleGatewaySigusr1Restart(opts?: {
       if (preservePendingHooks) {
         nextPendingEmitHooks = preservedEmitHooks;
         nextPendingSessionKey = preservedSessionKey;
+        nextPendingAudit = preservedAudit;
       }
     } else {
       if (shouldPreferRestartReason(reason, pendingRestartReason)) {
         pendingRestartReason = reason;
+        pendingRestartAudit = nextPendingAudit;
       }
       pendingRestartSkipDeferral = pendingRestartSkipDeferral || skipDeferral;
       writeGatewayRestartAuditEventSync({
@@ -1220,6 +1289,7 @@ export function scheduleGatewaySigusr1Restart(opts?: {
   pendingRestartReason = reason;
   pendingRestartEmitHooks = nextPendingEmitHooks;
   pendingRestartSessionKey = nextPendingSessionKey;
+  pendingRestartAudit = nextPendingAudit;
   pendingRestartSkipDeferral = skipDeferral;
   armPendingRestartTimer(requestedDueAt, nowMs);
 
@@ -1256,6 +1326,9 @@ export const testing = {
   serializeRestartAuditJson,
   setRestartAuditWriterOverride(writer: ((eventType: string) => void) | null) {
     restartAuditWriterOverride = writer ? (opts) => writer(opts.eventType) : null;
+  },
+  setRestartAuditEventWriterOverride(writer: ((event: RestartAuditEvent) => void) | null) {
+    restartAuditWriterOverride = writer;
   },
   resetSigusr1State() {
     restartAuditWriterOverride = null;
