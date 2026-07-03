@@ -2044,6 +2044,34 @@ describe("resolvePluginTools optional tools", () => {
     expectResolvedToolNames(tools, ["optional_tool"]);
   });
 
+  it("resolves tools without stack overflow when availability has a self-referential cycle", () => {
+    // A self-referential allOf/anyOf record would recurse indefinitely in
+    // collectAuthProviderIds before the recursion guard was added.
+    const cyclic: Record<string, unknown> = { kind: "auth", providerId: "a" };
+    cyclic["allOf"] = [cyclic];
+    setRegistry([
+      {
+        pluginId: "optional-demo",
+        names: ["optional_tool"],
+        optional: true,
+        source: "/tmp/optional-demo.js",
+        factory: () => ({
+          ...makeTool("optional_tool"),
+          availability: cyclic,
+        }),
+      },
+    ]);
+
+    const tools = resolvePluginTools(
+      createResolveToolsParams({
+        toolAllowlist: ["optional_tool"],
+        hasAuthForProvider: () => true,
+      }),
+    );
+
+    expectResolvedToolNames(tools, ["optional_tool"]);
+  });
+
   it("warns with plugin factory timing details when a factory is slow", () => {
     vi.useFakeTimers({ now: 0 });
     const warnSpy = installConsoleMethodSpy("warn");

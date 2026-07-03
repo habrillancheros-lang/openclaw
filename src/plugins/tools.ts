@@ -941,6 +941,7 @@ function resolveCachedPluginTools(params: {
 function collectAuthProviderIds(
   availability: ToolAvailabilityExpression | undefined,
   providerIds: Set<string>,
+  seen: WeakSet<object> = new WeakSet(),
 ): void {
   // Availability comes from plugin-authored metadata, so nested allOf/anyOf
   // entries can be malformed primitives (e.g. `{ allOf: ["bad"] }`). Reject
@@ -949,6 +950,12 @@ function collectAuthProviderIds(
   if (!availability || typeof availability !== "object") {
     return;
   }
+  // Guard against self-referential allOf/anyOf records that would recurse
+  // until stack overflow before the planner can emit a diagnostic.
+  if (seen.has(availability)) {
+    return;
+  }
+  seen.add(availability);
   if ("kind" in availability) {
     if (availability.kind === "auth") {
       if (availability.providerId) {
@@ -959,13 +966,13 @@ function collectAuthProviderIds(
   }
   if ("allOf" in availability && Array.isArray(availability.allOf)) {
     for (const entry of availability.allOf) {
-      collectAuthProviderIds(entry, providerIds);
+      collectAuthProviderIds(entry, providerIds, seen);
     }
     return;
   }
   if ("anyOf" in availability && Array.isArray(availability.anyOf)) {
     for (const entry of availability.anyOf) {
-      collectAuthProviderIds(entry, providerIds);
+      collectAuthProviderIds(entry, providerIds, seen);
     }
   }
 }
