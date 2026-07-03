@@ -145,19 +145,26 @@ export function resolveTelegramTargetChatType(target: string): "direct" | "group
   return parseTelegramTarget(target).chatType;
 }
 
-// A Telegram topic is a thread inside one chat, so cross-context matching is
-// done at the chat level (mirroring Slack, where threads are not a context
-// boundary). A bare user/chat target therefore matches a topic-bound context
-// for the same chat, e.g. "477789300" matches "477789300:topic:340799".
+// A bare Telegram chat target may bind to the active topic for that chat, but
+// an explicit topic target must match the active topic exactly. This keeps
+// bare sends ergonomic while preserving explicit topic boundaries.
 export function telegramContextTargetsMatch(
   target: string,
   context: { currentChannelId?: string; currentMessagingTarget?: string },
 ): boolean {
-  const targetChatId = parseTelegramTarget(target).chatId.toLowerCase();
+  const parsedTarget = parseTelegramTarget(target);
+  const targetChatId = parsedTarget.chatId.toLowerCase();
   const candidates = [context.currentMessagingTarget, context.currentChannelId].filter(
     (value): value is string => Boolean(value),
   );
-  return candidates.some(
-    (candidate) => parseTelegramTarget(candidate).chatId.toLowerCase() === targetChatId,
-  );
+  return candidates.some((candidate) => {
+    const parsedCandidate = parseTelegramTarget(candidate);
+    if (parsedCandidate.chatId.toLowerCase() !== targetChatId) {
+      return false;
+    }
+    if (parsedTarget.messageThreadId === undefined) {
+      return true;
+    }
+    return parsedCandidate.messageThreadId === parsedTarget.messageThreadId;
+  });
 }

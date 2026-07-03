@@ -328,17 +328,25 @@ describe("telegramContextTargetsMatch", () => {
     ).toBe(true);
   });
 
-  it("matches topic target against bare context", () => {
+  it("does not match explicit topic target against bare context", () => {
     expect(
       telegramContextTargetsMatch("477789300:topic:340799", {
         currentMessagingTarget: "477789300",
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 
-  it("matches a different topic in the same chat", () => {
+  it("rejects a different explicit topic in the same chat", () => {
     expect(
       telegramContextTargetsMatch("477789300:topic:340800", {
+        currentMessagingTarget: "477789300:topic:340799",
+      }),
+    ).toBe(false);
+  });
+
+  it("matches the same explicit topic in the same chat", () => {
+    expect(
+      telegramContextTargetsMatch("477789300:topic:340799", {
         currentMessagingTarget: "477789300:topic:340799",
       }),
     ).toBe(true);
