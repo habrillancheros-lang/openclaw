@@ -975,6 +975,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         socket.once("error", reject);
       });
       socket.write(`GET ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\n\r\n`);
+      const socketClosed = new Promise<void>((resolve) => {
+        socket.once("close", resolve);
+      });
       await Promise.race([
         server.close(),
         delay(1_000).then(() => {
@@ -982,9 +985,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         }),
       ]);
       await Promise.race([
-        new Promise<void>((resolve) => {
-          socket.once("close", resolve);
-        }),
+        socketClosed,
         delay(1_000).then(() => {
           throw new Error("socket close timed out");
         }),
