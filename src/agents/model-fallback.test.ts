@@ -815,7 +815,7 @@ describe("runWithModelFallback", () => {
     expect(requireMockCall(run, 1, "fallback run")).toEqual([
       "anthropic",
       "claude-sonnet-4-6",
-      { isFinalFallbackAttempt: true },
+      { isFinalFallbackAttempt: true, isFallback: true },
     ]);
   });
 
