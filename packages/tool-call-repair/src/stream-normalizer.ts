@@ -293,6 +293,16 @@ function couldStillBeXmlishInvokeOpen(
   if (text.length === 0) {
     return true;
   }
+  // A complete self-closing invoke (`<invoke name="x"/>`) is an argument-less
+  // block that XMLISH_INVOKE_OPEN_RE does not match (it ends in `/>`, not `>`).
+  // Keep it buffered so a trailing-prose case (`<invoke name="x"/>\nHello`) stays
+  // 'possible' and reaches the done scrub instead of flushing raw invoke XML
+  // mid-stream (#97750). Promotion is gated separately in payload.ts, so a
+  // buffered self-close is scrubbed, never executed.
+  const selfClose = XMLISH_INVOKE_SELF_CLOSE_RE.exec(text);
+  if (selfClose?.[1]) {
+    return matcher.hasExactName(stripXmlishAttributeQuotes(selfClose[1]));
+  }
   const complete = XMLISH_INVOKE_OPEN_RE.exec(text);
   if (complete?.[1]) {
     if (!matcher.hasExactName(stripXmlishAttributeQuotes(complete[1]))) {
@@ -1342,6 +1352,27 @@ function replacePlainTextToolCallCandidateWithVisibleText(
   return { ...record, content };
 }
 
+// Visible prose of the leading tool-call text block after only its own serialized prefix is
+// stripped. Returns null when that leading block is an incomplete prefix whose call spans later
+// blocks (open here, close later): such a block cannot be stripped in isolation, so the caller
+// defers to the joined scrub instead of rewriting a partial call as visible text.
+function leadingToolCallBlockVisibleProse(
+  content: readonly unknown[],
+  matcher: PlainTextToolCallNameMatcher,
+): string | null {
+  for (const block of content) {
+    const record = asRecord(block);
+    if (record?.type !== "text" || typeof record.text !== "string") {
+      continue;
+    }
+    if (!hasExactSerializedToolCallPrefix(record.text.trimStart(), matcher)) {
+      continue;
+    }
+    return stripSerializedToolCallPrefixes(record.text, matcher);
+  }
+  return null;
+}
+
 /**
  * Scrubs final messages whose streamed plain-text tool-call prefix exceeded the buffer cap,
  * or that ended at `done` while a buffered tool-call prefix was still unclosed (truncated stream).
@@ -1404,14 +1435,52 @@ export function scrubOverCapPlainTextToolCallMessage(params: {
     // block to promote, yet the whole buffer is leaked tool-call markup. stripSerializedToolCall-
     // Prefixes returns null only when no complete prefix can be consumed, which separates this
     // truncated-stream case from a complete block (returns the trailing remainder, "" when fully
-    // consumed). A complete block still defers to promotion, but only when visible text follows
-    // it or it is actually promotable (has parameters); a pure closed or self-closing 0-param
-    // invoke is neither, so it falls through to scrub instead of flushing raw invoke XML (#97750).
+    // consumed). A complete block defers to promotion only when it is actually promotable (has
+    // parameters). A pure closed or self-closing 0-param invoke is not promotable: with visible
+    // prose after it, strip the block and keep the prose here; with nothing after, fall through
+    // to scrub it to []. Either way raw invoke XML never flushes (#97750).
     const strippedRemainder = stripSerializedToolCallPrefixes(candidateText, params.matcher);
     if (strippedRemainder !== null) {
       const promotable = parseStandalonePlainTextToolCallBlocks(candidateText) !== null;
-      if (strippedRemainder.trim() || promotable) {
+      if (promotable) {
         return undefined;
+      }
+      // Rewriting the tool-call-prefixed block to the full visible remainder is only safe
+      // when the prose shares that block (string or single-text-block content). Multi-text-
+      // block array content splits the prose across blocks, so it needs block-aware routing
+      // below: rewriting the whole joined remainder here would duplicate later prose (#97750).
+      const contentArray = Array.isArray(record.content) ? record.content : undefined;
+      const textBlockCount = contentArray
+        ? contentArray.filter((block) => {
+            const blockRecord = asRecord(block);
+            return blockRecord?.type === "text" && typeof blockRecord.text === "string";
+          }).length
+        : 0;
+      if (strippedRemainder.trim()) {
+        if (contentArray === undefined || textBlockCount <= 1) {
+          return replaceTextContentWithVisibleSuffix(
+            record,
+            strippedRemainder,
+            undefined,
+            params.matcher,
+          );
+        }
+        // Multi-text-block content: rewrite only the leading tool-call block to ITS OWN visible
+        // remainder and keep the later prose blocks intact. This handles both shapes with no
+        // data loss: a pure invoke block strips to "" and drops, keeping a separate prose block
+        // (shape a); a block that carries the invoke plus in-block prose keeps that prose while
+        // later blocks survive untouched (shape b). Deferring shape (b) to the joined scrub
+        // below would suppress the leading block wholesale and lose its in-block prose (#97750).
+        // A leading block whose call spans later blocks strips to null and defers to that scrub.
+        const leadingVisible = leadingToolCallBlockVisibleProse(contentArray, params.matcher);
+        if (leadingVisible !== null) {
+          return replaceTextContentWithVisibleSuffix(
+            record,
+            leadingVisible,
+            undefined,
+            params.matcher,
+          );
+        }
       }
     }
     const scrubbed = scrubPlainTextToolCallContent(

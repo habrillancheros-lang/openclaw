@@ -854,12 +854,240 @@ describe("createPlainTextToolCallCompatWrapper", () => {
         ]);
       const events = await collectCompatEvents(baseStreamFn);
 
-      // The stream layer defers mixed content to the visible-text scrubber, but it
-      // must not over-scrub the trailing prose, and it must not promote a call.
+      // The argument-less invoke is stripped and the trailing prose kept, so no
+      // raw invoke XML leaks and no call is promoted (#97750).
       expect(JSON.stringify(events)).toContain("Hello");
+      expect(JSON.stringify(events)).not.toContain("<invoke");
       expect(hasToolCallStart(events)).toBe(false);
+      expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+        { type: "text", text: "Hello" },
+      ]);
     }
   });
+
+  it("preserves prose after a closed zero-parameter invoke split across text deltas", async () => {
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        { type: "text_delta", contentIndex: 0, delta: '<invoke name="read">' },
+        { type: "text_delta", contentIndex: 0, delta: "</invoke>" },
+        { type: "text_delta", contentIndex: 0, delta: "\nHello" },
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: '<invoke name="read"></invoke>\nHello' }],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    expect(JSON.stringify(events)).not.toContain("<invoke");
+    expect(JSON.stringify(events)).toContain("Hello");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+      { type: "text", text: "Hello" },
+    ]);
+  });
+
+  it("preserves prose after a self-closing invoke split across text deltas", async () => {
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        { type: "text_delta", contentIndex: 0, delta: '<invoke name="read"' },
+        { type: "text_delta", contentIndex: 0, delta: "/>" },
+        { type: "text_delta", contentIndex: 0, delta: "\nHello" },
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: '<invoke name="read"/>\nHello' }],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    expect(JSON.stringify(events)).not.toContain("<invoke");
+    expect(JSON.stringify(events)).toContain("Hello");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+      { type: "text", text: "Hello" },
+    ]);
+  });
+
+  it("keeps prose once when a closed zero-parameter invoke and prose are separate done blocks", async () => {
+    // The 0-param invoke lives in its own text block, the prose in the next: the visible
+    // remainder must not be re-written into the invoke block while the prose block survives,
+    // or the trailing prose would be emitted twice (#97750).
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: '<invoke name="read"></invoke>' },
+              { type: "text", text: "\nHello" },
+            ],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("<invoke");
+    expect(serialized).not.toContain("toolcall_start");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect(serialized.match(/Hello/g)?.length).toBe(1);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+      { type: "text", text: "\nHello" },
+    ]);
+  });
+
+  it("keeps prose once when a self-closing invoke and prose are separate done blocks", async () => {
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: '<invoke name="read"/>' },
+              { type: "text", text: "\nHello" },
+            ],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("<invoke");
+    expect(serialized).not.toContain("toolcall_start");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect(serialized.match(/Hello/g)?.length).toBe(1);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+      { type: "text", text: "\nHello" },
+    ]);
+  });
+
+  it("keeps in-block and separate-block prose once when a closed invoke shares its leading block", async () => {
+    // Shape (b): the closed 0-param invoke and its trailing prose live in the SAME leading
+    // block, followed by a separate prose block. Only the tool-call prefix is stripped from the
+    // leading block; both the in-block prose ("Hello") and the later block ("World") survive
+    // exactly once, with no wholesale drop of the leading block and no duplication (#97750).
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: '<invoke name="read"></invoke>\nHello' },
+              { type: "text", text: "\nWorld" },
+            ],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("<invoke");
+    expect(serialized).not.toContain("toolcall_start");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect(serialized.match(/Hello/g)?.length).toBe(1);
+    expect(serialized.match(/World/g)?.length).toBe(1);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+      { type: "text", text: "Hello" },
+      { type: "text", text: "\nWorld" },
+    ]);
+  });
+
+  it("keeps in-block and separate-block prose once when a self-closing invoke shares its leading block", async () => {
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "text", text: '<invoke name="read"/>\nHello' },
+              { type: "text", text: "\nWorld" },
+            ],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("<invoke");
+    expect(serialized).not.toContain("toolcall_start");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect(serialized.match(/Hello/g)?.length).toBe(1);
+    expect(serialized.match(/World/g)?.length).toBe(1);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+      { type: "text", text: "Hello" },
+      { type: "text", text: "\nWorld" },
+    ]);
+  });
+
+  it("preserves prose after a namespaced closed zero-parameter invoke", async () => {
+    const raw = '<mm:invoke name="read"></mm:invoke>\nHello';
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        { type: "text_delta", contentIndex: 0, delta: raw },
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: raw }],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    expect(JSON.stringify(events)).not.toContain("invoke");
+    expect(JSON.stringify(events)).toContain("Hello");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([
+      { type: "text", text: "Hello" },
+    ]);
+  });
+
+  it("scrubs a self-closing zero-parameter invoke with no prose to an empty message", async () => {
+    // Angie constraint 1: a pure self-close block (no trailing prose) must not be
+    // over-buffered into a promotion or leave residual XML; it scrubs clean at done.
+    const baseStreamFn: StreamFn = () =>
+      createEventStream([
+        { type: "text_delta", contentIndex: 0, delta: '<invoke name="read"/>' },
+        {
+          type: "done",
+          reason: "stop",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: '<invoke name="read"/>' }],
+            stopReason: "stop",
+          },
+        },
+      ]);
+    const events = await collectCompatEvents(baseStreamFn);
+
+    expect(JSON.stringify(events)).not.toContain("invoke");
+    expect(hasToolCallStart(events)).toBe(false);
+    expect((events.at(-1) as { message?: { content?: unknown } }).message?.content).toEqual([]);
+  });
+
   it("does not promote complete-looking text tool calls after a length stop", async () => {
     const rawToolText = '[tool:read] {"path":"/tmp/file.txt"}';
     const baseStreamFn: StreamFn = () =>

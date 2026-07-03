@@ -958,6 +958,43 @@ describe("wrapStreamFnPromoteStandaloneTextToolCalls", () => {
     expect(result.stopReason).toBe("stop");
   });
 
+  it("preserves visible prose after a closed zero-parameter invoke", async () => {
+    // #97750: a complete argument-less invoke followed by prose must strip the
+    // invoke XML and keep the prose, never leak raw markup or promote a call.
+    const raw = '<invoke name="exec"></invoke>\nHello';
+    const resultMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: raw }],
+      stopReason: "stop",
+    };
+    const baseFn = vi.fn(() =>
+      createFakeStream({
+        events: [
+          { type: "text_delta", contentIndex: 0, delta: raw },
+          { type: "done", reason: "stop", message: resultMessage },
+        ],
+        resultMessage,
+      }),
+    );
+    const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(baseFn as never, new Set(["exec"]));
+    const stream = (await Promise.resolve(
+      wrapped({} as never, {} as never, {} as never),
+    )) as FakeWrappedStream;
+
+    const events = await collectStreamEvents(stream);
+    const done = requireRecord(events.at(-1), "done");
+
+    expect(JSON.stringify(events)).not.toContain("<invoke");
+    expect(JSON.stringify(events)).toContain("Hello");
+    expect(events.map((event) => requireRecord(event, "event").type)).not.toContain(
+      "toolcall_start",
+    );
+    expect(done.reason).toBe("stop");
+    expect(requireRecord(done.message, "done message").content).toEqual([
+      { type: "text", text: "Hello" },
+    ]);
+  });
+
   it("does not buffer normal prose that starts like a final answer", async () => {
     const resultMessage = {
       role: "assistant",
