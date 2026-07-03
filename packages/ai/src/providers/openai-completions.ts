@@ -62,6 +62,7 @@ import {
   type OpenAIToolProjection,
 } from "./openai-tool-projection.js";
 import { buildBaseOptions } from "./simple-options.js";
+import { isLiteLLMAnthropicModel } from "./stream-wrappers/anthropic-family-cache-semantics.js";
 import { describeToolResultMediaPlaceholder, extractToolResultText } from "./tool-result-text.js";
 import { transformMessages } from "./transform-messages.js";
 
@@ -124,6 +125,7 @@ type ResolvedOpenAICompletionsCompat = Omit<
   "cacheControlFormat"
 > & {
   cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
+  requiresExplicitCacheConfigForCacheControl: boolean;
 };
 
 type ChatCompletionInstructionMessageParam =
@@ -668,7 +670,9 @@ function buildParams(
   compat: ResolvedOpenAICompletionsCompat = getCompat(model),
   cacheRetention: CacheRetention = resolveCacheRetention(options?.cacheRetention),
 ) {
-  const cacheControl = getCompatCacheControl(compat, cacheRetention);
+  const cacheControl = getCompatCacheControl(compat, cacheRetention, {
+    hasExplicitCacheConfig: options?.cacheRetention !== undefined,
+  });
   // Transient runtime-context carrier indexes skip cache anchoring so the breakpoint
   // stays on the last stable user turn; conversion-to-policy must not splice messages.
   const cacheOptOutIndexes = new Set<number>();
@@ -852,8 +856,12 @@ function clampOpenAICompletionsMaxTokens(
 function getCompatCacheControl(
   compat: ResolvedOpenAICompletionsCompat,
   cacheRetention: CacheRetention,
+  options: { hasExplicitCacheConfig: boolean },
 ): OpenAICompatCacheControl | undefined {
   if (compat.cacheControlFormat !== "anthropic" || cacheRetention === "none") {
+    return undefined;
+  }
+  if (compat.requiresExplicitCacheConfigForCacheControl && !options.hasExplicitCacheConfig) {
     return undefined;
   }
 
@@ -1370,8 +1378,11 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
   const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
   const isDeepSeek = provider === "deepseek" || baseUrl.includes("deepseek.com");
   const isXiaomi = provider === "xiaomi" || baseUrl.includes("xiaomimimo.com");
-  const cacheControlFormat =
-    provider === "openrouter" && model.id.startsWith("anthropic/") ? "anthropic" : undefined;
+  const isLiteLLM = provider === "litellm";
+  const usesAnthropicCacheControl =
+    (provider === "openrouter" && model.id.startsWith("anthropic/")) ||
+    (isLiteLLM && isLiteLLMAnthropicModel(model.id));
+  const cacheControlFormat = usesAnthropicCacheControl ? "anthropic" : undefined;
 
   return {
     supportsStore: !isNonStandard,
@@ -1400,6 +1411,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
     zaiToolStream: false,
     supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway,
     cacheControlFormat,
+    requiresExplicitCacheConfigForCacheControl: isLiteLLM,
     sendSessionAffinityHeaders: false,
     supportsPromptCacheKey: false,
     supportsLongCacheRetention: !(isTogether || isCloudflareWorkersAI || isCloudflareAiGateway),
@@ -1437,6 +1449,7 @@ function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletion
     zaiToolStream: model.compat.zaiToolStream ?? detected.zaiToolStream,
     supportsStrictMode: model.compat.supportsStrictMode ?? detected.supportsStrictMode,
     cacheControlFormat: model.compat.cacheControlFormat ?? detected.cacheControlFormat,
+    requiresExplicitCacheConfigForCacheControl: detected.requiresExplicitCacheConfigForCacheControl,
     sendSessionAffinityHeaders:
       model.compat.sendSessionAffinityHeaders ?? detected.sendSessionAffinityHeaders,
     supportsPromptCacheKey: model.compat.supportsPromptCacheKey ?? detected.supportsPromptCacheKey,
