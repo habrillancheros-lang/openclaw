@@ -160,6 +160,33 @@ describe("infra runtime", () => {
       }
     });
 
+    it("lets zero-delay restarts emit before scheduled audit persistence", async () => {
+      const emitSpy = vi.spyOn(process, "emit");
+      const handler = () => {};
+      process.on("SIGUSR1", handler);
+      const auditWriter = vi.fn((eventType: string) => {
+        if (eventType === "scheduled") {
+          expect(emitSpy).toHaveBeenCalledWith("SIGUSR1");
+        }
+      });
+      testing.setRestartAuditWriterOverride(auditWriter);
+      try {
+        scheduleGatewaySigusr1Restart({
+          delayMs: 0,
+          reason: "zero-delay audit ordering",
+          skipCooldown: true,
+        });
+
+        expect(auditWriter).not.toHaveBeenCalledWith("scheduled");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(emitSpy).toHaveBeenCalledWith("SIGUSR1");
+        await vi.runOnlyPendingTimersAsync();
+        expect(auditWriter).toHaveBeenCalledWith("scheduled");
+      } finally {
+        process.removeListener("SIGUSR1", handler);
+      }
+    });
+
     it("carries scheduler audit metadata into emit audit rows", async () => {
       const handler = () => {};
       const events: Array<Record<string, unknown>> = [];
@@ -465,9 +492,12 @@ describe("infra runtime", () => {
       }
     });
 
-    it("re-arms an earlier restart before persisting its reschedule audit", () => {
+    it("re-arms an earlier restart before persisting its reschedule audit", async () => {
       const sessionAHooks = vi.fn(async () => {});
       const sessionBHooks = vi.fn(async () => {});
+      const emitSpy = vi.spyOn(process, "emit");
+      const handler = () => {};
+      process.on("SIGUSR1", handler);
       scheduleGatewaySigusr1Restart({
         delayMs: 1_000,
         sessionKey: "agent:main:session-A",
@@ -475,17 +505,24 @@ describe("infra runtime", () => {
       });
       const auditWriter = vi.fn((eventType: string) => {
         if (eventType === "rescheduled") {
-          expect(vi.getTimerCount()).toBe(1);
+          expect(sessionBHooks).toHaveBeenCalledTimes(1);
+          expect(emitSpy).toHaveBeenCalledWith("SIGUSR1");
         }
       });
       testing.setRestartAuditWriterOverride(auditWriter);
 
-      scheduleGatewaySigusr1Restart({
-        delayMs: 0,
-        sessionKey: "agent:main:session-B",
-        emitHooks: { beforeEmit: sessionBHooks },
-      });
-      expect(auditWriter).toHaveBeenCalledWith("rescheduled");
+      try {
+        scheduleGatewaySigusr1Restart({
+          delayMs: 0,
+          sessionKey: "agent:main:session-A",
+          emitHooks: { beforeEmit: sessionBHooks },
+        });
+        expect(auditWriter).not.toHaveBeenCalledWith("rescheduled");
+        await vi.runOnlyPendingTimersAsync();
+        expect(auditWriter).toHaveBeenCalledWith("rescheduled");
+      } finally {
+        process.removeListener("SIGUSR1", handler);
+      }
     });
 
     it("rejects earlier reschedule hooks from a different session (#86742)", async () => {

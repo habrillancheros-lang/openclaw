@@ -487,6 +487,22 @@ function writeGatewayRestartAuditEventSync(opts: RestartAuditEvent): void {
   }
 }
 
+function writeGatewayRestartAuditEventAfterRestartCriticalPath(opts: RestartAuditEvent): void {
+  const write = () => writeGatewayRestartAuditEventSync(opts);
+  const handle = setTimeout(write, 0);
+  handle.unref?.();
+}
+
+function writeGatewayRestartScheduleAuditEvent(opts: RestartAuditEvent): void {
+  const delayMs =
+    typeof opts.delayMs === "number" && Number.isFinite(opts.delayMs) ? opts.delayMs : undefined;
+  if (delayMs !== undefined && delayMs <= 0) {
+    writeGatewayRestartAuditEventAfterRestartCriticalPath(opts);
+    return;
+  }
+  writeGatewayRestartAuditEventSync(opts);
+}
+
 function formatRestartAudit(audit: RestartAuditInfo | undefined): string {
   const actor = typeof audit?.actor === "string" && audit.actor.trim() ? audit.actor.trim() : null;
   const deviceId =
@@ -573,21 +589,23 @@ export function emitGatewayRestart(
   } catch {
     // Roll back first so audit storage cannot delay restart availability.
     rollBackGatewayRestartEmission();
+    const auditReason = emittedRestartReason ?? auditEvent?.reason;
     writeGatewayRestartAuditEventSync({
       ...auditEvent,
       eventType: "emit_failed",
-      reason: emittedRestartReason,
-      source: auditEvent?.source ?? intent?.reason ?? reasonOverride,
+      reason: auditReason,
+      source: auditEvent?.source ?? intent?.reason ?? reasonOverride ?? auditReason,
     });
     return false;
   }
   lastRestartEmittedAt = Date.now();
   // Restart progress must never wait for the shared state database.
+  const auditReason = emittedRestartReason ?? auditEvent?.reason;
   writeGatewayRestartAuditEventSync({
     ...auditEvent,
     eventType: "emit_requested",
-    reason: emittedRestartReason,
-    source: auditEvent?.source ?? intent?.reason ?? reasonOverride,
+    reason: auditReason,
+    source: auditEvent?.source ?? intent?.reason ?? reasonOverride ?? auditReason,
   });
   return true;
 }
@@ -1196,7 +1214,7 @@ export function scheduleGatewaySigusr1Restart(opts?: {
         pendingRestartAudit = nextPendingAudit;
         pendingRestartSkipDeferral = pendingRestartSkipDeferral || skipDeferral;
         armPendingRestartTimer(requestedDueAt, nowMs);
-        writeGatewayRestartAuditEventSync({
+        writeGatewayRestartScheduleAuditEvent({
           eventType: "rescheduled",
           reason,
           source: opts?.audit?.source,
@@ -1250,7 +1268,7 @@ export function scheduleGatewaySigusr1Restart(opts?: {
         pendingRestartAudit = nextPendingAudit;
       }
       pendingRestartSkipDeferral = pendingRestartSkipDeferral || skipDeferral;
-      writeGatewayRestartAuditEventSync({
+      writeGatewayRestartScheduleAuditEvent({
         eventType: "coalesced",
         reason,
         source: opts?.audit?.source,
@@ -1294,9 +1312,9 @@ export function scheduleGatewaySigusr1Restart(opts?: {
   armPendingRestartTimer(requestedDueAt, nowMs);
 
   if (rescheduleAudit) {
-    writeGatewayRestartAuditEventSync(rescheduleAudit);
+    writeGatewayRestartScheduleAuditEvent(rescheduleAudit);
   }
-  writeGatewayRestartAuditEventSync({
+  writeGatewayRestartScheduleAuditEvent({
     eventType: "scheduled",
     reason,
     source: opts?.audit?.source,

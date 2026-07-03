@@ -26,6 +26,7 @@ import {
   emitGatewayRestart,
   resolveGatewayRestartDeferralTimeoutMs,
   setGatewaySigusr1RestartPolicy,
+  type RestartAuditInfo,
 } from "../infra/restart.js";
 import { getTotalQueueSize } from "../process/command-queue.js";
 import {
@@ -275,6 +276,36 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     const shown = blockers.slice(0, 8).map(formatTaskBlocker);
     const omitted = blockers.length - shown.length;
     return omitted > 0 ? `${shown.join("; ")}; +${omitted} more` : shown.join("; ");
+  };
+  const buildConfigRestartAudit = (
+    plan: GatewayReloadPlan,
+    active: ReturnType<typeof getActiveCounts>,
+  ) => {
+    const taskBlockers = formatTaskBlockers();
+    const activeDetails = formatActiveDetails(active);
+    const audit: RestartAuditInfo = {
+      source: "config_reload",
+      changedPaths: plan.changedPaths,
+      context: {
+        restartReasons: plan.restartReasons,
+        hotReasons: plan.hotReasons,
+        reloadHooks: plan.reloadHooks,
+        reloadPlugins: plan.reloadPlugins,
+        restartChannels: [...plan.restartChannels],
+      },
+      preflight: {
+        active,
+        activeDetails,
+        ...(taskBlockers ? { taskBlockers } : {}),
+      },
+    };
+    return {
+      eventType: "scheduled" as const,
+      reason: "config reload restart",
+      source: "config_reload",
+      audit,
+      preflight: audit.preflight,
+    };
   };
   const collectActiveRestartSessionKeys = () => {
     return new Set<string>(listActiveEmbeddedRunSessionKeys());
@@ -606,6 +637,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
 
     const active = getActiveCounts();
+    const auditEvent = buildConfigRestartAudit(plan, active);
 
     if (active.totalActive > 0) {
       // Avoid spinning up duplicate polling loops from repeated config changes.
@@ -627,6 +659,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
 
       deferGatewayRestartUntilIdle({
         getPendingCount: () => getActiveCounts().totalActive,
+        auditEvent,
         maxWaitMs: resolveGatewayRestartDeferralTimeoutMs(
           nextConfig.gateway?.reload?.deferralTimeoutMs,
         ),
@@ -671,7 +704,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
     // No active operations or pending replies, restart immediately
     params.logReload.warn(`config change requires gateway restart (${reasons})`);
-    const emitted = emitGatewayRestart();
+    const emitted = emitGatewayRestart(undefined, undefined, auditEvent);
     if (!emitted) {
       params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
     }

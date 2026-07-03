@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConfigWriteNotification } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { consumeGatewaySigusr1RestartIntent } from "../infra/restart.js";
+import { consumeGatewaySigusr1RestartIntent, testing as restartTesting } from "../infra/restart.js";
 import {
   pinActivePluginChannelRegistry,
   releasePinnedPluginChannelRegistry,
@@ -801,7 +801,6 @@ describe("gateway restart deferral preflight", () => {
   });
 
   it("logs active task run ids before waiting and when forcing after timeout", async () => {
-    const restartTesting = (await import("../infra/restart.js")).testing;
     restartTesting.resetSigusr1State();
     const logReload = { info: vi.fn(), warn: vi.fn() };
     const { requestGatewayRestart } = createReloadHandlersForTest(logReload);
@@ -887,8 +886,135 @@ describe("gateway restart deferral preflight", () => {
     }
   });
 
+  it("threads config reload audit context through immediate restart emission", () => {
+    restartTesting.resetSigusr1State();
+    const events: Array<Record<string, unknown>> = [];
+    restartTesting.setRestartAuditEventWriterOverride((event) => {
+      events.push(event as unknown as Record<string, unknown>);
+    });
+    const logReload = { info: vi.fn(), warn: vi.fn() };
+    const { requestGatewayRestart } = createReloadHandlersForTest(logReload);
+    const signalSpy = vi.fn();
+    process.once("SIGUSR1", signalSpy);
+    try {
+      requestGatewayRestart(
+        {
+          changedPaths: ["gateway.port"],
+          restartGateway: true,
+          restartReasons: ["gateway.port"],
+          hotReasons: [],
+          reloadHooks: false,
+          restartGmailWatcher: false,
+          restartCron: false,
+          restartHeartbeat: false,
+          restartHealthMonitor: false,
+          reloadPlugins: false,
+          restartChannels: new Set(),
+          disposeMcpRuntimes: false,
+          noopPaths: [],
+        },
+        {
+          gateway: { reload: { deferralTimeoutMs: 1_000 } },
+        },
+      );
+
+      expect(signalSpy).toHaveBeenCalledTimes(1);
+      const emitEvent = events.find((event) => event.eventType === "emit_requested");
+      expect(emitEvent).toEqual(
+        expect.objectContaining({
+          eventType: "emit_requested",
+          reason: "config reload restart",
+          source: "config_reload",
+          audit: expect.objectContaining({
+            source: "config_reload",
+            changedPaths: ["gateway.port"],
+          }),
+          preflight: expect.objectContaining({
+            active: expect.objectContaining({ totalActive: 0 }),
+            activeDetails: [],
+          }),
+        }),
+      );
+    } finally {
+      process.removeListener("SIGUSR1", signalSpy);
+      restartTesting.resetSigusr1State();
+    }
+  });
+
+  it("threads config reload audit context through deferred forced restart emission", async () => {
+    restartTesting.resetSigusr1State();
+    const events: Array<Record<string, unknown>> = [];
+    restartTesting.setRestartAuditEventWriterOverride((event) => {
+      events.push(event as unknown as Record<string, unknown>);
+    });
+    const logReload = { info: vi.fn(), warn: vi.fn() };
+    const { requestGatewayRestart } = createReloadHandlersForTest(logReload);
+    hoisted.activeTaskCount.value = 1;
+    hoisted.activeTaskBlockers.push({
+      taskId: "task-nightly",
+      runId: "run-nightly",
+      status: "running",
+      runtime: "cron",
+      label: "nightly sync",
+      title: "refresh all accounts",
+    });
+    const signalSpy = vi.fn();
+    process.once("SIGUSR1", signalSpy);
+    vi.useFakeTimers();
+
+    try {
+      requestGatewayRestart(
+        {
+          changedPaths: ["gateway.port"],
+          restartGateway: true,
+          restartReasons: ["gateway.port"],
+          hotReasons: [],
+          reloadHooks: false,
+          restartGmailWatcher: false,
+          restartCron: false,
+          restartHeartbeat: false,
+          restartHealthMonitor: false,
+          reloadPlugins: false,
+          restartChannels: new Set(),
+          disposeMcpRuntimes: false,
+          noopPaths: [],
+        },
+        {
+          gateway: { reload: { deferralTimeoutMs: 1_000 } },
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.resolve();
+
+      expect(signalSpy).toHaveBeenCalledTimes(1);
+      const emitEvent = events.find((event) => event.eventType === "emit_requested");
+      expect(emitEvent).toEqual(
+        expect.objectContaining({
+          eventType: "emit_requested",
+          reason: "config reload forced restart",
+          source: "config_reload",
+          audit: expect.objectContaining({
+            source: "config_reload",
+            changedPaths: ["gateway.port"],
+          }),
+          preflight: expect.objectContaining({
+            active: expect.objectContaining({ activeTasks: 1, totalActive: 1 }),
+            activeDetails: ["1 background task run(s)"],
+            taskBlockers: expect.stringContaining("taskId=task-nightly"),
+          }),
+        }),
+      );
+    } finally {
+      hoisted.activeTaskCount.value = 0;
+      hoisted.activeTaskBlockers.length = 0;
+      vi.useRealTimers();
+      process.removeListener("SIGUSR1", signalSpy);
+      restartTesting.resetSigusr1State();
+    }
+  });
+
   it("uses the default restart deferral timeout when config omits deferralTimeoutMs", async () => {
-    const restartTesting = (await import("../infra/restart.js")).testing;
     restartTesting.resetSigusr1State();
     const { requestGatewayRestart } = createReloadHandlersForTest();
     hoisted.activeTaskCount.value = 1;
