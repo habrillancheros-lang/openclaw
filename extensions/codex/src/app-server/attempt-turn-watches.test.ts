@@ -341,6 +341,14 @@ describe("isCodexTurnAbortMarkerNotification", () => {
     ).toBe(false);
   });
 
+  it("ignores a whitespace-only marker body", () => {
+    expect(
+      isCodexTurnAbortMarkerNotification(
+        abortMarkerNotification("<turn_aborted>\n \n</turn_aborted>"),
+      ),
+    ).toBe(false);
+  });
+
   it("does not treat the current user prompt echo as an abort marker", () => {
     const text = `<turn_aborted>\n${CANONICAL_GUIDANCE}\n</turn_aborted>`;
     expect(

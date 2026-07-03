@@ -442,11 +442,19 @@ export function isCodexTurnAbortMarkerNotification(
 }
 
 function hasCodexTurnAbortMarker(text: string): boolean {
-  return (
-    text.startsWith(CODEX_TURN_ABORT_MARKER_START) &&
-    text.endsWith(CODEX_TURN_ABORT_MARKER_END) &&
-    text.length > CODEX_TURN_ABORT_MARKER_START.length + CODEX_TURN_ABORT_MARKER_END.length
-  );
+  if (
+    !text.startsWith(CODEX_TURN_ABORT_MARKER_START) ||
+    !text.endsWith(CODEX_TURN_ABORT_MARKER_END)
+  ) {
+    return false;
+  }
+  // Require a non-empty body between the markers. Slice the tags off and trim so
+  // a whitespace-only body (e.g. `<turn_aborted>\n \n</turn_aborted>`) is not
+  // treated as an abort marker.
+  const body = text
+    .slice(CODEX_TURN_ABORT_MARKER_START.length, -CODEX_TURN_ABORT_MARKER_END.length)
+    .trim();
+  return body.length > 0;
 }
 
 function extractRawResponseItemText(item: JsonObject): string {
