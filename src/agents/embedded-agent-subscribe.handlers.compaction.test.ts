@@ -1,5 +1,7 @@
 // Compaction handler tests cover session-store reconciliation and lifecycle
 // logging for automatic and manual embedded run compactions.
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { drainSessionStoreWriterQueuesForTest } from "../config/sessions.js";
@@ -129,8 +131,14 @@ function loggedInfoMessageAt(info: ReturnType<typeof vi.fn>, index: number): str
   return message;
 }
 
+const tempDirsToCleanup: string[] = [];
+
 afterEach(async () => {
   await drainSessionStoreWriterQueuesForTest();
+  // clean up temp dirs that were kept alive for fire-and-forget writes
+  for (const dir of tempDirsToCleanup.splice(0)) {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("reconcileSessionStoreCompactionCountAfterSuccess", () => {
@@ -405,24 +413,27 @@ describe("handleCompactionEnd", () => {
         usage: freshUsage,
       }),
     ] as AgentMessage[];
-    await withTempDir({ prefix: "openclaw-compaction-usage-" }, async (tmp) => {
-      const storePath = path.join(tmp, "sessions.json");
-      const sessionKey = "main";
-      const ctx = createCompactionContext({
-        storePath,
-        sessionKey,
-        initialCount: 0,
-        messages,
-      });
-
-      finishCompaction(ctx);
-
-      const staleAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
-      const freshAssistant = messages[3] as Extract<AgentMessage, { role: "assistant" }>;
-      expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
-      expect(freshAssistant.usage).toEqual(freshUsage);
-      await drainSessionStoreWriterQueuesForTest();
+    // fire-and-forget reconcileSessionStoreCompactionCountAfterSuccess means
+    // the session store may still write after finishCompaction returns; keep
+    // the temp dir alive (no withTempDir cleanup) to avoid a stale-dir race.
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-compaction-usage-"));
+    tempDirsToCleanup.push(tmp);
+    const storePath = path.join(tmp, "sessions.json");
+    const sessionKey = "main";
+    const ctx = createCompactionContext({
+      storePath,
+      sessionKey,
+      initialCount: 0,
+      messages,
     });
+
+    finishCompaction(ctx);
+
+    const staleAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
+    const freshAssistant = messages[3] as Extract<AgentMessage, { role: "assistant" }>;
+    expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
+    expect(freshAssistant.usage).toEqual(freshUsage);
+    await drainSessionStoreWriterQueuesForTest();
   });
 
   it("uses the compaction timestamp for summary-first transcripts", async () => {
@@ -442,24 +453,27 @@ describe("handleCompactionEnd", () => {
         usage: freshUsage,
       }),
     ] as AgentMessage[];
-    await withTempDir({ prefix: "openclaw-compaction-summary-first-" }, async (tmp) => {
-      const storePath = path.join(tmp, "sessions.json");
-      const sessionKey = "main";
-      const ctx = createCompactionContext({
-        storePath,
-        sessionKey,
-        initialCount: 0,
-        messages,
-      });
-
-      finishCompaction(ctx);
-
-      const staleAssistant = messages[1] as Extract<AgentMessage, { role: "assistant" }>;
-      const freshAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
-      expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
-      expect(freshAssistant.usage).toEqual(freshUsage);
-      await drainSessionStoreWriterQueuesForTest();
+    // fire-and-forget reconcileSessionStoreCompactionCountAfterSuccess means
+    // the session store may still write after finishCompaction returns; keep
+    // the temp dir alive (no withTempDir cleanup) to avoid a stale-dir race.
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-compaction-summary-first-"));
+    tempDirsToCleanup.push(tmp);
+    const storePath = path.join(tmp, "sessions.json");
+    const sessionKey = "main";
+    const ctx = createCompactionContext({
+      storePath,
+      sessionKey,
+      initialCount: 0,
+      messages,
     });
+
+    finishCompaction(ctx);
+
+    const staleAssistant = messages[1] as Extract<AgentMessage, { role: "assistant" }>;
+    const freshAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
+    expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
+    expect(freshAssistant.usage).toEqual(freshUsage);
+    await drainSessionStoreWriterQueuesForTest();
   });
 
   it("uses index fallback only for legacy transcripts without timestamps", async () => {
@@ -476,24 +490,27 @@ describe("handleCompactionEnd", () => {
         usage: freshUsage,
       }),
     ] as AgentMessage[];
-    await withTempDir({ prefix: "openclaw-compaction-legacy-usage-" }, async (tmp) => {
-      const storePath = path.join(tmp, "sessions.json");
-      const sessionKey = "main";
-      const ctx = createCompactionContext({
-        storePath,
-        sessionKey,
-        initialCount: 0,
-        messages,
-      });
-
-      finishCompaction(ctx);
-
-      const staleAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
-      const freshAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
-      expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
-      expect(freshAssistant.usage).toEqual(freshUsage);
-      await drainSessionStoreWriterQueuesForTest();
+    // fire-and-forget reconcileSessionStoreCompactionCountAfterSuccess means
+    // the session store may still write after finishCompaction returns; keep
+    // the temp dir alive (no withTempDir cleanup) to avoid a stale-dir race.
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-compaction-legacy-usage-"));
+    tempDirsToCleanup.push(tmp);
+    const storePath = path.join(tmp, "sessions.json");
+    const sessionKey = "main";
+    const ctx = createCompactionContext({
+      storePath,
+      sessionKey,
+      initialCount: 0,
+      messages,
     });
+
+    finishCompaction(ctx);
+
+    const staleAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
+    const freshAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
+    expect(staleAssistant.usage).toEqual(makeZeroUsageSnapshot());
+    expect(freshAssistant.usage).toEqual(freshUsage);
+    await drainSessionStoreWriterQueuesForTest();
   });
 
   it("clears assistant usage when final compaction has no summary marker", async () => {
@@ -510,24 +527,27 @@ describe("handleCompactionEnd", () => {
         usage: secondUsage,
       }),
     ] as AgentMessage[];
-    await withTempDir({ prefix: "openclaw-compaction-no-summary-" }, async (tmp) => {
-      const storePath = path.join(tmp, "sessions.json");
-      const sessionKey = "main";
-      const ctx = createCompactionContext({
-        storePath,
-        sessionKey,
-        initialCount: 0,
-        messages,
-      });
-
-      finishCompaction(ctx);
-
-      const firstAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
-      const secondAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
-      expect(firstAssistant.usage).toEqual(makeZeroUsageSnapshot());
-      expect(secondAssistant.usage).toEqual(makeZeroUsageSnapshot());
-      await drainSessionStoreWriterQueuesForTest();
+    // fire-and-forget reconcileSessionStoreCompactionCountAfterSuccess means
+    // the session store may still write after finishCompaction returns; keep
+    // the temp dir alive (no withTempDir cleanup) to avoid a stale-dir race.
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-compaction-no-summary-"));
+    tempDirsToCleanup.push(tmp);
+    const storePath = path.join(tmp, "sessions.json");
+    const sessionKey = "main";
+    const ctx = createCompactionContext({
+      storePath,
+      sessionKey,
+      initialCount: 0,
+      messages,
     });
+
+    finishCompaction(ctx);
+
+    const firstAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
+    const secondAssistant = messages[2] as Extract<AgentMessage, { role: "assistant" }>;
+    expect(firstAssistant.usage).toEqual(makeZeroUsageSnapshot());
+    expect(secondAssistant.usage).toEqual(makeZeroUsageSnapshot());
+    await drainSessionStoreWriterQueuesForTest();
   });
 
   it("does not let legacy index fallback erase timestamp-fresh usage", async () => {
@@ -540,21 +560,24 @@ describe("handleCompactionEnd", () => {
       }),
       makeCompactionSummaryMessage(2_000),
     ] as AgentMessage[];
-    await withTempDir({ prefix: "openclaw-compaction-timestamp-fresh-" }, async (tmp) => {
-      const storePath = path.join(tmp, "sessions.json");
-      const sessionKey = "main";
-      const ctx = createCompactionContext({
-        storePath,
-        sessionKey,
-        initialCount: 0,
-        messages,
-      });
-
-      finishCompaction(ctx);
-
-      const freshAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
-      expect(freshAssistant.usage).toEqual(freshUsage);
-      await drainSessionStoreWriterQueuesForTest();
+    // fire-and-forget reconcileSessionStoreCompactionCountAfterSuccess means
+    // the session store may still write after finishCompaction returns; keep
+    // the temp dir alive (no withTempDir cleanup) to avoid a stale-dir race.
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-compaction-timestamp-fresh-"));
+    tempDirsToCleanup.push(tmp);
+    const storePath = path.join(tmp, "sessions.json");
+    const sessionKey = "main";
+    const ctx = createCompactionContext({
+      storePath,
+      sessionKey,
+      initialCount: 0,
+      messages,
     });
+
+    finishCompaction(ctx);
+
+    const freshAssistant = messages[0] as Extract<AgentMessage, { role: "assistant" }>;
+    expect(freshAssistant.usage).toEqual(freshUsage);
+    await drainSessionStoreWriterQueuesForTest();
   });
 });
