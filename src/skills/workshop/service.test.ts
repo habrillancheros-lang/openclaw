@@ -389,7 +389,10 @@ describe("skill workshop proposals", () => {
     const proposal = await proposeUpdateSkill({
       workspaceDir,
       skillName: "update-proposal-reviewer",
-      content: "# Update Proposal Reviewer\n\nUpdated complete review workflow.\n",
+      content:
+        "# Update Proposal Reviewer\n\n" +
+        "## Proposed changes\n\n" +
+        "Updated complete review workflow.\n",
     });
 
     await expect(

@@ -688,8 +688,12 @@ function assertCompleteSkillUpdateDraft(params: {
     previousH1 !== undefined &&
     proposedH1 !== undefined &&
     normalizeHeadingForComparison(previousH1) === normalizeHeadingForComparison(proposedH1);
+  const markerBodyForCounting =
+    preservesSkillHeading && proposedH1 !== undefined && isUpdateProposalHeading(proposedH1)
+      ? proposedBodyLower.replace(/^#\s+.*\bupdate proposal\b.*(?:\r?\n|$)/im, "")
+      : proposedBodyLower;
   const proposalMarkerHits = proposalLikeMarkers.filter((marker) =>
-    proposedBodyLower.includes(marker),
+    markerBodyForCounting.includes(marker),
   ).length;
   const hasStrongProposalMarker =
     (!preservesSkillHeading && /^#\s+.*\bupdate proposal\b/im.test(proposedBody)) ||
