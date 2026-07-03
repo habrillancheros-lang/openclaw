@@ -25,7 +25,6 @@ export async function buildStatusReply(
   try {
     const statusText = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        clearTimeout(timer);
         reject(new Error("Status render timeout"));
       }, 10_000);
       buildStatusText({
