@@ -151,6 +151,24 @@ describe("buildCodexUserMcpServersThreadConfigPatch", () => {
     ).toThrow(
       'Cannot project mcp.servers.docs.toolFilter.include pattern "search_*" into Codex enabled_tools',
     );
+
+    expect(() =>
+      buildCodexUserMcpServersThreadConfigPatch({
+        mcp: {
+          servers: {
+            docs: {
+              transport: "streamable-http",
+              url: "https://docs.example.com/mcp",
+              toolFilter: {
+                exclude: ["admin_*"],
+              },
+            },
+          },
+        },
+      } as unknown as OpenClawConfig),
+    ).toThrow(
+      'Cannot project mcp.servers.docs.toolFilter.exclude pattern "admin_*" into Codex disabled_tools',
+    );
   });
 
   it("uses the Codex-native approval spelling when configured", () => {

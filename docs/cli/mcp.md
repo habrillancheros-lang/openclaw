@@ -253,7 +253,7 @@ Current bridge behavior:
 
 - inbound `user` transcript messages are forwarded as `notifications/claude/channel`
 - Claude permission requests received over MCP are tracked in-memory
-- if the linked conversation later sends `yes abcde` or `no abcde`, the bridge converts that to `notifications/claude/channel/permission`
+- if the command owner in the linked conversation later sends `yes abcde` or `no abcde`, the bridge converts that to `notifications/claude/channel/permission`
 - these notifications are live-session only; if the MCP client disconnects, there is no push target
 
 This is intentionally client-specific. Generic MCP clients should rely on the standard polling tools.
@@ -393,6 +393,7 @@ Those saved definitions are for runtimes that OpenClaw launches or configures la
     - HTTP servers can use static headers, OAuth login, TLS verification control, and mTLS certificate/key paths
     - embedded OpenClaw exposes configured MCP tools in normal `coding` and `messaging` tool profiles; `minimal` still hides them, and `tools.deny: ["bundle-mcp"]` disables them explicitly
     - per-server `toolFilter.include` and `toolFilter.exclude` filter discovered MCP tools before they become OpenClaw tools
+    - Codex app-server projection only supports exact `toolFilter.include` and `toolFilter.exclude` tool names; wildcard filters fail closed instead of projecting a broader tool set
     - servers that advertise resources or prompts also expose utility tools for listing/reading resources and listing/fetching prompts; those generated utility names (`resources_list`, `resources_read`, `prompts_list`, `prompts_get`) use the same include/exclude filter
     - dynamic MCP tool-list changes invalidate the cached catalog for that session; the next discovery/use refreshes from the server
     - repeated MCP tool request/protocol failures pause that server briefly so one broken server does not consume the whole turn
@@ -723,7 +724,9 @@ Sensitive values in `url` (userinfo) and `headers` are redacted in logs and stat
 
 OAuth is for HTTP MCP servers that advertise the MCP OAuth flow. Static `Authorization` headers are ignored for a server while `auth: "oauth"` is enabled.
 
-When a remote MCP service is already backed by an OpenClaw refresh-capable auth profile, set `oauth.authProfileId` instead of storing a static bearer header. OpenClaw refreshes that profile before runtime projection and passes only the current access token to the downstream MCP client.
+When a remote MCP service is already backed by an OpenClaw refresh-capable auth profile, set `oauth.authProfileId` instead of storing a static bearer header. This is an explicit auth selector: existing `auth: "oauth"` servers without `oauth.authProfileId` keep using MCP-native OAuth login, while servers with `oauth.authProfileId` require a refresh-capable OpenClaw OAuth profile. OpenClaw refreshes that profile before runtime projection and passes only the current access token to the downstream MCP client; static token profiles fail clearly instead of pretending to refresh.
+
+For local Codex app-server threads, that current access token is materialized as the MCP `Authorization` header because Codex receives native MCP client config. OpenClaw rejects `oauth.authProfileId` projection for remote Codex app-server connections so bearer tokens are not handed across that trust boundary implicitly.
 
 <Steps>
   <Step title="Save the server">
