@@ -19,6 +19,7 @@ import {
   parseAssistantTextSignature,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
+import { escapeAssistantTranscriptRoleHeaders } from "../shared/text/assistant-visible-text.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
@@ -252,7 +253,11 @@ export function augmentChatHistoryWithCanvasBlocks(messages: unknown[]): unknown
 
 function sanitizeChatHistoryContentBlock(
   block: unknown,
-  opts?: { preserveExactToolPayload?: boolean; maxChars?: number },
+  opts?: {
+    escapeAssistantTranscriptHeaders?: boolean;
+    preserveExactToolPayload?: boolean;
+    maxChars?: number;
+  },
 ): { block: unknown; changed: boolean } {
   if (!block || typeof block !== "object") {
     return { block, changed: false };
@@ -261,6 +266,8 @@ function sanitizeChatHistoryContentBlock(
   let changed = false;
   const preserveExactToolPayload =
     opts?.preserveExactToolPayload === true || isToolHistoryBlockType(entry.type);
+  const escapeTranscriptHeaders =
+    opts?.escapeAssistantTranscriptHeaders === true && !preserveExactToolPayload;
   const maxChars = opts?.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
   if (typeof entry.text === "string") {
     const stripped = stripInlineDirectiveTagsForDisplay(entry.text);
@@ -268,9 +275,12 @@ function sanitizeChatHistoryContentBlock(
       entry.text = stripped.text;
       changed ||= stripped.changed;
     } else {
-      const res = truncateChatHistoryText(stripped.text, maxChars);
+      const visibleText = escapeTranscriptHeaders
+        ? escapeAssistantTranscriptRoleHeaders(stripped.text)
+        : stripped.text;
+      const res = truncateChatHistoryText(visibleText, maxChars);
       entry.text = res.text;
-      changed ||= stripped.changed || res.truncated;
+      changed ||= stripped.changed || visibleText !== stripped.text || res.truncated;
     }
   }
   if (typeof entry.content === "string") {
@@ -279,9 +289,12 @@ function sanitizeChatHistoryContentBlock(
       entry.content = stripped.text;
       changed ||= stripped.changed;
     } else {
-      const res = truncateChatHistoryText(stripped.text, maxChars);
+      const visibleText = escapeTranscriptHeaders
+        ? escapeAssistantTranscriptRoleHeaders(stripped.text)
+        : stripped.text;
+      const res = truncateChatHistoryText(visibleText, maxChars);
       entry.content = res.text;
-      changed ||= stripped.changed || res.truncated;
+      changed ||= stripped.changed || visibleText !== stripped.text || res.truncated;
     }
   }
   if (typeof entry.partialJson === "string" && !preserveExactToolPayload) {
@@ -469,6 +482,7 @@ function sanitizeChatHistoryMessage(
     typeof entry.tool_name === "string" ||
     typeof entry.toolCallId === "string" ||
     typeof entry.tool_call_id === "string";
+  const escapeAssistantTranscriptHeaders = role === "assistant" && !preserveExactToolPayload;
 
   if ("details" in entry) {
     delete entry.details;
@@ -511,13 +525,20 @@ function sanitizeChatHistoryMessage(
       entry.content = stripped.text;
       changed ||= stripped.changed;
     } else {
-      const res = truncateChatHistoryText(stripped.text, maxChars);
+      const visibleText = escapeAssistantTranscriptHeaders
+        ? escapeAssistantTranscriptRoleHeaders(stripped.text)
+        : stripped.text;
+      const res = truncateChatHistoryText(visibleText, maxChars);
       entry.content = res.text;
-      changed ||= stripped.changed || res.truncated;
+      changed ||= stripped.changed || visibleText !== stripped.text || res.truncated;
     }
   } else if (Array.isArray(entry.content)) {
     const updated = entry.content.map((block) =>
-      sanitizeChatHistoryContentBlock(block, { preserveExactToolPayload, maxChars }),
+      sanitizeChatHistoryContentBlock(block, {
+        escapeAssistantTranscriptHeaders,
+        preserveExactToolPayload,
+        maxChars,
+      }),
     );
     if (updated.some((item) => item.changed)) {
       entry.content = updated.map((item) => item.block);
@@ -547,9 +568,12 @@ function sanitizeChatHistoryMessage(
       entry.text = stripped.text;
       changed ||= stripped.changed;
     } else {
-      const res = truncateChatHistoryText(stripped.text, maxChars);
+      const visibleText = escapeAssistantTranscriptHeaders
+        ? escapeAssistantTranscriptRoleHeaders(stripped.text)
+        : stripped.text;
+      const res = truncateChatHistoryText(visibleText, maxChars);
       entry.text = res.text;
-      changed ||= stripped.changed || res.truncated;
+      changed ||= stripped.changed || visibleText !== stripped.text || res.truncated;
     }
   }
 

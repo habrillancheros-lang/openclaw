@@ -23,6 +23,43 @@ const INTERNAL_COMPACT_COMMAND_TRACE_LINE_RE =
   /^(?:>\s*)?🛠️\s*(?:(?:(?:elevated|pty)\b\s*(?:·|,)\s*)+)?(?:`{1,2}\s*\S|(?:run|check|fetch|pull|push|view|show|list|switch|create|merge|rebase|stage|restore|reset|stash|search|find|print|copy|move|remove|install|start|cd|git|pnpm|npm|yarn|bun|node|python|python3|bash|sh)\b)/i;
 const INTERNAL_CHANNEL_TRACE_LINE_RE =
   /^(?:>\s*)?(?:tool[-_ ]?call|tool[-_ ]?result|function[-_ ]?call)\s*[:=]/i;
+const TRANSCRIPT_ROLE_HEADER_QUICK_RE =
+  /(?:\b(?:user|assistant|system|developer)\s*\[[^\]\r\n]{1,160}\]|<\s*(?:user|assistant|system|developer)\b[^>\r\n]{0,160}>|\[[^\]\r\n]{4,160}\]\s*(?:user|assistant|system|developer)\s*[:：])/i;
+const TRANSCRIPT_ROLE_HEADER_ROLE_RE = /\b(user|assistant|system|developer)\b/i;
+
+type AssistantTranscriptRoleHeaderKind =
+  | "role_timestamp_bracket"
+  | "timestamp_role_colon"
+  | "angle_role_header";
+
+export interface AssistantTranscriptRoleHeaderDetection {
+  kind: AssistantTranscriptRoleHeaderKind;
+  role?: string;
+}
+
+interface AssistantTranscriptRoleHeaderMatch extends AssistantTranscriptRoleHeaderDetection {
+  header: string;
+  headerStart: number;
+  headerEnd: number;
+}
+
+const TRANSCRIPT_ROLE_HEADER_PATTERNS: Array<{
+  kind: AssistantTranscriptRoleHeaderKind;
+  re: RegExp;
+}> = [
+  {
+    kind: "role_timestamp_bracket",
+    re: /^([ \t]*(?:>\s*)*)((?:user|assistant|system|developer)\s*\[[^\]\r\n]{1,160}\])(?=\s|$|[:：])/i,
+  },
+  {
+    kind: "timestamp_role_colon",
+    re: /^([ \t]*(?:>\s*)*)(\[[^\]\r\n]{4,160}\]\s*(?:user|assistant|system|developer)\s*[:：])(?=\s|$)/i,
+  },
+  {
+    kind: "angle_role_header",
+    re: /^([ \t]*(?:>\s*)*)(<\s*(?:user|assistant|system|developer)\b[^>\r\n]{0,160}>)(?=\s|$)/i,
+  },
+];
 
 /**
  * Strip XML-style tool call tags that models sometimes emit as plain text.
@@ -240,6 +277,91 @@ function isAdjacentToStrippedToolCallBlock(
     }
   }
   return true;
+}
+
+function findAssistantTranscriptRoleHeaderAtLineStart(
+  line: string,
+): AssistantTranscriptRoleHeaderMatch | null {
+  for (const pattern of TRANSCRIPT_ROLE_HEADER_PATTERNS) {
+    const match = pattern.re.exec(line);
+    if (!match?.[2]) {
+      continue;
+    }
+    const prefix = match[1] ?? "";
+    const header = match[2];
+    const role = TRANSCRIPT_ROLE_HEADER_ROLE_RE.exec(header)?.[1]?.toLowerCase();
+    return {
+      kind: pattern.kind,
+      role,
+      header,
+      headerStart: prefix.length,
+      headerEnd: prefix.length + header.length,
+    };
+  }
+  return null;
+}
+
+function isAssistantTranscriptRoleHeaderMatchInCode(
+  lineStart: number,
+  match: AssistantTranscriptRoleHeaderMatch,
+  codeRegions: ReturnType<typeof findCodeRegions>,
+): boolean {
+  return (
+    isInsideCode(lineStart + match.headerStart, codeRegions) ||
+    isInsideCode(lineStart + Math.max(match.headerEnd - 1, match.headerStart), codeRegions)
+  );
+}
+
+export function detectAssistantTranscriptRoleHeaderText(
+  text: string,
+): AssistantTranscriptRoleHeaderDetection | null {
+  if (!TRANSCRIPT_ROLE_HEADER_QUICK_RE.test(text)) {
+    return null;
+  }
+
+  const codeRegions = findCodeRegions(text);
+  let cursor = 0;
+  while (cursor < text.length) {
+    const nextLf = text.indexOf("\n", cursor);
+    const lineEnd = nextLf === -1 ? text.length : nextLf;
+    const line = text.slice(cursor, lineEnd);
+    const match = findAssistantTranscriptRoleHeaderAtLineStart(line);
+    if (match && !isAssistantTranscriptRoleHeaderMatchInCode(cursor, match, codeRegions)) {
+      return { kind: match.kind, ...(match.role ? { role: match.role } : {}) };
+    }
+    cursor = nextLf === -1 ? text.length : nextLf + 1;
+  }
+
+  return null;
+}
+
+export function escapeAssistantTranscriptRoleHeaders(text: string): string {
+  if (!TRANSCRIPT_ROLE_HEADER_QUICK_RE.test(text)) {
+    return text;
+  }
+
+  const codeRegions = findCodeRegions(text);
+  let changed = false;
+  let cursor = 0;
+  let output = "";
+  while (cursor < text.length) {
+    const nextLf = text.indexOf("\n", cursor);
+    const lineEnd = nextLf === -1 ? text.length : nextLf;
+    const newlineEnd = nextLf === -1 ? text.length : nextLf + 1;
+    const line = text.slice(cursor, lineEnd);
+    const newline = text.slice(lineEnd, newlineEnd);
+    const match = findAssistantTranscriptRoleHeaderAtLineStart(line);
+
+    if (match && !isAssistantTranscriptRoleHeaderMatchInCode(cursor, match, codeRegions)) {
+      changed = true;
+      output += `${line.slice(0, match.headerStart)}\`${match.header}\`${line.slice(match.headerEnd)}${newline}`;
+    } else {
+      output += `${line}${newline}`;
+    }
+    cursor = newlineEnd;
+  }
+
+  return changed ? output : text;
 }
 
 function findMatchingToolCallCloseIndex(text: string, start: number, tagName: string): number {
@@ -908,6 +1030,7 @@ function applyAssistantVisibleTextStagePipeline(
     if (!options.preserveDowngradedToolText) {
       cleaned = stripDowngradedToolCallText(cleaned);
     }
+    cleaned = escapeAssistantTranscriptRoleHeaders(cleaned);
     return cleaned;
   };
 

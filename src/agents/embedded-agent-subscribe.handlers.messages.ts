@@ -30,7 +30,10 @@ import type {
 } from "./embedded-agent-subscribe.handlers.types.js";
 import { isPromiseLike } from "./embedded-agent-subscribe.promise.js";
 import { appendRawStream } from "./embedded-agent-subscribe.raw-stream.js";
-import { warnIfAssistantEmittedToolText } from "./embedded-agent-subscribe.tool-text-diagnostics.js";
+import {
+  warnIfAssistantEmittedToolText,
+  warnIfAssistantEmittedTranscriptRoleHeader,
+} from "./embedded-agent-subscribe.tool-text-diagnostics.js";
 import {
   extractAssistantText,
   extractAssistantThinking,
@@ -1086,6 +1089,7 @@ export function handleMessageEnd(
     rawThinking: extractAssistantThinking(assistantMessage),
   });
   warnIfAssistantEmittedToolText(ctx, assistantMessage);
+  warnIfAssistantEmittedTranscriptRoleHeader(ctx, assistantMessage);
   const visibleText =
     extractStandaloneMessageToolText(rawVisibleText, {
       allowRoutedReply: isOpenAiCompletionsAssistantMessage(assistantMessage),
