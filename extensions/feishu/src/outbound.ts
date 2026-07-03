@@ -32,7 +32,6 @@ import { sendMediaFeishu, shouldSuppressFeishuTextForVoiceMedia } from "./media.
 import { chunkTextForOutbound, type ChannelOutboundAdapter } from "./outbound-runtime-api.js";
 import { buildFeishuPresentationCardElements } from "./presentation-card.js";
 import {
-  normalizeFeishuPostMarkdownNewlines,
   resolveFeishuCardTemplate,
   sendCardFeishu,
   sendMarkdownCardFeishu,
@@ -462,7 +461,7 @@ async function sendOutboundText(params: {
 
 export const feishuOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
-  chunker: (text, limit) => chunkTextForOutbound(normalizeFeishuPostMarkdownNewlines(text), limit),
+  chunker: (text, limit) => chunkTextForOutbound(text, limit),
   chunkerMode: "markdown",
   textChunkLimit: 4000,
   presentationCapabilities: {

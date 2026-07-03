@@ -857,6 +857,32 @@ describe("Feishu card schema config", () => {
   });
 });
 
+describe("Feishu card-mode newline preservation", () => {
+  it("preserves single newlines in markdown card text", () => {
+    const card = buildMarkdownCard("line one\nline two\nline three");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("line one\nline two\nline three");
+  });
+
+  it("preserves single newlines in structured card text", () => {
+    const card = buildStructuredCard("first\nsecond\nthird");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("first\nsecond\nthird");
+  });
+
+  it("keeps existing double newlines unchanged in markdown card text", () => {
+    const card = buildMarkdownCard("para a\n\npara b");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("para a\n\npara b");
+  });
+
+  it("keeps existing double newlines unchanged in structured card text", () => {
+    const card = buildStructuredCard("section 1\n\nsection 2");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("section 1\n\nsection 2");
+  });
+});
+
 describe("buildStructuredCard", () => {
   it("falls back to blue when the header template is unsupported", () => {
     const card = buildStructuredCard("hello", {
