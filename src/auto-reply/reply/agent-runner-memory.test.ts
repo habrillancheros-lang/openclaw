@@ -2348,6 +2348,97 @@ describe("runMemoryFlushIfNeeded", () => {
     });
   });
 
+  it("records byte retry metadata against the active transcript when the entry file is stale", async () => {
+    const staleSessionFile = path.join(rootDir, "large-session-stale-entry.jsonl");
+    const activeSessionFile = path.join(rootDir, "large-session-active-entry.jsonl");
+    await fs.writeFile(
+      staleSessionFile,
+      `${JSON.stringify({ message: { role: "user", content: "stale" } })}\n`,
+      "utf8",
+    );
+    await fs.writeFile(
+      activeSessionFile,
+      `${JSON.stringify({ message: { role: "user", content: "x".repeat(256) } })}\n`,
+      "utf8",
+    );
+    const activeByteSize = (await fs.stat(activeSessionFile)).size;
+    const sessionEntry: SessionEntry = {
+      sessionId: "session",
+      sessionFile: staleSessionFile,
+      updatedAt: Date.now(),
+      totalTokens: 10,
+      totalTokensFresh: true,
+      compactionCount: 0,
+    };
+    const sessionStore = { main: sessionEntry };
+    const storePath = path.join(rootDir, "sessions.json");
+
+    const firstEntry = await runPreflightCompactionIfNeeded({
+      cfg: {
+        agents: {
+          defaults: {
+            compaction: {
+              truncateAfterCompaction: true,
+              maxActiveTranscriptBytes: "10b",
+            },
+          },
+        },
+      },
+      followupRun: createTestFollowupRun({
+        sessionId: "session",
+        sessionFile: activeSessionFile,
+        sessionKey: "main",
+      }),
+      defaultModel: "anthropic/claude-opus-4-6",
+      agentCfgContextTokens: 100_000,
+      sessionEntry,
+      sessionStore,
+      sessionKey: "main",
+      storePath,
+      isHeartbeat: false,
+      replyOperation: createReplyOperation(),
+    });
+
+    expect(compactEmbeddedAgentSessionMock).toHaveBeenCalledTimes(1);
+    expect(firstEntry?.sessionFile).toBe(staleSessionFile);
+    expect(firstEntry?.transcriptBytesCompactionBytes).toBe(activeByteSize);
+    expect(firstEntry?.transcriptBytesCompactionSessionFile).toBe(activeSessionFile);
+    expect(incrementCompactionCountMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transcriptBytesCompactionBytes: activeByteSize,
+        transcriptBytesCompactionSessionFile: activeSessionFile,
+      }),
+    );
+
+    await runPreflightCompactionIfNeeded({
+      cfg: {
+        agents: {
+          defaults: {
+            compaction: {
+              truncateAfterCompaction: true,
+              maxActiveTranscriptBytes: "10b",
+            },
+          },
+        },
+      },
+      followupRun: createTestFollowupRun({
+        sessionId: "session",
+        sessionFile: activeSessionFile,
+        sessionKey: "main",
+      }),
+      defaultModel: "anthropic/claude-opus-4-6",
+      agentCfgContextTokens: 100_000,
+      sessionEntry: firstEntry,
+      sessionStore,
+      sessionKey: "main",
+      storePath,
+      isHeartbeat: false,
+      replyOperation: createReplyOperation(),
+    });
+
+    expect(compactEmbeddedAgentSessionMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not suppress byte-threshold compaction when the previous session file is missing", async () => {
     const sessionFile = path.join(rootDir, "large-session-missing-previous-file.jsonl");
     await fs.writeFile(

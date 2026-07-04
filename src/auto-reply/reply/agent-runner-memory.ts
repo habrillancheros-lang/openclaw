@@ -34,9 +34,9 @@ import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readSessionMessagesAsync } from "../../gateway/session-utils.fs.js";
 import { logVerbose } from "../../globals.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { emitAgentEvent, registerAgentRunContext } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { isAbortError } from "../../infra/abort-signal.js";
 import { resolveMemoryFlushPlan } from "../../plugins/memory-state.js";
 import { CommandLane } from "../../process/lanes.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -1101,11 +1101,11 @@ export async function runPreflightCompactionIfNeeded(params: {
     const postCompactionSessionEntry =
       result.result?.sessionId || result.result?.sessionFile
         ? {
-            ...entry,
-            sessionId: result.result?.sessionId ?? entry.sessionId,
-            sessionFile: result.result?.sessionFile ?? entry.sessionFile,
+            ...activeTranscriptSessionEntry,
+            sessionId: result.result?.sessionId ?? activeTranscriptSessionEntry.sessionId,
+            sessionFile: result.result?.sessionFile ?? activeTranscriptSessionEntry.sessionFile,
           }
-        : entry;
+        : activeTranscriptSessionEntry;
     const postCompactionSessionFile =
       compactionTrigger === "transcript_bytes"
         ? resolveSessionLogPath(
