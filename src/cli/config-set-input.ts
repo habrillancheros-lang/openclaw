@@ -6,6 +6,8 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import JSON5 from "json5";
 
+export const MAX_BATCH_FILE_BYTES = 52_428_800; // 50 MB
+
 export type ConfigSetOptions = {
   strictJson?: boolean;
   /** @deprecated Use strictJson. */
@@ -136,6 +138,39 @@ export function parseBatchSource(opts: ConfigSetOptions): ConfigSetBatchEntry[] 
   if (!pathname) {
     throw new Error("--batch-file must not be empty.");
   }
-  const raw = fs.readFileSync(pathname, "utf8");
+  // Open with O_NONBLOCK on POSIX so that FIFOs (named pipes) without a
+  // writer are discovered by the fstat isFile check below rather than
+  // blocking the CLI indefinitely at open time.  On Windows O_NONBLOCK is
+  // not available; the ?? 0 fallback keeps the default O_RDONLY semantics.
+  const openFlags =
+    fs.constants.O_RDONLY | ((fs.constants as { O_NONBLOCK?: number }).O_NONBLOCK ?? 0);
+  const fd = fs.openSync(pathname, openFlags);
+  // Bounded read: for regular files, use fstat to determine actual size
+  // and allocate only what's needed, so small batch files don't pay the
+  // full 50 MB memory cost.  For special files like /dev/zero whose
+  // stat.size is 0 but produce unbounded reads, use the full cap (MAX+1).
+  // Loop because fs.readSync may return a short read (fewer bytes than
+  // requested) on some filesystems; a single read would silently truncate.
+  const fstat = fs.fstatSync(fd);
+  const allocSize = fstat.isFile()
+    ? Math.min(fstat.size, MAX_BATCH_FILE_BYTES) + 1
+    : MAX_BATCH_FILE_BYTES + 1;
+  const buf = Buffer.alloc(allocSize);
+  let bytesRead = 0;
+  try {
+    while (bytesRead < buf.length) {
+      const result = fs.readSync(fd, buf, bytesRead, buf.length - bytesRead, null);
+      if (result === 0) break; // EOF
+      bytesRead += result;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (bytesRead > MAX_BATCH_FILE_BYTES) {
+    throw new Error(
+      `Batch file too large: ${pathname} (max ${MAX_BATCH_FILE_BYTES.toLocaleString("en-US")} bytes / 50 MB)`,
+    );
+  }
+  const raw = buf.toString("utf8", 0, bytesRead);
   return parseBatchEntries(raw, "--batch-file");
 }
