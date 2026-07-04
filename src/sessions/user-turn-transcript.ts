@@ -570,6 +570,7 @@ export function createUserTurnTranscriptRecorder(
     skipWhenBlocked: boolean;
     target?: UserTurnTranscriptTargetResolver;
     updateMode?: UserTurnTranscriptUpdateMode;
+    overrideMessage?: PersistedUserTurnMessage;
   }): Promise<UserTurnTranscriptPersistResult | undefined> => {
     if (persisted) {
       return persistedResult;
@@ -592,7 +593,7 @@ export function createUserTurnTranscriptRecorder(
       return await selfPersistencePromise;
     }
     selfPersistencePromise = (async () => {
-      const resolvedMessage = await resolveMessageForPersistence();
+      const resolvedMessage = options.overrideMessage ?? (await resolveMessageForPersistence());
       if (!resolvedMessage) {
         return undefined;
       }
@@ -658,6 +659,7 @@ export function createUserTurnTranscriptRecorder(
         skipWhenBlocked: true,
         target: options?.target,
         updateMode: options?.updateMode,
+        overrideMessage: options?.overrideMessage,
       }),
     persistFallback: async (options) =>
       await persistPrepared({
