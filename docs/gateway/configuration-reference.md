@@ -114,6 +114,7 @@ target server during config edits.
         },
         auth: "oauth",
         oauth: {
+          authProfileId: "remote-tools:mcp",
           scope: "docs.read",
         },
         sslVerify: true,
@@ -151,6 +152,11 @@ target server during config edits.
   OAuth. Run `openclaw mcp login <name>` to store tokens under OpenClaw state.
 - `mcp.servers.<name>.oauth`: optional OAuth scope, redirect URL, and client
   metadata URL overrides.
+- `mcp.servers.<name>.oauth.authProfileId`: explicit selector for a
+  refresh-capable OpenClaw OAuth auth profile. Existing `auth: "oauth"` servers
+  without this selector keep using MCP-native OAuth login; servers with it
+  refresh the selected profile at runtime and project only the current access
+  token downstream. Static token profiles are rejected instead of refreshed.
 - `mcp.servers.<name>.sslVerify`, `clientCert`, `clientKey`: HTTP TLS controls
   for private endpoints and mutual TLS.
 - `mcp.servers.<name>.toolFilter`: optional per-server tool selection. `include`
@@ -158,7 +164,9 @@ target server during config edits.
   names. Entries are exact MCP tool names or simple `*` globs. Servers with
   resources or prompts also generate utility tool names (`resources_list`,
   `resources_read`, `prompts_list`, `prompts_get`), and those names use the
-  same filter.
+  same filter. Codex app-server projection maps exact names to Codex-native
+  `enabled_tools` and `disabled_tools`; wildcard filters fail closed for Codex
+  because that downstream config does not support OpenClaw globs.
 - `mcp.servers.<name>.codex`: optional Codex app-server projection controls.
   This block is OpenClaw metadata for Codex app-server threads only; it does not
   affect ACP sessions, generic Codex harness config, or other runtime adapters.

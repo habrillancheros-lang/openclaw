@@ -393,6 +393,7 @@ Those saved definitions are for runtimes that OpenClaw launches or configures la
     - HTTP servers can use static headers, OAuth login, TLS verification control, and mTLS certificate/key paths
     - embedded OpenClaw exposes configured MCP tools in normal `coding` and `messaging` tool profiles; `minimal` still hides them, and `tools.deny: ["bundle-mcp"]` disables them explicitly
     - per-server `toolFilter.include` and `toolFilter.exclude` filter discovered MCP tools before they become OpenClaw tools
+    - Codex app-server projection only supports exact `toolFilter.include` and `toolFilter.exclude` tool names; wildcard filters fail closed instead of projecting a broader tool set
     - servers that advertise resources or prompts also expose utility tools for listing/reading resources and listing/fetching prompts; those generated utility names (`resources_list`, `resources_read`, `prompts_list`, `prompts_get`) use the same include/exclude filter
     - dynamic MCP tool-list changes invalidate the cached catalog for that session; the next discovery/use refreshes from the server
     - repeated MCP tool request/protocol failures pause that server briefly so one broken server does not consume the whole turn
@@ -686,17 +687,17 @@ If your MCP server genuinely needs one of the blocked variables, set it on the g
 
 Connects to a remote MCP server over HTTP Server-Sent Events.
 
-| Field                          | Description                                                      |
-| ------------------------------ | ---------------------------------------------------------------- |
-| `url`                          | HTTP or HTTPS URL of the remote server (required)                |
-| `headers`                      | Optional key-value map of HTTP headers (for example auth tokens) |
-| `connectionTimeoutMs`          | Per-server connection timeout in ms (optional)                   |
-| `connectTimeout`               | Per-server connection timeout in seconds (optional)              |
-| `timeout` / `requestTimeoutMs` | Per-server MCP request timeout in seconds or ms                  |
-| `auth: "oauth"`                | Use MCP OAuth token storage and `openclaw mcp login`             |
-| `sslVerify`                    | Set false only for explicitly trusted private HTTPS endpoints    |
-| `clientCert` / `clientKey`     | mTLS client certificate and key paths                            |
-| `supportsParallelToolCalls`    | Hint that concurrent calls are safe for this server              |
+| Field                          | Description                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `url`                          | HTTP or HTTPS URL of the remote server (required)                                              |
+| `headers`                      | Optional key-value map of HTTP headers (for example auth tokens)                               |
+| `connectionTimeoutMs`          | Per-server connection timeout in ms (optional)                                                 |
+| `connectTimeout`               | Per-server connection timeout in seconds (optional)                                            |
+| `timeout` / `requestTimeoutMs` | Per-server MCP request timeout in seconds or ms                                                |
+| `auth: "oauth"`                | Use MCP OAuth token storage, or an OAuth auth-profile bearer when `oauth.authProfileId` is set |
+| `sslVerify`                    | Set false only for explicitly trusted private HTTPS endpoints                                  |
+| `clientCert` / `clientKey`     | mTLS client certificate and key paths                                                          |
+| `supportsParallelToolCalls`    | Hint that concurrent calls are safe for this server                                            |
 
 Example:
 
@@ -723,12 +724,22 @@ Sensitive values in `url` (userinfo) and `headers` are redacted in logs and stat
 
 OAuth is for HTTP MCP servers that advertise the MCP OAuth flow. Static `Authorization` headers are ignored for a server while `auth: "oauth"` is enabled.
 
+When a remote MCP service is already backed by an OpenClaw refresh-capable auth profile, set `oauth.authProfileId` instead of storing a static bearer header. This is an explicit auth selector: existing `auth: "oauth"` servers without `oauth.authProfileId` keep using MCP-native OAuth login, while servers with `oauth.authProfileId` require a refresh-capable OpenClaw OAuth profile. OpenClaw refreshes that profile before runtime projection and passes only the current access token to the downstream MCP client; static token profiles fail clearly instead of pretending to refresh.
+
+For local Codex app-server threads, that current access token is materialized as the MCP `Authorization` header because Codex receives native MCP client config. OpenClaw rejects `oauth.authProfileId` projection for remote Codex app-server connections so bearer tokens are not handed across that trust boundary implicitly.
+
 <Steps>
   <Step title="Save the server">
     Add or update the server with `auth: "oauth"` and any optional OAuth metadata.
 
     ```bash
     openclaw mcp set docs '{"url":"https://mcp.example.com/mcp","transport":"streamable-http","auth":"oauth","oauth":{"scope":"docs.read"}}'
+    ```
+
+    For an auth-profile-backed bearer, save the profile binding:
+
+    ```bash
+    openclaw mcp set docs '{"url":"https://mcp.example.com/mcp","transport":"streamable-http","auth":"oauth","oauth":{"authProfileId":"docs:mcp"}}'
     ```
 
   </Step>
@@ -775,18 +786,18 @@ If the provider rotates tokens or the authorization state gets stuck, run `openc
 
 `streamable-http` is an additional transport option alongside `sse` and `stdio`. It uses HTTP streaming for bidirectional communication with remote MCP servers.
 
-| Field                          | Description                                                                            |
-| ------------------------------ | -------------------------------------------------------------------------------------- |
-| `url`                          | HTTP or HTTPS URL of the remote server (required)                                      |
-| `transport`                    | Set to `"streamable-http"` to select this transport; when omitted, OpenClaw uses `sse` |
-| `headers`                      | Optional key-value map of HTTP headers (for example auth tokens)                       |
-| `connectionTimeoutMs`          | Per-server connection timeout in ms (optional)                                         |
-| `connectTimeout`               | Per-server connection timeout in seconds (optional)                                    |
-| `timeout` / `requestTimeoutMs` | Per-server MCP request timeout in seconds or ms                                        |
-| `auth: "oauth"`                | Use MCP OAuth token storage and `openclaw mcp login`                                   |
-| `sslVerify`                    | Set false only for explicitly trusted private HTTPS endpoints                          |
-| `clientCert` / `clientKey`     | mTLS client certificate and key paths                                                  |
-| `supportsParallelToolCalls`    | Hint that concurrent calls are safe for this server                                    |
+| Field                          | Description                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `url`                          | HTTP or HTTPS URL of the remote server (required)                                              |
+| `transport`                    | Set to `"streamable-http"` to select this transport; when omitted, OpenClaw uses `sse`         |
+| `headers`                      | Optional key-value map of HTTP headers (for example auth tokens)                               |
+| `connectionTimeoutMs`          | Per-server connection timeout in ms (optional)                                                 |
+| `connectTimeout`               | Per-server connection timeout in seconds (optional)                                            |
+| `timeout` / `requestTimeoutMs` | Per-server MCP request timeout in seconds or ms                                                |
+| `auth: "oauth"`                | Use MCP OAuth token storage, or an OAuth auth-profile bearer when `oauth.authProfileId` is set |
+| `sslVerify`                    | Set false only for explicitly trusted private HTTPS endpoints                                  |
+| `clientCert` / `clientKey`     | mTLS client certificate and key paths                                                          |
+| `supportsParallelToolCalls`    | Hint that concurrent calls are safe for this server                                            |
 
 OpenClaw config uses `transport: "streamable-http"` as the canonical spelling. CLI-native MCP `type: "http"` values are accepted when saved through `openclaw mcp set` and repaired by `openclaw doctor --fix` in existing config, but `transport` is what embedded OpenClaw consumes directly.
 

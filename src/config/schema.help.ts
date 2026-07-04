@@ -1599,11 +1599,13 @@ export const FIELD_HELP: Record<string, string> = {
   "mcp.servers.*.codex":
     "OpenClaw projection metadata for Codex app-server threads only. It does not affect ACP sessions or generic Codex harness config. Omit this block to keep the server available to every Codex app-server agent with Codex's default MCP approval behavior.",
   "mcp.servers.*.toolFilter":
-    "Per-server MCP tool selection. Use include to expose only selected MCP tool names, or exclude to hide selected MCP tool names. Entries accept exact names and simple '*' globs.",
+    "Per-server MCP tool selection. Use include to expose only selected MCP tool names, or exclude to hide selected MCP tool names. Entries accept exact names and simple '*' globs, but Codex app-server projection only supports exact names and fails closed on globs.",
   "mcp.servers.*.toolFilter.include":
-    "Exact MCP tool names or simple '*' globs to expose from this server. When omitted, all server tools remain eligible unless excluded.",
+    "Exact MCP tool names or simple '*' globs to expose from this server. When omitted, all server tools remain eligible unless excluded. Codex app-server projection requires exact names.",
   "mcp.servers.*.toolFilter.exclude":
-    "Exact MCP tool names or simple '*' globs to hide from this server.",
+    "Exact MCP tool names or simple '*' globs to hide from this server. Codex app-server projection requires exact names.",
+  "mcp.servers.*.oauth.authProfileId":
+    "Explicit refresh-capable OAuth auth profile selector for this remote MCP server. Existing auth=oauth servers without this selector keep MCP-native OAuth login; when set, OpenClaw resolves and refreshes the selected profile at runtime and does not project refresh material downstream.",
   "mcp.servers.*.codex.agents":
     "Optional non-empty OpenClaw agent ids that should receive this MCP server in Codex app-server thread config. Empty, blank, or invalid lists fail closed; when omitted, the server is projected for all Codex app-server agents.",
   "mcp.servers.*.codex.defaultToolsApprovalMode":
