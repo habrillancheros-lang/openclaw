@@ -20,7 +20,6 @@ import {
 } from "./config.js";
 import { resolveManagedCodexAppServerStartOptions } from "./managed-binary.js";
 import { withTimeout } from "./timeout.js";
-import { stableStringify } from "../../../../src/agents/stable-stringify.js";
 
 type SharedCodexAppServerClientEntry = {
   client?: CodexAppServerClient;
@@ -294,8 +293,25 @@ function resolveScopedAuthProfileStoreCacheKey(
     return undefined;
   }
   return `scoped-auth-store:${createHash("sha256")
-    .update(stableStringify(authProfileStore))
+    .update(stableStringifyAuthProfileStoreValue(authProfileStore))
     .digest("hex")}`;
+}
+
+function stableStringifyAuthProfileStoreValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return String(value);
+  }
+  if (typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringifyAuthProfileStoreValue(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .toSorted()
+    .map((key) => `${JSON.stringify(key)}:${stableStringifyAuthProfileStoreValue(record[key])}`)
+    .join(",")}}`;
 }
 
 /** Starts a non-shared Codex app-server client owned entirely by the caller. */

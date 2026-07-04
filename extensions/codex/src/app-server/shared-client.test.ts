@@ -516,7 +516,8 @@ describe("shared Codex app-server client", () => {
   it("keeps different scoped auth stores on separate shared clients without a resolved auth profile", async () => {
     const firstHarness = createClientHarness();
     const secondHarness = createClientHarness();
-    vi.spyOn(CodexAppServerClient, "start")
+    const startSpy = vi
+      .spyOn(CodexAppServerClient, "start")
       .mockReturnValueOnce(firstHarness.client)
       .mockReturnValueOnce(secondHarness.client);
     const firstAuthProfileStore = {
@@ -557,7 +558,7 @@ describe("shared Codex app-server client", () => {
 
     expect(firstHarness.process.stdin.destroyed).toBe(false);
     expect(secondHarness.process.stdin.destroyed).toBe(false);
-    expect(CodexAppServerClient.start).toHaveBeenCalledTimes(2);
+    expect(startSpy).toHaveBeenCalledTimes(2);
   });
 
   it("skips target auth resolution when native source auth is requested", async () => {
