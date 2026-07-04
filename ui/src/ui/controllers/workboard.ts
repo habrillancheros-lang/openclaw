@@ -341,10 +341,6 @@ export type WorkboardDispatchSummary = {
   orchestrated: number;
 };
 
-export type WorkboardAutoRefreshIntervalMs = 0 | 5000 | 15000 | 30000 | 60000;
-
-export type WorkboardRefreshSource = "initial" | "manual" | "poll";
-
 export type WorkboardViewPresetId =
   | "all"
   | "default_agent"
@@ -355,6 +351,8 @@ export type WorkboardViewPresetId =
   | "stale"
   | "missing_proof"
   | "recently_done";
+
+export type WorkboardRefreshSource = "manual" | "live";
 
 export type WorkboardHealthSummary = {
   running: number;
@@ -387,12 +385,8 @@ export type WorkboardUiState = {
   showArchived: boolean;
   layout: "comfortable" | "compact";
   hideEmptyColumns: boolean;
-  autoRefreshIntervalMs: WorkboardAutoRefreshIntervalMs;
   lastRefreshAt: number | null;
-  lastRefreshStartedAt: number | null;
   lastRefreshError: string | null;
-  lastRefreshSource: WorkboardRefreshSource | null;
-  pollRefreshInProgress: boolean;
   lifecycleTasksPrepared: boolean;
   lifecycleTasksPreparedAt: number | null;
   lifecycleTaskRefreshFailed: boolean;
@@ -400,6 +394,7 @@ export type WorkboardUiState = {
   lifecycleTaskRefreshContinueAt: number | null;
   lifecycleTaskRefreshError: string | null;
   lifecycleConfirmedTaskIds: Set<string>;
+  lifecycleUnconfirmedTaskIds: Set<string>;
   lifecycleTaskConfirmationStartedAt: number | null;
   draftOpen: boolean;
   draftSaving: boolean;
@@ -425,21 +420,32 @@ type WorkboardHost = object;
 
 type WorkboardLoadToken = {
   queuedAfterGeneration?: number;
+  preserveOnInvalidation: boolean;
 };
 
 const workboardStates = new WeakMap<WorkboardHost, WorkboardUiState>();
 const workboardLoadPromises = new WeakMap<WorkboardHost, Promise<boolean>>();
 const workboardLoadTokens = new WeakMap<WorkboardHost, WorkboardLoadToken>();
 const workboardLoadErrors = new WeakMap<WorkboardHost, string>();
+type WorkboardChangeProgress = {
+  epoch: string;
+  highestSeen: number;
+  applied: number;
+  failureCount: number;
+};
+type WorkboardChangeTarget = Pick<WorkboardChangeProgress, "epoch"> & { revision: number };
+const workboardChangeProgress = new WeakMap<WorkboardHost, WorkboardChangeProgress>();
+const workboardChangeRefreshPromises = new WeakMap<WorkboardHost, Promise<void>>();
+const workboardChangeRetryTimers = new WeakMap<WorkboardHost, ReturnType<typeof setTimeout>>();
+const workboardLiveUpdateGenerations = new WeakMap<WorkboardHost, number>();
 const workboardLifecycleTaskRefreshPromises = new WeakMap<WorkboardHost, Promise<number | null>>();
 const workboardLifecycleWritePromises = new WeakMap<WorkboardHost, Set<Promise<unknown>>>();
 const workboardLoadGenerations = new WeakMap<WorkboardHost, number>();
 const workboardLifecycleReconciliationEpochs = new WeakMap<WorkboardHost, number>();
-const workboardPollingGenerations = new WeakMap<WorkboardHost, number>();
 const workboardTaskPollOffsets = new WeakMap<WorkboardHost, number>();
+const workboardActiveTaskPollOffsets = new WeakMap<WorkboardHost, number>();
 const workboardTaskDiscoveryOffsets = new WeakMap<WorkboardHost, number>();
 const workboardDefaultTaskDiscoveryCursors = new WeakMap<WorkboardHost, string>();
-const workboardPollingTimers = new WeakMap<WorkboardHost, ReturnType<typeof setTimeout>>();
 const workboardLifecycleTaskPreparedTimers = new WeakMap<
   WorkboardHost,
   ReturnType<typeof setTimeout>
@@ -451,15 +457,6 @@ const workboardLifecycleTaskRetryTimers = new WeakMap<
 const workboardLifecycleTaskContinuationTimers = new WeakMap<
   WorkboardHost,
   ReturnType<typeof setTimeout>
->();
-const workboardPollingEntries = new WeakMap<
-  WorkboardHost,
-  {
-    client: GatewayBrowserClient | null;
-    enabled: boolean;
-    intervalMs: WorkboardAutoRefreshIntervalMs;
-    requestUpdate?: () => void;
-  }
 >();
 const WORKBOARD_RECENT_DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_CAPTURE_HISTORY_LIMIT = 40;
@@ -476,7 +473,9 @@ const WORKBOARD_LIFECYCLE_TASK_CONFIRMATION_WINDOW_MS = 5000;
 const WORKBOARD_LIFECYCLE_TASK_CONFIRMATION_TIMEOUT_ERROR =
   "Task confirmation exceeded its freshness window.";
 const WORKBOARD_LIFECYCLE_TASK_RETRY_MS = 5000;
+const WORKBOARD_LIFECYCLE_TASK_RECONCILE_MS = 5000;
 const WORKBOARD_LIFECYCLE_TASK_CONTINUE_MS = 100;
+const WORKBOARD_CHANGE_RETRY_DELAYS_MS = [1000, 2000, 5000] as const;
 
 function nextWorkboardLoadGeneration(host: WorkboardHost): number {
   const generation = (workboardLoadGenerations.get(host) ?? 0) + 1;
@@ -486,20 +485,6 @@ function nextWorkboardLoadGeneration(host: WorkboardHost): number {
 
 function isCurrentWorkboardLoadGeneration(host: WorkboardHost, generation: number): boolean {
   return workboardLoadGenerations.get(host) === generation;
-}
-
-function nextWorkboardPollingGeneration(host: WorkboardHost): number {
-  const generation = (workboardPollingGenerations.get(host) ?? 0) + 1;
-  workboardPollingGenerations.set(host, generation);
-  return generation;
-}
-
-function currentWorkboardPollingGeneration(host: WorkboardHost): number {
-  return workboardPollingGenerations.get(host) ?? 0;
-}
-
-function isCurrentWorkboardPollingGeneration(host: WorkboardHost, generation: number): boolean {
-  return currentWorkboardPollingGeneration(host) === generation;
 }
 
 function nextWorkboardLifecycleReconciliationEpoch(host: WorkboardHost): number {
@@ -539,6 +524,42 @@ function invalidateWorkboardLoads(host: WorkboardHost) {
   nextWorkboardLifecycleReconciliationEpoch(host);
 }
 
+function parseWorkboardChange(payload: unknown): { epoch: string; revision: number } | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+  const { epoch, revision } = payload as { epoch?: unknown; revision?: unknown };
+  return typeof epoch === "string" &&
+    epoch.length > 0 &&
+    typeof revision === "number" &&
+    Number.isSafeInteger(revision) &&
+    revision > 0
+    ? { epoch, revision }
+    : null;
+}
+
+export function isWorkboardDocumentVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+function clearWorkboardChangeRetryTimer(host: WorkboardHost) {
+  const timer = workboardChangeRetryTimers.get(host);
+  if (timer) {
+    clearTimeout(timer);
+    workboardChangeRetryTimers.delete(host);
+  }
+}
+
+function nextWorkboardLiveUpdateGeneration(host: WorkboardHost): number {
+  const generation = (workboardLiveUpdateGenerations.get(host) ?? 0) + 1;
+  workboardLiveUpdateGenerations.set(host, generation);
+  return generation;
+}
+
+function currentWorkboardLiveUpdateGeneration(host: WorkboardHost): number {
+  return workboardLiveUpdateGenerations.get(host) ?? 0;
+}
+
 function clearWorkboardLifecycleTaskPreparedTimer(host: WorkboardHost) {
   const timer = workboardLifecycleTaskPreparedTimers.get(host);
   if (timer) {
@@ -553,6 +574,192 @@ function clearWorkboardLifecycleTaskRetryTimer(host: WorkboardHost) {
     clearTimeout(timer);
     workboardLifecycleTaskRetryTimers.delete(host);
   }
+}
+
+function workboardChangePending(host: WorkboardHost): boolean {
+  const progress = workboardChangeProgress.get(host);
+  return Boolean(progress && progress.applied < progress.highestSeen);
+}
+
+function workboardChangeRecoveryExhausted(host: WorkboardHost): boolean {
+  const progress = workboardChangeProgress.get(host);
+  return Boolean(progress && progress.failureCount > WORKBOARD_CHANGE_RETRY_DELAYS_MS.length);
+}
+
+function currentWorkboardChangeTarget(host: WorkboardHost): WorkboardChangeTarget | undefined {
+  const progress = workboardChangeProgress.get(host);
+  return progress ? { epoch: progress.epoch, revision: progress.highestSeen } : undefined;
+}
+
+function workboardChangeTargetCoversCurrent(
+  host: WorkboardHost,
+  target?: WorkboardChangeTarget,
+): boolean {
+  const progress = workboardChangeProgress.get(host);
+  return Boolean(
+    !progress ||
+    (target && target.epoch === progress.epoch && target.revision >= progress.highestSeen),
+  );
+}
+
+function markWorkboardChangeApplied(host: WorkboardHost, target?: WorkboardChangeTarget) {
+  if (!target) {
+    return;
+  }
+  const progress = workboardChangeProgress.get(host);
+  if (!progress || progress.epoch !== target.epoch) {
+    return;
+  }
+  progress.applied = Math.max(progress.applied, target.revision);
+  progress.failureCount = 0;
+  clearWorkboardChangeRetryTimer(host);
+}
+
+export function resetWorkboardLiveUpdates(host: WorkboardHost) {
+  nextWorkboardLiveUpdateGeneration(host);
+  workboardChangeProgress.delete(host);
+  workboardChangeRefreshPromises.delete(host);
+  clearWorkboardChangeRetryTimer(host);
+}
+
+type ResumeWorkboardLiveUpdatesParams = {
+  host: WorkboardHost;
+  client: GatewayBrowserClient | null;
+  requestUpdate?: () => void;
+  isActive?: () => boolean;
+};
+
+export function resumeWorkboardLiveUpdates(params: ResumeWorkboardLiveUpdatesParams) {
+  if (
+    !params.client ||
+    params.isActive?.() === false ||
+    !workboardChangePending(params.host) ||
+    workboardChangeRecoveryExhausted(params.host) ||
+    workboardChangeRefreshPromises.has(params.host) ||
+    workboardChangeRetryTimers.has(params.host) ||
+    workboardLoadTokens.has(params.host)
+  ) {
+    return;
+  }
+  const state = getWorkboardState(params.host);
+  if (state.editingCardId && !workboardHasActiveWrites(state)) {
+    state.mutationReadiness = "stale_edit_draft";
+  }
+  if (shouldDeferWorkboardLiveApply(state)) {
+    return;
+  }
+  const generation = currentWorkboardLiveUpdateGeneration(params.host);
+  const refreshPromise = resumeWorkboardLiveUpdatesInternal(params, generation);
+  workboardChangeRefreshPromises.set(params.host, refreshPromise);
+  void refreshPromise.finally(() => {
+    if (workboardChangeRefreshPromises.get(params.host) === refreshPromise) {
+      workboardChangeRefreshPromises.delete(params.host);
+    }
+    params.requestUpdate?.();
+  });
+}
+
+async function resumeWorkboardLiveUpdatesInternal(
+  params: ResumeWorkboardLiveUpdatesParams,
+  generation: number,
+) {
+  while (
+    params.client &&
+    params.isActive?.() !== false &&
+    generation === currentWorkboardLiveUpdateGeneration(params.host) &&
+    workboardChangePending(params.host)
+  ) {
+    const state = getWorkboardState(params.host);
+    if (shouldDeferWorkboardLiveApply(state)) {
+      return;
+    }
+    const started = workboardChangeProgress.get(params.host);
+    if (!started) {
+      return;
+    }
+    const startedEpoch = started.epoch;
+    const startedRevision = started.highestSeen;
+    const refreshed = await refreshWorkboard({
+      host: params.host,
+      client: params.client,
+      requestUpdate: params.requestUpdate,
+      source: "live",
+      refreshDiagnostics: false,
+      changeTarget: { epoch: startedEpoch, revision: startedRevision },
+    });
+    if (
+      generation !== currentWorkboardLiveUpdateGeneration(params.host) ||
+      params.isActive?.() === false
+    ) {
+      return;
+    }
+    if (!workboardChangePending(params.host)) {
+      return;
+    }
+    const progress = workboardChangeProgress.get(params.host);
+    if (!progress) {
+      return;
+    }
+    const superseded = progress.epoch !== startedEpoch || progress.highestSeen > startedRevision;
+    if (refreshed || superseded) {
+      continue;
+    }
+    progress.failureCount += 1;
+    // Bound background recovery. New revisions, successful reads, reconnect,
+    // and manual refresh can start a fresh reconciliation sequence.
+    if (progress.failureCount > WORKBOARD_CHANGE_RETRY_DELAYS_MS.length) {
+      return;
+    }
+    const retryIndex = progress.failureCount - 1;
+    const timer = setTimeout(() => {
+      workboardChangeRetryTimers.delete(params.host);
+      resumeWorkboardLiveUpdates(params);
+    }, WORKBOARD_CHANGE_RETRY_DELAYS_MS[retryIndex]);
+    workboardChangeRetryTimers.set(params.host, timer);
+    return;
+  }
+}
+
+export function handleWorkboardChanged(
+  params: ResumeWorkboardLiveUpdatesParams & {
+    payload: unknown;
+  },
+): boolean {
+  const change = parseWorkboardChange(params.payload);
+  if (!change) {
+    return false;
+  }
+  const current = workboardChangeProgress.get(params.host);
+  if (current?.epoch === change.epoch && change.revision <= current.highestSeen) {
+    return false;
+  }
+  if (current?.epoch === change.epoch) {
+    current.highestSeen = change.revision;
+    current.failureCount = 0;
+  } else {
+    workboardChangeProgress.set(params.host, {
+      epoch: change.epoch,
+      highestSeen: change.revision,
+      applied: 0,
+      failureCount: 0,
+    });
+  }
+  clearWorkboardChangeRetryTimer(params.host);
+  const state = getWorkboardState(params.host);
+  // Any accepted revision makes cached mutation payloads unsafe until a
+  // canonical read covers that exact high-water target.
+  state.mutationReadiness = state.editingCardId ? "stale_edit_draft" : "canonical_reload_required";
+  // Full/manual loads may have initiated a diagnostics mutation. Preserve their
+  // stronger task refresh; live reads remain replaceable by newer revisions.
+  const preserveCurrentLoad = workboardLoadTokens.get(params.host)?.preserveOnInvalidation === true;
+  if (!preserveCurrentLoad) {
+    state.loaded = false;
+    state.loadAttempted = false;
+    invalidateWorkboardLoads(params.host);
+  }
+  params.requestUpdate?.();
+  resumeWorkboardLiveUpdates(params);
+  return true;
 }
 
 function clearWorkboardLifecycleTaskContinuationTimer(host: WorkboardHost) {
@@ -597,6 +804,11 @@ function resetWorkboardLifecycleTaskConfirmations(
 }
 
 export function stopWorkboardLifecycleRefresh(host: WorkboardHost) {
+  nextWorkboardLiveUpdateGeneration(host);
+  // Release refresh ownership immediately. The generation guard keeps the
+  // detached request from applying or clearing a replacement owner later.
+  workboardChangeRefreshPromises.delete(host);
+  clearWorkboardChangeRetryTimer(host);
   clearWorkboardLifecycleTaskPreparedTimer(host);
   clearWorkboardLifecycleTaskRetryTimer(host);
   clearWorkboardLifecycleTaskContinuationTimer(host);
@@ -646,32 +858,33 @@ function setWorkboardLifecycleTasksPrepared(
   if (
     !prepared ||
     !options.requestUpdate ||
-    state.autoRefreshIntervalMs === 0 ||
-    !shouldRefreshWorkboardTasksForLifecycle(state)
+    state.lifecycleTaskRefreshFailed ||
+    !workboardHasKnownActiveLifecycleTask(state)
   ) {
     return;
   }
-  const nextTimer = setTimeout(
+  // Active linked task state lives outside Workboard SQLite and has no change
+  // event. Terminal and archived links never arm this reconciliation wake.
+  const timer = setTimeout(
     () => {
       workboardLifecycleTaskPreparedTimers.delete(host);
       options.requestUpdate?.();
     },
-    Math.max(0, preparedAt + state.autoRefreshIntervalMs - Date.now()),
+    Math.max(0, preparedAt + WORKBOARD_LIFECYCLE_TASK_RECONCILE_MS - Date.now()),
   );
-  workboardLifecycleTaskPreparedTimers.set(host, nextTimer);
+  workboardLifecycleTaskPreparedTimers.set(host, timer);
 }
 
 function workboardLifecycleTasksPreparedAt(state: WorkboardUiState, now = Date.now()) {
   if (!state.lifecycleTasksPrepared || state.lifecycleTasksPreparedAt === null) {
     return null;
   }
-  if (
-    state.autoRefreshIntervalMs > 0 &&
-    now - state.lifecycleTasksPreparedAt >= state.autoRefreshIntervalMs
-  ) {
-    return null;
+  if (!workboardHasKnownActiveLifecycleTask(state)) {
+    return state.lifecycleTasksPreparedAt;
   }
-  return state.lifecycleTasksPreparedAt;
+  return now - state.lifecycleTasksPreparedAt >= WORKBOARD_LIFECYCLE_TASK_RECONCILE_MS
+    ? null
+    : state.lifecycleTasksPreparedAt;
 }
 
 function setWorkboardLifecycleTaskRefreshFailed(
@@ -681,24 +894,43 @@ function setWorkboardLifecycleTaskRefreshFailed(
     host?: WorkboardHost;
     requestUpdate?: () => void;
     retryDelayMs?: number;
+    confirmedTaskIds?: ReadonlySet<string>;
   } = {},
 ) {
   const retryDelayMs = options.retryDelayMs ?? WORKBOARD_LIFECYCLE_TASK_RETRY_MS;
-  state.lifecycleTaskRefreshFailed = failed;
-  state.lifecycleTaskRefreshRetryAt = failed ? Date.now() + retryDelayMs : null;
+  if (failed) {
+    state.lifecycleUnconfirmedTaskIds = new Set(
+      state.cards.flatMap((card) => {
+        const task = state.tasksByCardId.get(card.id);
+        return task && !options.confirmedTaskIds?.has(task.taskId) ? [task.taskId] : [];
+      }),
+    );
+  } else if (options.confirmedTaskIds) {
+    for (const taskId of options.confirmedTaskIds) {
+      state.lifecycleUnconfirmedTaskIds.delete(taskId);
+    }
+  } else {
+    state.lifecycleUnconfirmedTaskIds = new Set();
+  }
+  // Exact retries are bounded batches. A successful batch may not cover an
+  // older failed task, so only a complete refresh clears the remaining block.
+  state.lifecycleTaskRefreshFailed = failed || state.lifecycleUnconfirmedTaskIds.size > 0;
+  const retryEligible =
+    state.lifecycleTaskRefreshFailed && workboardHasKnownActiveLifecycleTask(state);
+  state.lifecycleTaskRefreshRetryAt = retryEligible ? Date.now() + retryDelayMs : null;
   const host = options.host;
   if (!host) {
     return;
   }
   clearWorkboardLifecycleTaskRetryTimer(host);
-  if (!failed || !options.requestUpdate || state.autoRefreshIntervalMs === 0) {
+  if (!retryEligible || !options.requestUpdate) {
     return;
   }
-  const nextTimer = setTimeout(() => {
+  const timer = setTimeout(() => {
     workboardLifecycleTaskRetryTimers.delete(host);
     options.requestUpdate?.();
   }, retryDelayMs);
-  workboardLifecycleTaskRetryTimers.set(host, nextTimer);
+  workboardLifecycleTaskRetryTimers.set(host, timer);
 }
 
 function setWorkboardLifecycleTaskRefreshContinuation(
@@ -720,8 +952,7 @@ function setWorkboardLifecycleTaskRefreshContinuation(
   if (!pending || !options.requestUpdate) {
     return;
   }
-  // Continue bounded exact-confirmation even when routine polling is off.
-  // Keep this separate so render polling cannot cancel the freshness-bounded sequence.
+  // Continue the bounded exact-confirmation sequence without a routine refresh timer.
   const nextTimer = setTimeout(() => {
     workboardLifecycleTaskContinuationTimers.delete(host);
     options.requestUpdate?.();
@@ -746,6 +977,15 @@ function workboardLifecycleTaskRefreshContinuationWaiting(
   );
 }
 
+function shouldDeferWorkboardLiveApply(state: WorkboardUiState): boolean {
+  return Boolean(
+    state.editingCardId ||
+    workboardHasActiveWrites(state) ||
+    state.draggedCardId ||
+    state.dispatching,
+  );
+}
+
 function createDefaultState(): WorkboardUiState {
   return {
     loading: false,
@@ -767,12 +1007,8 @@ function createDefaultState(): WorkboardUiState {
     showArchived: false,
     layout: "compact",
     hideEmptyColumns: false,
-    autoRefreshIntervalMs: 0,
     lastRefreshAt: null,
-    lastRefreshStartedAt: null,
     lastRefreshError: null,
-    lastRefreshSource: null,
-    pollRefreshInProgress: false,
     lifecycleTasksPrepared: false,
     lifecycleTasksPreparedAt: null,
     lifecycleTaskRefreshFailed: false,
@@ -780,6 +1016,7 @@ function createDefaultState(): WorkboardUiState {
     lifecycleTaskRefreshContinueAt: null,
     lifecycleTaskRefreshError: null,
     lifecycleConfirmedTaskIds: new Set(),
+    lifecycleUnconfirmedTaskIds: new Set(),
     lifecycleTaskConfirmationStartedAt: null,
     draftOpen: false,
     draftSaving: false,
@@ -813,6 +1050,14 @@ export function getWorkboardState(host: WorkboardHost): WorkboardUiState {
 
 export function workboardMutationsReady(state: WorkboardUiState): boolean {
   return state.mutationReadiness === "ready";
+}
+
+function workboardCanonicalReloadPending(state: WorkboardUiState): boolean {
+  return state.mutationReadiness === "canonical_reload_required";
+}
+
+export function workboardCommentMutationsReady(state: WorkboardUiState): boolean {
+  return !workboardCanonicalReloadPending(state);
 }
 
 export function workboardHasActiveWrites(state: WorkboardUiState): boolean {
@@ -1951,6 +2196,12 @@ function selectWorkboardMissingTaskConfirmationIds(
 
 type WorkboardTaskLinkState = Pick<WorkboardUiState, "cards" | "tasksByCardId" | "missingTaskIds">;
 
+function workboardHasKnownActiveLifecycleTask(state: WorkboardTaskLinkState): boolean {
+  return state.cards.some(
+    (card) => !card.metadata?.archivedAt && taskIsActive(state.tasksByCardId.get(card.id)),
+  );
+}
+
 function applyTaskSummariesToState(
   state: WorkboardTaskLinkState,
   tasks: readonly WorkboardTaskSummary[],
@@ -2049,6 +2300,7 @@ type LoadWorkboardParams = {
   refreshDiagnostics?: boolean;
   taskRefresh?: "all" | "linked";
   preserveError?: boolean;
+  changeTarget?: WorkboardChangeTarget;
 };
 
 export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolean> {
@@ -2060,10 +2312,12 @@ async function loadWorkboardInternal(
   queuedAfterGeneration?: number,
 ): Promise<boolean> {
   const state = getWorkboardState(params.host);
+  const changeTarget = params.changeTarget ?? currentWorkboardChangeTarget(params.host);
   if (
     !params.client ||
     state.dispatching ||
     workboardHasActiveWrites(state) ||
+    (changeTarget && workboardChangePending(params.host) && shouldDeferWorkboardLiveApply(state)) ||
     (!params.force && (state.loaded || state.loadAttempted))
   ) {
     return false;
@@ -2093,11 +2347,17 @@ async function loadWorkboardInternal(
       : result;
   }
   const generation = nextWorkboardLoadGeneration(params.host);
-  const loadToken: WorkboardLoadToken = { queuedAfterGeneration };
+  const loadToken: WorkboardLoadToken = {
+    queuedAfterGeneration,
+    preserveOnInvalidation: params.taskRefresh !== "linked",
+  };
   workboardLoadTokens.set(params.host, loadToken);
   const lastRefreshErrorBeforeLoad = state.lastRefreshError;
   state.loadAttempted = true;
   state.loading = true;
+  if (changeTarget && workboardChangePending(params.host)) {
+    state.mutationReadiness = "canonical_reload_required";
+  }
   if (!params.preserveError) {
     workboardLoadErrors.delete(params.host);
     state.error = null;
@@ -2132,6 +2392,7 @@ async function loadWorkboardInternal(
       let preserveLifecycleTaskRefreshFailure = false;
       let nextTaskRefreshError: string | null = null;
       let nextUnfilteredCursor: string | null | undefined;
+      const confirmedLifecycleTaskIds = new Set<string>();
       if (taskLinkState.cards.length > 0) {
         const preparedTaskSummaries = taskLinkState.cards.flatMap((card) => {
           const task = previousTasksByCardId.get(card.id);
@@ -2162,6 +2423,10 @@ async function loadWorkboardInternal(
           let missingTaskIds: ReadonlySet<string>;
           let taskRefreshError: string | null;
           if (pollResult) {
+            for (const task of pollResult.tasks) {
+              confirmedLifecycleTaskIds.add(task.id);
+              confirmedLifecycleTaskIds.add(task.taskId);
+            }
             taskSummaries = [
               ...pollResult.tasks,
               ...preparedTaskSummaries.filter(
@@ -2183,6 +2448,10 @@ async function loadWorkboardInternal(
               ),
               [],
             );
+            for (const task of [...listedTaskSummaries, ...confirmationResult.tasks]) {
+              confirmedLifecycleTaskIds.add(task.id);
+              confirmedLifecycleTaskIds.add(task.taskId);
+            }
             const previousTasksToPreserve = confirmationResult.error
               ? preparedTaskSummaries.filter(
                   (task) => !confirmationResult.missingTaskIds.has(task.taskId),
@@ -2221,7 +2490,7 @@ async function loadWorkboardInternal(
       if (!isCurrentWorkboardLoadGeneration(params.host, generation)) {
         return false;
       }
-      if (params.taskRefresh === "linked" && shouldDeferWorkboardPoll(state)) {
+      if (params.taskRefresh === "linked" && shouldDeferWorkboardLiveApply(state)) {
         return false;
       }
       if (nextUnfilteredCursor !== undefined) {
@@ -2238,10 +2507,30 @@ async function loadWorkboardInternal(
       resetWorkboardLifecycleTaskConfirmations(state, { host: params.host });
       const recoveredFromLifecycleTaskRefresh =
         state.lifecycleTaskRefreshFailed && !lifecycleTaskRefreshFailed;
-      if (!preserveLifecycleTaskRefreshFailure) {
+      if (preserveLifecycleTaskRefreshFailure) {
+        // A successful bounded poll can safely unblock its own task ids without
+        // consuming the earlier failure's retry deadline for uncovered links.
+        for (const taskId of confirmedLifecycleTaskIds) {
+          state.lifecycleUnconfirmedTaskIds.delete(taskId);
+        }
+        // The prior failure may predate any active task, so it had no wake.
+        // Arm one when this poll discovers the first active linked task.
+        if (
+          state.lifecycleTaskRefreshRetryAt === null &&
+          workboardHasKnownActiveLifecycleTask(state)
+        ) {
+          setWorkboardLifecycleTaskRefreshFailed(state, true, {
+            host: params.host,
+            requestUpdate: params.requestUpdate,
+            confirmedTaskIds: confirmedLifecycleTaskIds,
+          });
+        }
+      } else {
+        const confirmedTaskIds = lifecycleTaskRefreshFailed ? confirmedLifecycleTaskIds : undefined;
         setWorkboardLifecycleTaskRefreshFailed(state, lifecycleTaskRefreshFailed, {
           host: params.host,
           requestUpdate: params.requestUpdate,
+          confirmedTaskIds,
         });
       }
       if (!lifecycleTaskRefreshFailed) {
@@ -2272,8 +2561,14 @@ async function loadWorkboardInternal(
       workboardLoadErrors.delete(params.host);
       // Preserve stale edit text for recovery, but never re-enable its full-card
       // save payload after canonical state may have changed.
-      state.mutationReadiness = state.editingCardId ? "stale_edit_draft" : "ready";
+      const loadedCurrentChange = workboardChangeTargetCoversCurrent(params.host, changeTarget);
+      state.mutationReadiness = state.editingCardId
+        ? "stale_edit_draft"
+        : loadedCurrentChange
+          ? "ready"
+          : "canonical_reload_required";
       state.loaded = true;
+      markWorkboardChangeApplied(params.host, changeTarget);
       return true;
     } catch (error) {
       if (isCurrentWorkboardLoadGeneration(params.host, generation)) {
@@ -2312,42 +2607,20 @@ export async function refreshWorkboard(params: {
   requestUpdate?: () => void;
   source: WorkboardRefreshSource;
   refreshDiagnostics?: boolean;
-  pollGeneration?: number;
-}) {
+  changeTarget?: WorkboardChangeTarget;
+}): Promise<boolean> {
   const state = getWorkboardState(params.host);
-  const pollGeneration =
-    params.source === "poll"
-      ? (params.pollGeneration ?? currentWorkboardPollingGeneration(params.host))
-      : null;
-  if (
-    pollGeneration !== null &&
-    !isCurrentWorkboardPollingGeneration(params.host, pollGeneration)
-  ) {
-    return;
-  }
   if (state.dispatching || workboardHasActiveWrites(state)) {
-    return;
+    return false;
   }
-  const startedAt = Date.now();
-  state.lastRefreshStartedAt = startedAt;
-  state.lastRefreshSource = params.source;
-  if (params.source !== "poll" || !state.lifecycleTaskRefreshFailed) {
+  if (params.source === "manual" || !state.lifecycleTaskRefreshFailed) {
     state.lastRefreshError = null;
-  }
-  if (params.source === "poll") {
-    state.pollRefreshInProgress = true;
   }
   params.requestUpdate?.();
   if (!params.client) {
     state.lastRefreshError = "Gateway client unavailable";
-    if (
-      pollGeneration !== null &&
-      isCurrentWorkboardPollingGeneration(params.host, pollGeneration)
-    ) {
-      state.pollRefreshInProgress = false;
-    }
     params.requestUpdate?.();
-    return;
+    return false;
   }
   try {
     const refreshed = await loadWorkboard({
@@ -2356,135 +2629,19 @@ export async function refreshWorkboard(params: {
       requestUpdate: params.requestUpdate,
       force: true,
       refreshDiagnostics: params.refreshDiagnostics,
-      taskRefresh: params.source === "poll" ? "linked" : "all",
-      preserveError: params.source === "poll",
+      taskRefresh: params.source === "live" ? "linked" : "all",
+      preserveError: params.source === "live",
+      changeTarget: params.changeTarget,
     });
-    state.lastRefreshSource = params.source;
-    if (params.source !== "poll" && state.error) {
+    if (params.source === "manual" && state.error) {
       state.lastRefreshError = state.error;
     } else if (refreshed) {
       state.lastRefreshAt = Date.now();
     }
+    return refreshed;
   } finally {
-    if (
-      pollGeneration !== null &&
-      isCurrentWorkboardPollingGeneration(params.host, pollGeneration)
-    ) {
-      state.pollRefreshInProgress = false;
-    }
     params.requestUpdate?.();
   }
-}
-
-function workboardDocumentHidden(): boolean {
-  return typeof document !== "undefined" && document.visibilityState === "hidden";
-}
-
-function shouldDeferWorkboardPoll(state: WorkboardUiState): boolean {
-  return Boolean(
-    state.draftOpen ||
-    state.editingCardId ||
-    workboardHasActiveWrites(state) ||
-    state.draggedCardId ||
-    state.dispatching ||
-    state.detailCommentBody.trim() ||
-    state.draftCommentBody.trim(),
-  );
-}
-
-function clearWorkboardPolling(host: WorkboardHost) {
-  const timer = workboardPollingTimers.get(host);
-  if (timer) {
-    clearTimeout(timer);
-    workboardPollingTimers.delete(host);
-  }
-}
-
-function scheduleWorkboardPoll(host: WorkboardHost) {
-  clearWorkboardPolling(host);
-  const entry = workboardPollingEntries.get(host);
-  if (!entry?.enabled || !entry.client || entry.intervalMs <= 0) {
-    return;
-  }
-  const pollingGeneration = currentWorkboardPollingGeneration(host);
-  const timer = setTimeout(() => {
-    workboardPollingTimers.delete(host);
-    if (!isCurrentWorkboardPollingGeneration(host, pollingGeneration)) {
-      return;
-    }
-    const current = workboardPollingEntries.get(host);
-    const state = getWorkboardState(host);
-    if (!current?.enabled || !current.client || current.intervalMs <= 0) {
-      return;
-    }
-    const run = async () => {
-      if (!workboardDocumentHidden() && !shouldDeferWorkboardPoll(state)) {
-        await refreshWorkboard({
-          host,
-          client: current.client,
-          requestUpdate: current.requestUpdate,
-          source: "poll",
-          pollGeneration: pollingGeneration,
-        });
-      }
-    };
-    void run().finally(() => {
-      if (isCurrentWorkboardPollingGeneration(host, pollingGeneration)) {
-        scheduleWorkboardPoll(host);
-      }
-    });
-  }, entry.intervalMs);
-  workboardPollingTimers.set(host, timer);
-}
-
-export function configureWorkboardPolling(params: {
-  host: WorkboardHost;
-  client: GatewayBrowserClient | null;
-  enabled: boolean;
-  requestUpdate?: () => void;
-}) {
-  const state = getWorkboardState(params.host);
-  const intervalMs = state.autoRefreshIntervalMs;
-  const previous = workboardPollingEntries.get(params.host);
-  const enabled = params.enabled && intervalMs > 0;
-  workboardPollingEntries.set(params.host, {
-    client: params.client,
-    enabled,
-    intervalMs,
-    requestUpdate: params.requestUpdate,
-  });
-  if (!enabled) {
-    clearWorkboardPolling(params.host);
-    clearWorkboardLifecycleTaskPreparedTimer(params.host);
-    clearWorkboardLifecycleTaskRetryTimer(params.host);
-    return;
-  }
-  const configChanged =
-    !previous ||
-    previous.enabled !== enabled ||
-    previous.intervalMs !== intervalMs ||
-    previous.client !== params.client;
-  if (!state.pollRefreshInProgress && (configChanged || !workboardPollingTimers.get(params.host))) {
-    scheduleWorkboardPoll(params.host);
-  }
-}
-
-export function stopWorkboardPolling(host: WorkboardHost) {
-  nextWorkboardPollingGeneration(host);
-  clearWorkboardPolling(host);
-  workboardPollingEntries.delete(host);
-  const state = workboardStates.get(host);
-  if (!state?.pollRefreshInProgress) {
-    return;
-  }
-  state.pollRefreshInProgress = false;
-  state.loading = false;
-  if (!state.loaded) {
-    state.loadAttempted = false;
-  }
-  nextWorkboardLoadGeneration(host);
-  workboardLoadPromises.delete(host);
-  workboardLoadTokens.delete(host);
 }
 
 function replaceCard(state: WorkboardUiState, card: WorkboardCard) {
@@ -2548,8 +2705,9 @@ function removeCardAndReferences(cards: readonly WorkboardCard[], cardId: string
   return nextCards;
 }
 
-function resetDraftState(state: WorkboardUiState) {
-  const resolveStaleEdit = state.loaded && state.mutationReadiness === "stale_edit_draft";
+export function resetWorkboardDraft(host: WorkboardHost) {
+  const state = getWorkboardState(host);
+  const resetStaleEdit = state.mutationReadiness === "stale_edit_draft";
   state.draftOpen = false;
   state.editingCardId = null;
   state.draftTitle = "";
@@ -2561,8 +2719,9 @@ function resetDraftState(state: WorkboardUiState) {
   state.draftSessionKey = "";
   state.draftTemplateId = "";
   state.draftCommentBody = "";
-  if (resolveStaleEdit) {
-    state.mutationReadiness = "ready";
+  if (resetStaleEdit) {
+    state.mutationReadiness =
+      state.loaded && !workboardChangePending(host) ? "ready" : "canonical_reload_required";
   }
 }
 
@@ -2993,16 +3152,29 @@ export async function captureSessionToWorkboard(params: {
   state.error = null;
   let captureStarted = false;
   try {
-    if (!state.loaded) {
+    if (!state.loaded || !workboardMutationsReady(state)) {
       await waitForWorkboardLifecycleWrites(params.host);
-      await loadWorkboard({
+      const loaded = await loadWorkboard({
         host: params.host,
         client: params.client,
         requestUpdate: params.requestUpdate,
         force: true,
       });
+      if (!loaded) {
+        return null;
+      }
+      // A change can land while the full list is in flight. One more canonical
+      // read may recover that race; another invalidation leaves capture blocked.
+      if (!workboardMutationsReady(state)) {
+        await loadWorkboard({
+          host: params.host,
+          client: params.client,
+          requestUpdate: params.requestUpdate,
+          force: true,
+        });
+      }
     }
-    if (!state.loaded || state.dispatching) {
+    if (!state.loaded || !workboardMutationsReady(state) || state.dispatching) {
       return null;
     }
     if (state.capturingSessionKeys.has(params.session.key)) {
@@ -3018,6 +3190,9 @@ export async function captureSessionToWorkboard(params: {
     );
     if (existing) {
       if (existing.metadata?.archivedAt) {
+        if (!workboardMutationsReady(state) || state.dispatching) {
+          return null;
+        }
         invalidateWorkboardLoads(params.host);
         const payload = await params.client.request("workboard.cards.archive", {
           id: existing.id,
@@ -3035,6 +3210,9 @@ export async function captureSessionToWorkboard(params: {
     });
     const recentUserText = extractChatHistoryText(messages, "user", "last");
     const lastAssistantText = extractChatHistoryText(messages, "assistant", "last");
+    if (!workboardMutationsReady(state) || state.dispatching) {
+      return null;
+    }
     invalidateWorkboardLoads(params.host);
     const payload = await params.client.request("workboard.cards.create", {
       title: sessionTitle(params.session, recentUserText),
@@ -3069,6 +3247,7 @@ async function refreshWorkboardLifecycleTasks(
     requestUpdate?: () => void;
   },
   state: WorkboardUiState,
+  options: { exactActiveOnly?: boolean } = {},
 ): Promise<number | null> {
   const existingRefresh = workboardLifecycleTaskRefreshPromises.get(params.host);
   if (existingRefresh) {
@@ -3078,6 +3257,84 @@ async function refreshWorkboardLifecycleTasks(
     const generation = nextWorkboardLoadGeneration(params.host);
     try {
       const previousTasksByCardId = state.tasksByCardId;
+      if (options.exactActiveOnly) {
+        const exactTaskIds = selectRotatingBatch(
+          params.host,
+          [
+            ...new Set([
+              ...state.cards.flatMap((card) => {
+                const task = previousTasksByCardId.get(card.id);
+                return !card.metadata?.archivedAt && taskIsActive(task) ? [task.taskId] : [];
+              }),
+              ...state.lifecycleUnconfirmedTaskIds,
+            ]),
+          ],
+          WORKBOARD_TASK_POLL_BATCH_SIZE,
+          workboardActiveTaskPollOffsets,
+        );
+        const exactResult = await getWorkboardTaskPollBatch(params.client, exactTaskIds, []);
+        const resolvedTaskIds = new Set(
+          exactResult.tasks.flatMap((task) => [task.id, task.taskId]),
+        );
+        const settledTaskIds = new Set([...resolvedTaskIds, ...exactResult.missingTaskIds]);
+        const exactTaskIdSet = new Set(exactTaskIds);
+        const taskLinkState: WorkboardTaskLinkState = {
+          cards: state.cards,
+          tasksByCardId: new Map(),
+          missingTaskIds: new Set(state.missingTaskIds),
+        };
+        const tasksToPreserve = state.cards.flatMap((card) => {
+          const task = previousTasksByCardId.get(card.id);
+          if (!task) {
+            return [];
+          }
+          const unresolvedTarget =
+            exactTaskIdSet.has(task.taskId) &&
+            !resolvedTaskIds.has(task.taskId) &&
+            !exactResult.missingTaskIds.has(task.taskId);
+          return !exactTaskIdSet.has(task.taskId) || unresolvedTarget ? [task] : [];
+        });
+        applyTaskSummariesToState(taskLinkState, [...exactResult.tasks, ...tasksToPreserve], {
+          missingTaskIds: exactResult.missingTaskIds,
+        });
+        if (
+          !isCurrentWorkboardLoadGeneration(params.host, generation) ||
+          workboardLifecycleSyncBlocked(params.host, state)
+        ) {
+          return null;
+        }
+        state.cards = taskLinkState.cards;
+        state.tasksByCardId = taskLinkState.tasksByCardId;
+        state.missingTaskIds = taskLinkState.missingTaskIds;
+        resetWorkboardLifecycleTaskConfirmations(state, { host: params.host });
+        if (exactResult.error) {
+          setWorkboardLifecycleTaskRefreshFailed(state, true, {
+            host: params.host,
+            requestUpdate: params.requestUpdate,
+            confirmedTaskIds: resolvedTaskIds,
+          });
+          state.lifecycleTaskRefreshError = exactResult.error;
+          params.requestUpdate?.();
+          return Date.now();
+        }
+        const recoveredTaskRefreshError = state.lifecycleTaskRefreshError;
+        setWorkboardLifecycleTaskRefreshFailed(state, false, {
+          host: params.host,
+          requestUpdate: params.requestUpdate,
+          confirmedTaskIds: settledTaskIds,
+        });
+        if (!state.lifecycleTaskRefreshFailed) {
+          state.lifecycleTaskRefreshError = null;
+          if (
+            recoveredTaskRefreshError !== null &&
+            state.lastRefreshError === recoveredTaskRefreshError
+          ) {
+            state.lastRefreshError = null;
+          }
+        }
+        params.requestUpdate?.();
+        return Date.now();
+      }
       const confirmationNow = Date.now();
       const confirmationExpired =
         state.lifecycleTaskConfirmationStartedAt !== null &&
@@ -3106,17 +3363,21 @@ async function refreshWorkboardLifecycleTasks(
         missingTaskIds: new Set(state.missingTaskIds),
       };
       const taskSummaries = await listWorkboardTasks(params.client);
+      const confirmationTaskIds = selectWorkboardMissingTaskConfirmationIds(
+        params.host,
+        taskLinkState.cards,
+        taskSummaries,
+        taskLinkState.missingTaskIds,
+        previousTasksByCardId,
+        state.lifecycleConfirmedTaskIds,
+      );
       const confirmationResult = await getWorkboardTaskPollBatch(
         params.client,
-        selectWorkboardMissingTaskConfirmationIds(
-          params.host,
-          taskLinkState.cards,
-          taskSummaries,
-          taskLinkState.missingTaskIds,
-          previousTasksByCardId,
-          state.lifecycleConfirmedTaskIds,
-        ),
+        confirmationTaskIds,
         [],
+      );
+      const confirmedTaskIds = new Set(
+        confirmationResult.tasks.flatMap((task) => [task.id, task.taskId]),
       );
       const previousTasksToPreserve = confirmationResult.error
         ? taskLinkState.cards.flatMap((card) => {
@@ -3155,13 +3416,20 @@ async function refreshWorkboardLifecycleTasks(
       }
       if (confirmationResult.error) {
         resetWorkboardLifecycleTaskConfirmations(state, { host: params.host });
+        const listedAndConfirmedTaskIds = new Set(
+          [...taskSummaries, ...previouslyConfirmedTasks].flatMap((task) => [task.id, task.taskId]),
+        );
+        for (const taskId of confirmedTaskIds) {
+          listedAndConfirmedTaskIds.add(taskId);
+        }
         setWorkboardLifecycleTaskRefreshFailed(state, true, {
           host: params.host,
           requestUpdate: params.requestUpdate,
+          confirmedTaskIds: listedAndConfirmedTaskIds,
         });
         state.lifecycleTaskRefreshError = confirmationResult.error;
         params.requestUpdate?.();
-        return null;
+        return Date.now();
       }
       if (!workboardTaskLinksReadyForLifecycle(taskLinkState)) {
         setWorkboardLifecycleTaskRefreshContinuation(state, true, {
@@ -3217,25 +3485,38 @@ export async function syncWorkboardLifecycle(params: {
   requestUpdate?: () => void;
 }) {
   const state = getWorkboardState(params.host);
+  const taskRefreshNow = Date.now();
+  const hasKnownActiveTask = workboardHasKnownActiveLifecycleTask(state);
   const taskRefreshRetryPending = workboardLifecycleTaskRefreshRetryPending(state);
   const taskRefreshContinuationWaiting = workboardLifecycleTaskRefreshContinuationWaiting(state);
   if (
     !params.client ||
     !state.loaded ||
-    ((taskRefreshRetryPending || taskRefreshContinuationWaiting) &&
-      workboardLifecycleRequiresTaskRefresh(state)) ||
+    workboardCanonicalReloadPending(state) ||
+    (taskRefreshContinuationWaiting && workboardLifecycleRequiresTaskRefresh(state)) ||
     workboardLifecycleSyncBlocked(params.host, state)
   ) {
     return;
   }
   const reconciliationEpoch = currentWorkboardLifecycleReconciliationEpoch(params.host);
-  let tasksPreparedAt = workboardLifecycleTasksPreparedAt(state);
+  const exactActiveTaskRefreshDue =
+    hasKnownActiveTask &&
+    ((state.lifecycleTasksPrepared &&
+      state.lifecycleTasksPreparedAt !== null &&
+      taskRefreshNow - state.lifecycleTasksPreparedAt >= WORKBOARD_LIFECYCLE_TASK_RECONCILE_MS) ||
+      (state.lifecycleTaskRefreshFailed &&
+        state.lifecycleTaskRefreshRetryAt !== null &&
+        taskRefreshNow >= state.lifecycleTaskRefreshRetryAt));
+  const taskRefreshBlockedWithoutWake =
+    state.lifecycleTaskRefreshFailed && !exactActiveTaskRefreshDue;
+  let tasksPreparedAt = workboardLifecycleTasksPreparedAt(state, taskRefreshNow);
   const tasksPrepared = tasksPreparedAt !== null;
   setWorkboardLifecycleTasksPrepared(state, false, { host: params.host });
   if (
     !tasksPrepared &&
     !taskRefreshRetryPending &&
     !taskRefreshContinuationWaiting &&
+    !taskRefreshBlockedWithoutWake &&
     shouldRefreshWorkboardTasksForLifecycle(state)
   ) {
     tasksPreparedAt = await refreshWorkboardLifecycleTasks(
@@ -3245,6 +3526,7 @@ export async function syncWorkboardLifecycle(params: {
         requestUpdate: params.requestUpdate,
       },
       state,
+      { exactActiveOnly: exactActiveTaskRefreshDue },
     );
     if (tasksPreparedAt === null && workboardLifecycleRequiresTaskRefresh(state)) {
       // A null result without a recorded failure means the shared refresh was
@@ -3261,6 +3543,7 @@ export async function syncWorkboardLifecycle(params: {
   }
   if (
     !isCurrentWorkboardLifecycleReconciliationEpoch(params.host, reconciliationEpoch) ||
+    workboardCanonicalReloadPending(state) ||
     workboardLifecycleSyncBlocked(params.host, state)
   ) {
     return;
@@ -3268,7 +3551,7 @@ export async function syncWorkboardLifecycle(params: {
   // Read-only operators still need task-refresh recovery. Gate only the
   // lifecycle card writeback after the shared task snapshot is current.
   if (params.canWrite === false) {
-    setWorkboardLifecycleTasksPrepared(state, true, {
+    setWorkboardLifecycleTasksPrepared(state, !state.lifecycleTaskRefreshFailed, {
       host: params.host,
       preparedAt: tasksPreparedAt ?? Date.now(),
       requestUpdate: params.requestUpdate,
@@ -3280,15 +3563,20 @@ export async function syncWorkboardLifecycle(params: {
   for (const card of state.cards) {
     if (
       !isCurrentWorkboardLifecycleReconciliationEpoch(params.host, reconciliationEpoch) ||
+      workboardCanonicalReloadPending(state) ||
       workboardLifecycleSyncBlocked(params.host, state)
     ) {
       return;
     }
-    const lifecycle = getWorkboardLifecycle(
-      card,
-      params.sessions,
-      state.tasksByCardId.get(card.id),
-    );
+    const taskId = normalizeString(card.taskId);
+    const linkedTask = state.tasksByCardId.get(card.id);
+    const unresolvedTaskBackedCard =
+      (taskId !== null && !state.missingTaskIds.has(taskId) && !linkedTask) ||
+      (linkedTask !== undefined && state.lifecycleUnconfirmedTaskIds.has(linkedTask.taskId));
+    if (unresolvedTaskBackedCard) {
+      continue;
+    }
+    const lifecycle = getWorkboardLifecycle(card, params.sessions, linkedTask);
     const executionStatus = executionStatusForLifecycle(lifecycle);
     const patch: Record<string, unknown> = {};
     if (
@@ -3378,7 +3666,7 @@ export async function syncWorkboardLifecycle(params: {
         isCurrentWorkboardLoadGeneration(params.host, generation) &&
         isCurrentWorkboardLifecycleReconciliationEpoch(params.host, reconciliationEpoch)
       ) {
-        setWorkboardLifecycleTasksPrepared(state, true, {
+        setWorkboardLifecycleTasksPrepared(state, !state.lifecycleTaskRefreshFailed, {
           host: params.host,
           preparedAt: tasksPreparedAt ?? Date.now(),
           requestUpdate: params.requestUpdate,
@@ -3391,7 +3679,7 @@ export async function syncWorkboardLifecycle(params: {
     !lifecycleWriteStarted &&
     isCurrentWorkboardLifecycleReconciliationEpoch(params.host, reconciliationEpoch)
   ) {
-    setWorkboardLifecycleTasksPrepared(state, true, {
+    setWorkboardLifecycleTasksPrepared(state, !state.lifecycleTaskRefreshFailed, {
       host: params.host,
       preparedAt: tasksPreparedAt ?? Date.now(),
       requestUpdate: params.requestUpdate,
@@ -3422,7 +3710,7 @@ export async function createWorkboardCard(params: {
   try {
     const payload = await params.client.request("workboard.cards.create", draftPayload(state));
     replaceCard(state, normalizeCardPayload(payload));
-    resetDraftState(state);
+    resetWorkboardDraft(params.host);
   } catch (error) {
     state.error = formatError(error);
   } finally {
@@ -3469,7 +3757,7 @@ export async function saveWorkboardCardDraft(params: {
       patch: draftPayload(state),
     });
     replaceCard(state, normalizeCardPayload(payload));
-    resetDraftState(state);
+    resetWorkboardDraft(params.host);
   } catch (error) {
     state.error = formatError(error);
   } finally {
@@ -3493,7 +3781,7 @@ export async function addWorkboardCardComment(params: {
   if (
     !cardId ||
     !params.client ||
-    !workboardMutationsReady(state) ||
+    !workboardCommentMutationsReady(state) ||
     !body ||
     state.dispatching ||
     state.draftSaving ||
