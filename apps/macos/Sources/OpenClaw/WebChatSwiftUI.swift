@@ -201,7 +201,8 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
             message: message,
             thinking: thinking,
             idempotencyKey: idempotencyKey,
-            attachments: attachments)
+            attachments: attachments,
+            timeoutMs: 300_000)
     }
 
     func sendMessage(

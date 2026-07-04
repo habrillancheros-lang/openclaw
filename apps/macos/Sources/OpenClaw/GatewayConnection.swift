@@ -808,7 +808,7 @@ extension GatewayConnection {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
-        timeoutMs: Int = defaultChatSendAgentTimeoutMs,
+        timeoutMs: Int = defaultChatSendRequestTimeoutMs,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
