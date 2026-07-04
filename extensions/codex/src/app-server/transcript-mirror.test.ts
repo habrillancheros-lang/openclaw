@@ -154,6 +154,50 @@ describe("mirrorCodexAppServerTranscript", () => {
     );
   });
 
+  it("keeps mirrored tool results out of inline transcript updates", async () => {
+    const sessionFile = await createTempSessionFile();
+    const toolResultMessage = attachCodexMirrorIdentity(
+      castAgentMessage({
+        role: "toolResult",
+        toolCallId: "call-json",
+        toolName: "bash",
+        isError: true,
+        content: [
+          {
+            type: "toolResult",
+            toolCallId: "call-json",
+            toolName: "bash",
+            content:
+              "Traceback (most recent call last):\njson.decoder.JSONDecodeError: Unterminated string",
+          },
+        ],
+        timestamp: Date.now(),
+      }),
+      "turn-1:tool:call-json:result",
+    ) as MirroredAgentMessage;
+
+    await mirrorCodexAppServerTranscript({
+      sessionFile,
+      sessionId: "session-1",
+      sessionKey: "agent:main:main",
+      messages: [toolResultMessage],
+      idempotencyScope: "codex-app-server:thread-1",
+    });
+
+    const raw = await fs.readFile(sessionFile, "utf8");
+    expect(raw).toContain('"role":"toolResult"');
+    expect(raw).toContain("JSONDecodeError");
+
+    const updates = publishSessionTranscriptUpdateByIdentityMock.mock.calls.map(
+      ([update]) => update as Record<string, unknown> & { update?: Record<string, unknown> },
+    );
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.update?.message).toBeUndefined();
+    expect(updates[0]?.update?.messageId).toEqual(expect.any(String));
+    expect(updates[0]?.update?.messageSeq).toBe(1);
+    expect(JSON.stringify(updates)).not.toContain("JSONDecodeError");
+  });
+
   it("emits message-bearing updates for newly appended mirrored messages only", async () => {
     const sessionFile = await createTempSessionFile();
     const userMessage = attachCodexMirrorIdentity(
@@ -222,9 +266,26 @@ describe("mirrorCodexAppServerTranscript", () => {
           "turn-1:prompt",
         ),
         attachCodexMirrorIdentity(
+          castAgentMessage({
+            role: "toolResult",
+            toolCallId: "call-read",
+            toolName: "read",
+            content: [
+              {
+                type: "toolResult",
+                toolCallId: "call-read",
+                toolName: "read",
+                content: "private tool output",
+              },
+            ],
+            timestamp: Date.now() + 1,
+          }),
+          "turn-1:tool:call-read:result",
+        ),
+        attachCodexMirrorIdentity(
           makeAgentAssistantMessage({
             content: [{ type: "text", text: "second" }],
-            timestamp: Date.now() + 1,
+            timestamp: Date.now() + 2,
           }),
           "turn-1:assistant",
         ),
@@ -235,13 +296,14 @@ describe("mirrorCodexAppServerTranscript", () => {
     const updates = publishSessionTranscriptUpdateByIdentityMock.mock.calls.map(
       ([update]) => update as Record<string, unknown> & { update?: Record<string, unknown> },
     );
-    expect(updates.map((update) => update.update?.messageSeq)).toEqual([1, 2]);
+    expect(updates.map((update) => update.update?.messageSeq)).toEqual([1, 2, 3]);
     expect(
       updates.map((update) => {
         const message = update.update?.message as { role?: string } | undefined;
         return message?.role;
       }),
-    ).toEqual(["user", "assistant"]);
+    ).toEqual(["user", undefined, "assistant"]);
+    expect(JSON.stringify(updates)).not.toContain("private tool output");
   });
 
   it("creates the transcript directory on first mirror", async () => {
