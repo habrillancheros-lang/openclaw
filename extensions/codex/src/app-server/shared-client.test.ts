@@ -513,6 +513,53 @@ describe("shared Codex app-server client", () => {
     });
   });
 
+  it("keeps different scoped auth stores on separate shared clients without a resolved auth profile", async () => {
+    const firstHarness = createClientHarness();
+    const secondHarness = createClientHarness();
+    vi.spyOn(CodexAppServerClient, "start")
+      .mockReturnValueOnce(firstHarness.client)
+      .mockReturnValueOnce(secondHarness.client);
+    const firstAuthProfileStore = {
+      version: 1,
+      profiles: {
+        "openai:first-scoped": {
+          type: "token",
+          provider: "openai",
+          token: "first-token",
+        },
+      },
+    } satisfies AuthProfileStore;
+    const secondAuthProfileStore = {
+      version: 1,
+      profiles: {
+        "openai:second-scoped": {
+          type: "token",
+          provider: "openai",
+          token: "second-token",
+        },
+      },
+    } satisfies AuthProfileStore;
+    mocks.resolveCodexAppServerAuthProfileIdForAgent.mockReturnValue(undefined);
+
+    const firstClientPromise = getSharedCodexAppServerClient({
+      timeoutMs: 1000,
+      authProfileStore: firstAuthProfileStore,
+    });
+    await sendInitializeResult(firstHarness, "openclaw/0.125.0 (macOS; test)");
+    await expect(firstClientPromise).resolves.toBe(firstHarness.client);
+
+    const secondClientPromise = getSharedCodexAppServerClient({
+      timeoutMs: 1000,
+      authProfileStore: secondAuthProfileStore,
+    });
+    await sendInitializeResult(secondHarness, "openclaw/0.125.0 (macOS; test)");
+    await expect(secondClientPromise).resolves.toBe(secondHarness.client);
+
+    expect(firstHarness.process.stdin.destroyed).toBe(false);
+    expect(secondHarness.process.stdin.destroyed).toBe(false);
+    expect(CodexAppServerClient.start).toHaveBeenCalledTimes(2);
+  });
+
   it("skips target auth resolution when native source auth is requested", async () => {
     const harness = createClientHarness();
     vi.spyOn(CodexAppServerClient, "start").mockReturnValue(harness.client);

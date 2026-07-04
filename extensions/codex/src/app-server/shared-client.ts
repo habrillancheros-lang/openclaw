@@ -2,6 +2,7 @@
  * Owns shared and isolated Codex app-server client startup, auth application,
  * lease tracking, and teardown.
  */
+import { createHash } from "node:crypto";
 import { resolveDefaultAgentDir, type AuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
 import {
   applyCodexAppServerAuthProfile,
@@ -19,6 +20,7 @@ import {
 } from "./config.js";
 import { resolveManagedCodexAppServerStartOptions } from "./managed-binary.js";
 import { withTimeout } from "./timeout.js";
+import { stableStringify } from "../../../../src/agents/stable-stringify.js";
 
 type SharedCodexAppServerClientEntry = {
   client?: CodexAppServerClient;
@@ -44,23 +46,6 @@ type KeyedSharedCodexAppServerClientState = {
 };
 
 const SHARED_CODEX_APP_SERVER_CLIENT_STATE = Symbol.for("openclaw.codexAppServerClientState");
-const scopedAuthProfileStoreCacheKeys = new WeakMap<AuthProfileStore, string>();
-let nextScopedAuthProfileStoreCacheKey = 0;
-
-function resolveScopedAuthProfileStoreCacheKey(
-  authProfileStore: AuthProfileStore | undefined,
-): string | undefined {
-  if (!authProfileStore) {
-    return undefined;
-  }
-  const cached = scopedAuthProfileStoreCacheKeys.get(authProfileStore);
-  if (cached) {
-    return cached;
-  }
-  const key = `scoped-auth-store:${++nextScopedAuthProfileStoreCacheKey}`;
-  scopedAuthProfileStoreCacheKeys.set(authProfileStore, key);
-  return key;
-}
 
 function getSharedCodexAppServerClientState(): SharedCodexAppServerClientState {
   const globalState = globalThis as typeof globalThis & {
@@ -233,7 +218,7 @@ async function acquireSharedCodexAppServerClient(
   const fallbackApiKeyCacheKey = authProfileId
     ? undefined
     : resolveCodexAppServerFallbackApiKeyCacheKey({ startOptions });
-  const authProfileStoreCacheKey = usesNativeAuth || !authProfileId
+  const authProfileStoreCacheKey = usesNativeAuth
     ? undefined
     : resolveScopedAuthProfileStoreCacheKey(authProfileStore);
   const key = codexAppServerStartOptionsKey(startOptions, {
@@ -300,6 +285,17 @@ async function acquireSharedCodexAppServerClient(
     cleanupAbandonSignal?.();
     releasePendingAcquire();
   }
+}
+
+function resolveScopedAuthProfileStoreCacheKey(
+  authProfileStore: AuthProfileStore | undefined,
+): string | undefined {
+  if (!authProfileStore || Object.keys(authProfileStore.profiles).length === 0) {
+    return undefined;
+  }
+  return `scoped-auth-store:${createHash("sha256")
+    .update(stableStringify(authProfileStore))
+    .digest("hex")}`;
 }
 
 /** Starts a non-shared Codex app-server client owned entirely by the caller. */
