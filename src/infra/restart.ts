@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { getRuntimeConfig } from "../config/config.js";
 import {
   resolveGatewayLaunchAgentLabel,
@@ -35,9 +36,11 @@ const RESTART_COOLDOWN_MS = 30_000;
 const LAUNCHCTL_ALREADY_LOADED_EXIT_CODE = 37;
 const GATEWAY_RESTART_INTENT_KEY = "gateway-restart";
 const GATEWAY_RESTART_INTENT_TTL_MS = 60_000;
+const GATEWAY_RESTART_AUDIT_MAX_ROWS = 512;
 
 const restartLog = createSubsystemLogger("restart");
 type GatewayRestartIntentDatabase = Pick<OpenClawStateKyselyDatabase, "gateway_restart_intent">;
+type GatewayRestartAuditDatabase = Pick<OpenClawStateKyselyDatabase, "gateway_restart_audit">;
 
 export { findGatewayPidsOnPortSync };
 
@@ -434,6 +437,22 @@ type RestartAuditEvent = {
 
 let restartAuditWriterOverride: ((opts: RestartAuditEvent) => void) | null = null;
 
+function pruneGatewayRestartAuditRowsSync(
+  db: DatabaseSync,
+  kysely: ReturnType<typeof getNodeSqliteKysely<GatewayRestartAuditDatabase>>,
+): void {
+  const retainedRows = kysely
+    .selectFrom("gateway_restart_audit")
+    .select("event_key")
+    .orderBy("created_at", "desc")
+    .orderBy("event_key", "desc")
+    .limit(GATEWAY_RESTART_AUDIT_MAX_ROWS);
+  executeSqliteQuerySync(
+    db,
+    kysely.deleteFrom("gateway_restart_audit").where("event_key", "not in", retainedRows),
+  );
+}
+
 function writeGatewayRestartAuditEventSync(opts: RestartAuditEvent): void {
   if (restartAuditWriterOverride) {
     restartAuditWriterOverride(opts);
@@ -446,7 +465,7 @@ function writeGatewayRestartAuditEventSync(opts: RestartAuditEvent): void {
   try {
     runOpenClawStateWriteTransaction(
       ({ db }) => {
-        const kysely = getNodeSqliteKysely<OpenClawStateKyselyDatabase>(db);
+        const kysely = getNodeSqliteKysely<GatewayRestartAuditDatabase>(db);
         executeSqliteQuerySync(
           db,
           kysely.insertInto("gateway_restart_audit").values({
@@ -479,6 +498,7 @@ function writeGatewayRestartAuditEventSync(opts: RestartAuditEvent): void {
             source: normalizeRestartAuditString(opts.source ?? opts.audit?.source) ?? null,
           }),
         );
+        pruneGatewayRestartAuditRowsSync(db, kysely);
       },
       { env: process.env },
     );
@@ -1340,6 +1360,7 @@ export function scheduleGatewaySigusr1Restart(opts?: {
 }
 
 export const testing = {
+  gatewayRestartAuditMaxRows: GATEWAY_RESTART_AUDIT_MAX_ROWS,
   formatRestartSessionKeyForLog,
   serializeRestartAuditJson,
   setRestartAuditWriterOverride(writer: ((eventType: string) => void) | null) {

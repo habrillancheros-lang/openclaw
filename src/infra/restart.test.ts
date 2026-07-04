@@ -165,6 +165,46 @@ describe("restart diagnostics", () => {
       rmSync(stateDir, { force: true, recursive: true });
     }
   });
+
+  it("bounds durable restart audit retention to the newest rows", () => {
+    const stateDir = mkdtempSync(path.join(os.tmpdir(), "openclaw-restart-audit-retention-"));
+    const maxRows = restartTesting.gatewayRestartAuditMaxRows;
+    const baseNowMs = 1_700_000_000_000;
+    let nowMs = baseNowMs;
+    vi.spyOn(Date, "now").mockImplementation(() => nowMs++);
+    try {
+      withEnv({ OPENCLAW_STATE_DIR: stateDir }, () => {
+        for (let index = 0; index < maxRows + 3; index += 1) {
+          const result = scheduleGatewaySigusr1Restart({
+            delayMs: 60_000,
+            reason: `retention-${index}`,
+            skipCooldown: true,
+            audit: { source: "test" },
+          });
+          expect(result.ok).toBe(true);
+        }
+
+        const { db } = openOpenClawStateDatabase({ env: process.env });
+        const rows = db
+          .prepare(
+            "SELECT reason FROM gateway_restart_audit ORDER BY created_at ASC, event_key ASC",
+          )
+          .all() as Array<{ reason: string | null }>;
+        closeOpenClawStateDatabase();
+        restartTesting.resetSigusr1State();
+
+        expect(rows).toHaveLength(maxRows);
+        expect(rows.some((row) => row.reason === "retention-0")).toBe(false);
+        expect(rows.some((row) => row.reason === "retention-1")).toBe(false);
+        expect(rows.some((row) => row.reason === "retention-2")).toBe(false);
+        expect(rows.at(-1)?.reason).toBe(`retention-${maxRows + 2}`);
+      });
+    } finally {
+      restartTesting.resetSigusr1State();
+      closeOpenClawStateDatabase();
+      rmSync(stateDir, { force: true, recursive: true });
+    }
+  });
 });
 
 describe.runIf(process.platform !== "win32")("findGatewayPidsOnPortSync", () => {
