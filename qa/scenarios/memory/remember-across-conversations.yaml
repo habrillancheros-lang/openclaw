@@ -222,33 +222,21 @@ flow:
               - assert:
                   expr: "new Set([sourceSession.sessionFile, targetSession.sessionFile, groupSession.sessionFile]).size === 3"
                   message: source, target, and group sessions unexpectedly share a transcript file
-              - call: forceMemoryIndex
-                saveAs: privateIndexResult
+              - call: runQaCli
                 args:
-                  - env:
-                      ref: env
-                    query:
-                      expr: "`QA movie night snack ${config.privateFact}`"
-                    expectedNeedle:
-                      expr: config.privateFact
-              - call: forceMemoryIndex
-                saveAs: groupIndexResult
+                  - ref: env
+                  - - memory
+                    - index
+                    - --agent
+                    - qa
+                    - --force
+                  - timeoutMs:
+                      expr: liveTurnTimeoutMs(env, 60000)
+              - call: env.gateway.restartAfterStateMutation
                 args:
-                  - env:
-                      ref: env
-                    query:
-                      expr: "`QA movie night snack ${config.groupFact}`"
-                    expectedNeedle:
-                      expr: config.groupFact
-              - call: forceMemoryIndex
-                saveAs: anchorIndexResult
-                args:
-                  - env:
-                      ref: env
-                    query:
-                      expr: "`QA movie night snack ${config.anchorFact}`"
-                    expectedNeedle:
-                      expr: config.anchorFact
+                  - lambda:
+                      async: true
+                      expr: await Promise.resolve()
               - call: fs.rm
                 args:
                   - ref: transcriptRoot
@@ -302,7 +290,7 @@ flow:
               - assert:
                   expr: "normalizeLowercaseStringOrEmpty(targetOutbound.text).includes(normalizeLowercaseStringOrEmpty(config.expectedNeedle))"
                   message:
-                    expr: "`private target missed recalled preference: reply=${targetOutbound.text}; sessions=${JSON.stringify({ sourceSession, targetSession, groupSession })}; indexed=${JSON.stringify({ private: privateIndexResult.results, group: groupIndexResult.results, anchor: anchorIndexResult.results })}; helper=${helperTranscriptText}; requests=${JSON.stringify(recallRequestDebug)}`"
+                    expr: "`private target missed recalled preference: reply=${targetOutbound.text}; sessions=${JSON.stringify({ sourceSession, targetSession, groupSession })}; helper=${helperTranscriptText}; requests=${JSON.stringify(recallRequestDebug)}`"
               - assert:
                   expr: helperTranscriptText.includes('memory_search')
                   message: Remember across conversations helper transcript missing memory_search
@@ -452,8 +440,8 @@ flow:
                       args:
                         - lambda:
                             async: true
-                            expr: "await (async () => { const requests = (await fetchJson(`${env.mock.baseUrl}/debug/requests`)).slice(freshRequestCountBefore); return requests.some((request) => String(request.allInputText ?? '').includes(config.privateFact) && String(request.allInputText ?? '').includes('<active_memory_plugin>')) ? requests : undefined; })()"
-                        - expr: liveTurnTimeoutMs(env, 90000)
+                            expr: "await (async () => { const requests = (await fetchJson(`${env.mock.baseUrl}/debug/requests`)).slice(freshRequestCountBefore); return requests.some((request) => String(request.allInputText ?? '').includes('<active_memory_plugin>')) ? requests : undefined; })()"
+                        - expr: liveTurnTimeoutMs(env, 60000)
                         - 100
                     - set: helperCountAfterFresh
                       value:
@@ -461,6 +449,10 @@ flow:
                     - assert:
                         expr: helperCountAfterFresh > helperCountAfterPaused
                         message: session-scoped pause incorrectly disabled recall for a fresh private conversation
+                    - assert:
+                        expr: "freshRequests.some((request) => String(request.allInputText ?? '').includes('<active_memory_plugin>'))"
+                        message:
+                          expr: "`fresh private conversation missed Active Memory context: ${JSON.stringify(freshRequests)}`"
                     - call: patchConfig
                       args:
                         - env:

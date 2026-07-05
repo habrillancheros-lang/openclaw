@@ -199,6 +199,7 @@ describe("qa scenario catalog", () => {
       "matrix-post-restart-room-continue",
       "matrix-restart-replay-dedupe",
       "matrix-restart-resume",
+      "remember-across-conversations",
       "slack-restart-resume",
       "subagent-stale-child-links",
       "telegram-repeated-command-authorization",

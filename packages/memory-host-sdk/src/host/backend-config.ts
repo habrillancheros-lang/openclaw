@@ -94,10 +94,10 @@ export type ResolvedQmdLimitsConfig = {
 export type ResolvedQmdSessionConfig = {
   enabled: boolean;
   /**
-   * Whether memory_get may read exported session transcripts. Only explicit
-   * memory.qmd.sessions.enabled opts transcripts into the ordinary memory
-   * corpus; remember-across-conversations implies export for trusted recall
-   * search only.
+   * Whether ordinary memory searches and memory_get may access exported
+   * session transcripts. Only explicit memory.qmd.sessions.enabled opts
+   * transcripts into the ordinary memory corpus; remember-across-conversations
+   * implies export for trusted recall search only.
    */
   readable: boolean;
   exportDir?: string;
