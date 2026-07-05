@@ -216,6 +216,19 @@ describe("registerWorkboardCli", () => {
     expect(gatewayRuntime.callGatewayFromCli).not.toHaveBeenCalled();
   });
 
+  it("rejects non-decimal --max-starts notation instead of coercing it", async () => {
+    const store = new WorkboardStore(createMemoryStore());
+    const program = createProgram(store);
+
+    // Number() would coerce these to 1000 / 16; strict decimal parsing rejects them.
+    for (const value of ["1e3", "0x10", "5.5"]) {
+      await expect(
+        program.parseAsync(["workboard", "dispatch", "--max-starts", value], { from: "user" }),
+      ).rejects.toThrow("--max-starts must be a positive integer.");
+    }
+    expect(gatewayRuntime.callGatewayFromCli).not.toHaveBeenCalled();
+  });
+
   it("rejects ambiguous card id prefixes", async () => {
     const store = new WorkboardStore(createMemoryStore());
     const prefix = await createAmbiguousPrefix(store);

@@ -34,7 +34,10 @@ function invalidCliArgument(message: string): Error & { code: string; exitCode: 
 }
 
 function parsePositiveIntegerOption(value: string, flag: string): number {
-  const parsed = Number(value);
+  // Strict decimal parsing: reject scientific, hex, or float notation that
+  // Number() would otherwise accept silently (e.g. "1e3" -> 1000, "0x10" -> 16).
+  const normalized = value.trim();
+  const parsed = /^\d+$/.test(normalized) ? Number(normalized) : Number.NaN;
   if (!Number.isInteger(parsed) || parsed < 1) {
     throw invalidCliArgument(`${flag} must be a positive integer.`);
   }
