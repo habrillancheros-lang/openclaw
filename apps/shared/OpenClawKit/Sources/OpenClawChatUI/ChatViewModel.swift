@@ -184,6 +184,7 @@ public final class OpenClawChatViewModel {
     private var pendingRunTimeoutMs: UInt64 {
         self.transport.pendingRunTimeoutMs
     }
+
     private static let postSendRefreshDelaysMs: [UInt64] = [
         1500,
         4000,

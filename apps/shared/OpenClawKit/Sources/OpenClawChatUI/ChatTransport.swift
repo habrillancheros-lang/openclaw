@@ -211,7 +211,7 @@ extension OpenClawChatTransport {
     public func setActiveSessionKey(_: String) async throws {}
 
     public var pendingRunTimeoutMs: UInt64 {
-        30_000
+        30000
     }
 
     public func waitForRunCompletion(runId _: String, timeoutMs _: Int) async -> Bool {
