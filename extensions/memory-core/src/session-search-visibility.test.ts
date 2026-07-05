@@ -19,6 +19,7 @@ type TestSessionEntry = {
   updatedAt: number;
   sessionFile: string;
   chatType?: "direct" | "group" | "channel";
+  origin?: { chatType?: "direct" | "group" | "channel" };
 };
 
 const crossAgentStore: Record<string, TestSessionEntry> = {
