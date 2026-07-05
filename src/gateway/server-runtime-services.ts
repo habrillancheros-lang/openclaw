@@ -4,6 +4,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../infra/env.js";
 import { startHeartbeatRunner, type HeartbeatRunner } from "../infra/heartbeat-runner.js";
+import { preactivateHeartbeatChannelPlugins } from "../infra/outbound/heartbeat-pre-activate.js";
 import type { PluginMetadataRegistryView } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isGatewayModelPricingEnabled } from "./model-pricing-config.js";
 import type { startGatewayMaintenanceTimers } from "./server-maintenance.js";
@@ -230,6 +231,10 @@ export function activateGatewayScheduledServices(params: {
     // production starts without launching background loops.
     return { heartbeatRunner: createNoopHeartbeatRunner(), stopModelPricingRefresh: () => {} };
   }
+  // Pre-activate heartbeat plugin channel targets before the wake loop starts so
+  // the hot path can skip bootstrap (allowBootstrap: false) without losing delivery
+  // for external plugin channels that are not yet in the active registry.
+  preactivateHeartbeatChannelPlugins({ cfg: params.cfgAtStart });
   const heartbeatRunner = startHeartbeatRunner({
     cfg: params.cfgAtStart,
     readCurrentConfig: getRuntimeConfig,
