@@ -5,11 +5,16 @@
 import { createHash } from "node:crypto";
 import {
   emitTrustedDiagnosticEventWithPrivateData,
+  type DiagnosticEventPayload,
   type DiagnosticModelCallContent,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexAppServerRuntimeOptions, resolveCodexPluginsPolicy } from "./config.js";
 
 type TrustedDiagnosticEventInput = Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0];
+type CodexModelCallUsage = NonNullable<
+  Extract<DiagnosticEventPayload, { type: "model.call.completed" }>["usage"]
+>;
 
 /** Reads a tool schema field in either app-server or OpenClaw naming. */
 export function readCodexDiagnosticToolParameters(tool: {
@@ -88,6 +93,18 @@ export function buildCodexPluginThreadConfigEligibilityLogData(params: {
 }
 
 type CodexModelCallFailureKind = "aborted" | "timeout";
+type CodexModelCallTerminalResult = {
+  assistantTexts?: unknown;
+  attemptUsage?: CodexModelCallUsage;
+  lastAssistant?: unknown;
+  toolMetas?: unknown[];
+};
+
+type CodexModelCallErrorFields = {
+  failureKind?: CodexModelCallFailureKind;
+  result?: CodexModelCallTerminalResult;
+  contextOverflowDetected?: boolean;
+};
 
 type CodexModelCallDiagnosticCapture = {
   inputMessages?: boolean;
@@ -102,6 +119,29 @@ type CodexModelCallDiagnosticTool = {
   inputSchema?: unknown;
   parameters?: unknown;
 };
+
+function codexModelCallTerminalFields(result: CodexModelCallTerminalResult | undefined) {
+  const lastAssistant = isRecord(result?.lastAssistant) ? result.lastAssistant : undefined;
+  const content = Array.isArray(lastAssistant?.content) ? lastAssistant.content : undefined;
+  return {
+    ...(typeof lastAssistant?.stopReason === "string"
+      ? { stopReason: lastAssistant.stopReason }
+      : {}),
+    ...(content ? { outputContentBlocks: content.length } : {}),
+    ...(result?.toolMetas ? { outputToolCalls: result.toolMetas.length } : {}),
+  };
+}
+
+function codexModelCallResultFields(
+  result: CodexModelCallTerminalResult | undefined,
+  contextOverflowDetected: boolean | undefined,
+) {
+  return {
+    ...(result?.attemptUsage ? { usage: result.attemptUsage } : {}),
+    ...codexModelCallTerminalFields(result),
+    ...(contextOverflowDetected !== undefined ? { contextOverflowDetected } : {}),
+  };
+}
 
 /**
  * Creates lifecycle emitters for trusted model-call diagnostics with optional
@@ -153,7 +193,7 @@ export function createCodexModelCallDiagnosticEmitter(params: {
         privateData(buildContent()),
       );
     },
-    emitCompleted(result: { assistantTexts?: unknown; lastAssistant?: unknown }): void {
+    emitCompleted(result: CodexModelCallTerminalResult): void {
       if (!started || terminalEmitted) {
         return;
       }
@@ -164,6 +204,7 @@ export function createCodexModelCallDiagnosticEmitter(params: {
           ...params.baseFields,
           durationMs: Math.max(0, now() - startedAt),
           ...requestPayloadBytesField(),
+          ...codexModelCallResultFields(result, false),
         } as TrustedDiagnosticEventInput,
         privateData({
           ...buildContent(),
@@ -177,7 +218,7 @@ export function createCodexModelCallDiagnosticEmitter(params: {
         }),
       );
     },
-    emitError(error: unknown, fields: { failureKind?: CodexModelCallFailureKind } = {}): void {
+    emitError(error: unknown, fields: CodexModelCallErrorFields = {}): void {
       if (!started || terminalEmitted) {
         return;
       }
@@ -190,6 +231,7 @@ export function createCodexModelCallDiagnosticEmitter(params: {
           errorCategory: fields.failureKind ?? "error",
           ...(fields.failureKind ? { failureKind: fields.failureKind } : {}),
           ...requestPayloadBytesField(),
+          ...codexModelCallResultFields(fields.result, fields.contextOverflowDetected),
         } as TrustedDiagnosticEventInput,
         privateData({
           ...buildContent(),
