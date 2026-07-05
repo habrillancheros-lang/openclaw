@@ -117,10 +117,15 @@ export function resolveHeartbeatDeliveryTarget(params: {
     } else {
       const explicitTo = heartbeat?.to?.trim();
       if (explicitTo) {
+        // Heartbeats must not trigger plugin bootstrap on the wake hot path.
+        // Plugin metadata is stable while the gateway runs; changes require
+        // restart. A bootstrap here would call resolveRuntimePluginRegistry
+        // which scans all installed plugins (~60s), blocking the wake loop.
         preparedExplicitPlugin = resolveOutboundChannelPlugin({
           channel: rawTarget,
           cfg,
-          allowBootstrap: true,
+          allowBootstrap: false,
+          allowBundledFallback: false,
         });
         if (preparedExplicitPlugin) {
           target = preparedExplicitPlugin.id as HeartbeatTarget;
@@ -196,14 +201,15 @@ export function resolveHeartbeatDeliveryTarget(params: {
     });
   }
 
-  // Bootstrap once after a concrete route exists, then carry the prepared plugin
-  // through account validation, target policy, and allow-from comparison.
+  // Resolve the channel plugin for account validation, policy checks, and
+  // allow-from comparison. Do not trigger bootstrap on the heartbeat hot path.
   const plugin =
     preparedExplicitPlugin ??
     resolveOutboundChannelPlugin({
       channel: resolvedTarget.channel,
       cfg,
-      allowBootstrap: true,
+      allowBootstrap: false,
+      allowBundledFallback: false,
     });
 
   if (heartbeatAccountId) {
@@ -335,10 +341,12 @@ export async function resolveHeartbeatDeliveryTargetWithSessionRoute(params: {
     return delivery;
   }
   const deliveryTo = delivery.to;
+  // Session-route resolution must not trigger plugin bootstrap on the wake path.
   const plugin = resolveOutboundChannelPlugin({
     channel: delivery.channel,
     cfg: params.cfg,
-    allowBootstrap: true,
+    allowBootstrap: false,
+    allowBundledFallback: false,
   });
   const resolveSessionRoute = plugin?.messaging?.resolveOutboundSessionRoute;
   if (!resolveSessionRoute && !plugin?.messaging?.targetResolver) {

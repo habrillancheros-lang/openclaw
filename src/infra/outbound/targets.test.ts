@@ -766,18 +766,14 @@ describe("resolveSessionDeliveryTarget", () => {
     expect(resolved.threadId).toBeUndefined();
   });
 
-  it("bootstraps plugin-channel heartbeat routes when the plugin registry is unavailable", () => {
+  it("resolves plugin-channel heartbeat routes from the active registry without bootstrap", () => {
     const forum = createForumTargetTestPlugin();
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) =>
-        channel === "forum" && allowBootstrap === true ? forum : undefined,
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([forum]));
 
     const resolved = resolveHeartbeatDeliveryTarget({
       cfg: {},
       entry: {
-        sessionId: "sess-heartbeat-no-registry",
+        sessionId: "sess-heartbeat-registry",
         updatedAt: 1,
         lastChannel: "forum",
         lastTo: "room:ops",
@@ -789,30 +785,23 @@ describe("resolveSessionDeliveryTarget", () => {
 
     expect(resolved.channel).toBe("forum");
     expect(resolved.to).toBe("room:ops");
+    // Heartbeat must not trigger bootstrap: allowBootstrap + allowBundledFallback are off.
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "forum",
       cfg: {},
-      allowBootstrap: true,
+      allowBootstrap: false,
+      allowBundledFallback: false,
     });
-    expect(
-      mocks.resolveOutboundChannelPlugin.mock.calls.filter(
-        ([params]) => params.allowBootstrap === true,
-      ),
-    ).toHaveLength(1);
   });
 
-  it("does not bypass target policy when bootstrapping plugin-channel heartbeat routes", () => {
+  it("does not bypass target policy for registry-resolved plugin-channel heartbeat routes", () => {
     const forum = createForumTargetTestPlugin();
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) =>
-        channel === "forum" && allowBootstrap === true ? forum : undefined,
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([forum]));
 
     const resolved = resolveHeartbeatDeliveryTarget({
       cfg: {},
       entry: {
-        sessionId: "sess-heartbeat-no-registry-invalid-target",
+        sessionId: "sess-heartbeat-registry-invalid-target",
         updatedAt: 1,
         lastChannel: "forum",
         lastTo: "invalid",
@@ -824,14 +813,15 @@ describe("resolveSessionDeliveryTarget", () => {
 
     expect(resolved.channel).toBe("none");
     expect(resolved.reason).toBe("no-target");
-    expect(
-      mocks.resolveOutboundChannelPlugin.mock.calls.filter(
-        ([params]) => params.allowBootstrap === true,
-      ),
-    ).toHaveLength(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "forum",
+      cfg: {},
+      allowBootstrap: false,
+      allowBundledFallback: false,
+    });
   });
 
-  it("does not bypass account validation when bootstrapping plugin-channel heartbeat routes", () => {
+  it("does not bypass account validation for registry-resolved plugin-channel heartbeat routes", () => {
     const forum = createForumTargetTestPlugin();
     const forumWithAccounts = {
       ...forum,
@@ -840,16 +830,12 @@ describe("resolveSessionDeliveryTarget", () => {
         listAccountIds: () => ["valid-account"],
       },
     };
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) =>
-        channel === "forum" && allowBootstrap === true ? forumWithAccounts : undefined,
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([forumWithAccounts]));
 
     const resolved = resolveHeartbeatDeliveryTarget({
       cfg: {},
       entry: {
-        sessionId: "sess-heartbeat-no-registry-invalid-account",
+        sessionId: "sess-heartbeat-registry-invalid-account",
         updatedAt: 1,
         lastChannel: "forum",
         lastTo: "room:ops",
@@ -862,11 +848,12 @@ describe("resolveSessionDeliveryTarget", () => {
 
     expect(resolved.channel).toBe("none");
     expect(resolved.reason).toBe("unknown-account");
-    expect(
-      mocks.resolveOutboundChannelPlugin.mock.calls.filter(
-        ([params]) => params.allowBootstrap === true,
-      ),
-    ).toHaveLength(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "forum",
+      cfg: {},
+      allowBootstrap: false,
+      allowBundledFallback: false,
+    });
   });
 
   it("does not bootstrap plugin-channel heartbeat routes without a concrete target", () => {
@@ -906,15 +893,12 @@ describe("resolveSessionDeliveryTarget", () => {
     expect(resolved.threadId).toBe(1008013);
   });
 
-  it("bootstraps explicit external heartbeat targets before strict validation", () => {
+  it("resolves explicit external heartbeat targets from the active registry", () => {
     const external = {
       ...createForumTargetTestPlugin(),
       id: "external-channel",
     };
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) =>
-        channel === "external-channel" && allowBootstrap === true ? external : undefined,
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([external]));
 
     const resolved = resolveHeartbeatDeliveryTarget({
       cfg: {},
@@ -937,7 +921,8 @@ describe("resolveSessionDeliveryTarget", () => {
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "external-channel",
       cfg: {},
-      allowBootstrap: true,
+      allowBootstrap: false,
+      allowBundledFallback: false,
     });
   });
 
@@ -957,20 +942,7 @@ describe("resolveSessionDeliveryTarget", () => {
         }),
       },
     };
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) => {
-        if (channel !== "alpha") {
-          return undefined;
-        }
-        if (allowBootstrap === true) {
-          setActivePluginRegistry(createTargetsTestRegistry([routedAlpha]));
-          return routedAlpha;
-        }
-        return getActivePluginRegistry()?.channels.find((entry) => entry?.plugin?.id === channel)
-          ?.plugin;
-      },
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([routedAlpha]));
 
     const resolved = await resolveHeartbeatDeliveryTargetWithSessionRoute({
       cfg: {},
@@ -1077,19 +1049,7 @@ describe("resolveSessionDeliveryTarget", () => {
         },
       },
     });
-    const setupExternal = { ...external, messaging: undefined };
-    setActivePluginRegistry(createTargetsTestRegistry([setupExternal]));
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) => {
-        if (channel !== "external-channel") {
-          return undefined;
-        }
-        if (allowBootstrap === true) {
-          return external;
-        }
-        return setupExternal;
-      },
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([external]));
 
     const resolved = await resolveHeartbeatDeliveryTargetWithSessionRoute({
       cfg: {},
@@ -1126,20 +1086,7 @@ describe("resolveSessionDeliveryTarget", () => {
         },
       },
     });
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) => {
-        if (channel !== "external-channel") {
-          return undefined;
-        }
-        if (allowBootstrap === true) {
-          setActivePluginRegistry(createTargetsTestRegistry([external]));
-          return external;
-        }
-        return getActivePluginRegistry()?.channels.find((entry) => entry?.plugin?.id === channel)
-          ?.plugin;
-      },
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([external]));
 
     const resolved = await resolveHeartbeatDeliveryTargetWithSessionRoute({
       cfg: {},
@@ -1155,7 +1102,7 @@ describe("resolveSessionDeliveryTarget", () => {
     expect(resolved.reason).toBe("dm-blocked");
   });
 
-  it("uses an activation-aware infer-only plugin for heartbeat direct policy", () => {
+  it("uses the full channel plugin for heartbeat direct policy enforcement", () => {
     const external = createTestChannelPlugin({
       id: "external-channel",
       label: "External",
@@ -1171,15 +1118,7 @@ describe("resolveSessionDeliveryTarget", () => {
         inferTargetChatType: () => "direct",
       },
     });
-    const setupExternal = { ...external, messaging: undefined };
-    mocks.resolveOutboundChannelPlugin.mockImplementation(
-      ({ channel, allowBootstrap }: { channel: string; allowBootstrap?: boolean }) => {
-        if (channel !== "external-channel") {
-          return undefined;
-        }
-        return allowBootstrap === true ? external : setupExternal;
-      },
-    );
+    setActivePluginRegistry(createTargetsTestRegistry([external]));
 
     const resolved = resolveHeartbeatDeliveryTarget({
       cfg: {},

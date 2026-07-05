@@ -204,6 +204,9 @@ export function resolveOutboundChannelPlugin(params: {
   channel: string;
   cfg?: OpenClawConfig;
   allowBootstrap?: boolean;
+  /** When false, skip getBundledChannelPlugin fallback to avoid lazy-loading
+   *  bundled channel modules on hot paths (e.g. heartbeat delivery). */
+  allowBundledFallback?: boolean;
 }): ChannelPlugin | undefined {
   const { channel: normalized, didBootstrap } = normalizeOutboundChannelForResolution(params);
   if (!normalized) {
@@ -211,7 +214,8 @@ export function resolveOutboundChannelPlugin(params: {
   }
 
   const resolveLoaded = () => getLoadedChannelPlugin(normalized);
-  const resolve = () => getChannelPlugin(normalized);
+  const resolveBundled = () => getChannelPlugin(normalized);
+  const resolve = params.allowBundledFallback !== false ? resolveBundled : resolveLoaded;
   const current = resolveLoaded();
   const requireActivatedRuntime = params.allowBootstrap === true;
   const runtimeCurrent = requireActivatedRuntime
