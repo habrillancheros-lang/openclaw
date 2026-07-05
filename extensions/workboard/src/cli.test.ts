@@ -177,6 +177,58 @@ describe("registerWorkboardCli", () => {
     expect(after?.metadata?.automation?.dispatchCount).toBeUndefined();
   });
 
+  it("forwards --max-starts to the dispatch gateway call", async () => {
+    const store = new WorkboardStore(createMemoryStore());
+    const program = createProgram(store);
+    gatewayRuntime.callGatewayFromCli.mockResolvedValueOnce({ started: [], startFailures: [] });
+
+    await program.parseAsync(["workboard", "dispatch", "--max-starts", "7"], { from: "user" });
+
+    expect(gatewayRuntime.callGatewayFromCli).toHaveBeenCalledWith(
+      "workboard.cards.dispatch",
+      expect.anything(),
+      expect.objectContaining({ maxStarts: 7 }),
+      expect.anything(),
+    );
+  });
+
+  it("omits maxStarts from the dispatch gateway call when the flag is absent", async () => {
+    const store = new WorkboardStore(createMemoryStore());
+    const program = createProgram(store);
+    gatewayRuntime.callGatewayFromCli.mockResolvedValueOnce({ started: [], startFailures: [] });
+
+    await program.parseAsync(["workboard", "dispatch"], { from: "user" });
+
+    const forwardedParams = gatewayRuntime.callGatewayFromCli.mock.calls[0]?.[2] as Record<
+      string,
+      unknown
+    >;
+    expect(forwardedParams).not.toHaveProperty("maxStarts");
+  });
+
+  it("rejects a non-positive --max-starts value", async () => {
+    const store = new WorkboardStore(createMemoryStore());
+    const program = createProgram(store);
+
+    await expect(
+      program.parseAsync(["workboard", "dispatch", "--max-starts", "0"], { from: "user" }),
+    ).rejects.toThrow("--max-starts must be a positive integer.");
+    expect(gatewayRuntime.callGatewayFromCli).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-decimal --max-starts notation instead of coercing it", async () => {
+    const store = new WorkboardStore(createMemoryStore());
+    const program = createProgram(store);
+
+    // Number() would coerce these to 1000 / 16; strict decimal parsing rejects them.
+    for (const value of ["1e3", "0x10", "5.5"]) {
+      await expect(
+        program.parseAsync(["workboard", "dispatch", "--max-starts", value], { from: "user" }),
+      ).rejects.toThrow("--max-starts must be a positive integer.");
+    }
+    expect(gatewayRuntime.callGatewayFromCli).not.toHaveBeenCalled();
+  });
+
   it("rejects ambiguous card id prefixes", async () => {
     const store = new WorkboardStore(createMemoryStore());
     const prefix = await createAmbiguousPrefix(store);
