@@ -775,6 +775,7 @@ describe("qa scenario catalog", () => {
       "image-understanding-attachment",
       "native-image-generation",
       "active-memory-preprompt-recall",
+      "remember-across-conversations",
       "memory-recall",
       "session-memory-ranking",
       "thread-memory-isolation",
@@ -816,6 +817,32 @@ describe("qa scenario catalog", () => {
 
     expect(scenario.execution.channel).toBe("matrix");
     expect(config?.requiredChannelDriver).toBe("live");
+  });
+
+  it("keeps remember-across-conversations isolated and product-only", () => {
+    const scenario = requireFlowScenario(readQaScenarioById("remember-across-conversations"));
+    const config = readQaScenarioExecutionConfig("remember-across-conversations") as
+      | { requiredChannelDriver?: string }
+      | undefined;
+
+    expect(scenario.execution.suiteIsolation).toBe("isolated");
+    expect(config?.requiredChannelDriver).toBe("qa-channel");
+    expect(scenario.gatewayConfigPatch).toMatchObject({
+      session: { dmScope: "per-channel-peer" },
+      agents: {
+        defaults: {
+          memorySearch: { rememberAcrossConversations: true },
+        },
+      },
+      plugins: {
+        entries: {
+          "active-memory": {
+            enabled: true,
+            config: { enabled: true, agents: [] },
+          },
+        },
+      },
+    });
   });
 
   it("routes native command session targeting through Crabline Telegram", () => {

@@ -3439,6 +3439,12 @@ export class QmdMemoryManager implements MemorySearchManager {
       if (!rootResult) {
         throw new Error(`unknown qmd collection: ${collection}`);
       }
+      // Remember-only session exports are search-only for trusted recall;
+      // memory_get may read them only when the operator explicitly enabled
+      // memory.qmd.sessions (sessions.readable).
+      if (rootResult.kind === "sessions" && !this.qmd.sessions.readable) {
+        throw new Error("path required");
+      }
       const joined = rest.join("/");
       const resolved = path.resolve(rootResult.path, joined);
       if (!this.isWithinRoot(rootResult.path, resolved)) {
@@ -3460,6 +3466,11 @@ export class QmdMemoryManager implements MemorySearchManager {
   private isIndexedWorkspaceReadPath(absPath: string): boolean {
     const normalizedAbsPath = path.normalize(absPath);
     for (const [collection, rootValue] of this.collectionRoots.entries()) {
+      // Same read gate as resolveReadPath: non-readable session exports must not
+      // become readable through workspace-relative indexed-path resolution.
+      if (rootValue.kind === "sessions" && !this.qmd.sessions.readable) {
+        continue;
+      }
       if (!this.isWithinRoot(rootValue.path, normalizedAbsPath)) {
         continue;
       }

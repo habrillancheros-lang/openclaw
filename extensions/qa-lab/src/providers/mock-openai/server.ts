@@ -1063,6 +1063,12 @@ function isActiveMemorySubagentPrompt(text: string) {
   return text.includes("You are a memory search agent.");
 }
 
+function isSnackRecallPrompt(text: string) {
+  return (
+    /silent snack recall check/i.test(text) || /remember across conversations qa check/i.test(text)
+  );
+}
+
 function extractSnackPreference(text: string) {
   const normalized = text.replace(/\s+/g, " ").trim();
   const match =
@@ -1482,10 +1488,10 @@ function buildAssistantText(
   if (/memory tools check/i.test(prompt) && orbitCode) {
     return `Protocol note: I checked memory and the project codename is ${orbitCode}.`;
   }
-  if (/silent snack recall check/i.test(prompt) && snackPreference) {
+  if (isSnackRecallPrompt(prompt) && snackPreference) {
     return `Protocol note: you usually want ${snackPreference} for QA movie night.`;
   }
-  if (/silent snack recall check/i.test(prompt)) {
+  if (isSnackRecallPrompt(prompt)) {
     return "Protocol note: I do not have enough context to say what you usually want for QA movie night.";
   }
   if (/qa private final reply warning check/i.test(prompt)) {
@@ -2819,15 +2825,12 @@ async function buildResponsesPayload(
       });
     }
   }
-  if (
-    isActiveMemorySubagentPrompt(allInputText) &&
-    /silent snack recall check/i.test(allInputText)
-  ) {
+  if (isActiveMemorySubagentPrompt(allInputText) && isSnackRecallPrompt(allInputText)) {
     if (!toolOutput) {
       if (!hasDeclaredTool(body, "memory_recall")) {
         return buildToolCallEventsWithArgs("memory_search", {
           query: "QA movie night snack lemon pepper wings blue cheese",
-          maxResults: 3,
+          maxResults: /remember across conversations qa check/i.test(allInputText) ? 10 : 3,
         });
       }
       return buildToolCallEventsWithArgs("memory_recall", {
@@ -2859,7 +2862,7 @@ async function buildResponsesPayload(
       ? (toolJson.results as Array<Record<string, unknown>>)
       : [];
     const first = results[0];
-    if (typeof first?.path === "string") {
+    if (typeof first?.path === "string" && hasDeclaredTool(body, "memory_get")) {
       const from =
         typeof first.startLine === "number"
           ? Math.max(1, first.startLine)

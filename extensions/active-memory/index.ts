@@ -23,10 +23,15 @@ import {
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import {
+  normalizePluginsConfig,
   resolveLivePluginConfigObject,
   resolvePluginConfigObject,
 } from "openclaw/plugin-sdk/plugin-config-runtime";
-import { definePluginEntry, type OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import {
+  definePluginEntry,
+  type OpenClawPluginApi,
+  type OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { parseAgentSessionKey, parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
 import { isPathInside } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -321,6 +326,7 @@ type CachedActiveRecallResult = {
 };
 
 type ActiveMemoryChatType = "direct" | "group" | "channel" | "explicit";
+type ConversationRecallContext = NonNullable<OpenClawPluginToolContext["conversationRecall"]>;
 
 type ActiveMemoryToggleEntry = {
   sessionKey: string;
@@ -1141,6 +1147,37 @@ function buildRecallPrompt(params: {
   ].join("\n\n");
 }
 
+function isActiveMemoryPluginEnabled(cfg: OpenClawConfig): boolean {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  if (!plugins.enabled || plugins.deny.includes("active-memory")) {
+    return false;
+  }
+  if (plugins.allow.length > 0 && !plugins.allow.includes("active-memory")) {
+    return false;
+  }
+  return plugins.entries["active-memory"]?.enabled !== false;
+}
+
+function hasRememberAcrossConversationsAssistant(cfg: OpenClawConfig): boolean {
+  return (
+    cfg.agents?.defaults?.memorySearch?.rememberAcrossConversations === true ||
+    cfg.agents?.list?.some((agent) => agent.memorySearch?.rememberAcrossConversations === true) ===
+      true
+  );
+}
+
+function shouldRememberAcrossConversations(cfg: OpenClawConfig, agentId: string): boolean {
+  const normalizedAgentId = agentId.trim().toLowerCase();
+  const agent = cfg.agents?.list?.find(
+    (candidate) => candidate.id?.trim().toLowerCase() === normalizedAgentId,
+  );
+  return (
+    agent?.memorySearch?.rememberAcrossConversations ??
+    cfg.agents?.defaults?.memorySearch?.rememberAcrossConversations ??
+    false
+  );
+}
+
 function isEnabledForAgent(
   config: ResolvedActiveRecallPluginConfig,
   agentId: string | undefined,
@@ -1228,6 +1265,16 @@ function resolveChatType(ctx: {
     return "direct";
   }
   return undefined;
+}
+
+function isPrivateRecallDestination(ctx: {
+  sessionKey?: string;
+  messageProvider?: string;
+  channelId?: string;
+  mainKey?: string;
+}): boolean {
+  const chatType = resolveChatType(ctx);
+  return chatType === "direct" || chatType === "explicit";
 }
 
 function isAllowedChatType(
@@ -1323,6 +1370,7 @@ function isAllowedChatId(
   ctx: {
     sessionKey?: string;
     messageProvider?: string;
+    channelId?: string;
   },
 ): boolean {
   const hasAllowlist = config.allowedChatIds.length > 0;
@@ -1330,7 +1378,12 @@ function isAllowedChatId(
   if (!hasAllowlist && !hasDenylist) {
     return true;
   }
-  const conversationId = resolveConversationId(ctx);
+  // dmScope=main direct sessions collapse to agent:<id>:<mainKey>, so the key
+  // embeds no peer id. Fall back to the incoming chat id from the hook so
+  // allow/deny lists still apply to those conversations. Configured lists are
+  // lowercased, so case-preserved opaque peer ids must be folded to match.
+  const conversationId =
+    (resolveConversationId(ctx) ?? ctx.channelId?.trim())?.toLowerCase() || undefined;
   if (hasAllowlist) {
     if (!conversationId) {
       return false;
@@ -2919,6 +2972,7 @@ async function runRecallSubagent(params: {
   currentModelProviderId?: string;
   currentModelId?: string;
   modelRef?: { provider: string; model: string };
+  conversationRecall?: ConversationRecallContext;
   abortSignal?: AbortSignal;
   onSessionFile?: (sessionFile: string) => void;
 }): Promise<RecallSubagentResult> {
@@ -3009,6 +3063,7 @@ async function runRecallSubagent(params: {
       timeoutMs: embeddedTimeoutMs,
       runId: subagentSessionId,
       trigger: "manual",
+      conversationRecall: params.conversationRecall,
       toolsAllow: [...params.config.toolsAllow],
       disableMessageTool: true,
       allowGatewaySubagentBinding: true,
@@ -3110,17 +3165,23 @@ async function maybeResolveActiveRecall(params: {
   searchQuery: string;
   currentModelProviderId?: string;
   currentModelId?: string;
+  conversationRecall?: ConversationRecallContext;
   abortSignal?: AbortSignal;
 }): Promise<ActiveRecallResult> {
   params.abortSignal?.throwIfAborted();
   const startedAt = Date.now();
-  const cacheKey = buildCacheKey({
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    sessionId: params.sessionId,
-    query: params.query,
-  });
-  const cached = getCachedResult(cacheKey);
+  // Memory Core re-authorizes every conversation-recall request against live
+  // session state; a cached summary would replay private transcript context
+  // after the anchor or a source loses eligibility. Recall runs never cache.
+  const cacheKey = params.conversationRecall
+    ? undefined
+    : buildCacheKey({
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        sessionId: params.sessionId,
+        query: params.query,
+      });
+  const cached = cacheKey ? getCachedResult(cacheKey) : undefined;
   const resolvedModelRef = getModelRef(params.api, params.agentId, params.config, {
     modelProviderId: params.currentModelProviderId,
     modelId: params.currentModelId,
@@ -3347,7 +3408,7 @@ async function maybeResolveActiveRecall(params: {
         searchDebug: result.searchDebug,
       });
       params.abortSignal?.throwIfAborted();
-      if (shouldCacheResult(result)) {
+      if (cacheKey && shouldCacheResult(result)) {
         setCachedResult(cacheKey, result, params.config.cacheTtlMs);
       }
       return result;
@@ -3380,7 +3441,7 @@ async function maybeResolveActiveRecall(params: {
       searchDebug: result.searchDebug,
     });
     params.abortSignal?.throwIfAborted();
-    if (shouldCacheResult(result)) {
+    if (cacheKey && shouldCacheResult(result)) {
       setCachedResult(cacheKey, result, params.config.cacheTtlMs);
     }
     return result;
@@ -3493,7 +3554,14 @@ export default definePluginEntry({
         "active-memory",
         api.pluginConfig as Record<string, unknown>,
       );
-      config = normalizePluginConfig(livePluginConfig ?? { enabled: false }, readCurrentConfig());
+      const liveConfig = readCurrentConfig();
+      const fallbackConfig =
+        liveConfig && hasRememberAcrossConversationsAssistant(liveConfig) ? {} : { enabled: false };
+      const effectivePluginConfig =
+        liveConfig && !isActiveMemoryPluginEnabled(liveConfig)
+          ? { enabled: false }
+          : (livePluginConfig ?? fallbackConfig);
+      config = normalizePluginConfig(effectivePluginConfig, liveConfig);
       if (livePluginConfig) {
         warnDeprecatedModelFallbackPolicy(livePluginConfig);
       }
@@ -3510,6 +3578,7 @@ export default definePluginEntry({
         if (action === "help") {
           return { text: formatActiveMemoryCommandHelp() };
         }
+        refreshLiveConfigFromRuntime();
         if (isGlobal) {
           const currentConfig = api.runtime.config.current() as OpenClawConfig;
           if (action === "status") {
@@ -3562,7 +3631,11 @@ export default definePluginEntry({
           };
         }
         const commandAgentId = resolveStatusUpdateAgentId({ sessionKey });
-        if (!isEnabledForAgent(config, commandAgentId)) {
+        const liveConfig = readCurrentConfig() ?? api.config;
+        const commandRecallEnabled =
+          isEnabledForAgent(config, commandAgentId) ||
+          (config.enabled && shouldRememberAcrossConversations(liveConfig, commandAgentId));
+        if (!commandRecallEnabled) {
           return { text: "Active Memory: off for this session." };
         }
         if (action === "status") {
@@ -3643,7 +3716,11 @@ export default definePluginEntry({
               });
               return undefined;
             }
-            if (!isEnabledForAgent(invocationConfig, effectiveAgentId)) {
+            const sessionContext = {
+              ...ctx,
+              sessionKey: resolvedSessionKey ?? ctx.sessionKey,
+            };
+            if (!isEligibleInteractiveSession(sessionContext)) {
               await persistPluginStatusLines({
                 api,
                 agentId: effectiveAgentId,
@@ -3651,12 +3728,36 @@ export default definePluginEntry({
               });
               return undefined;
             }
-            if (
-              !isEligibleInteractiveSession({
-                ...ctx,
-                sessionKey: resolvedSessionKey ?? ctx.sessionKey,
-              })
-            ) {
+            const liveConfig = readCurrentConfig() ?? api.config;
+            const destinationContext = {
+              ...sessionContext,
+              mainKey: liveConfig.session?.mainKey ?? api.config.session?.mainKey,
+            };
+            const activeMemoryConfigured = isEnabledForAgent(invocationConfig, effectiveAgentId);
+            const chatIdAllowed = isAllowedChatId(invocationConfig, {
+              sessionKey: destinationContext.sessionKey,
+              messageProvider: destinationContext.messageProvider,
+              channelId: destinationContext.channelId,
+            });
+            const activeMemoryAllowed =
+              activeMemoryConfigured &&
+              isAllowedChatType(invocationConfig, destinationContext) &&
+              chatIdAllowed;
+            const productRecallEligible = Boolean(
+              invocationConfig.enabled &&
+              resolvedSessionKey &&
+              shouldRememberAcrossConversations(liveConfig, effectiveAgentId) &&
+              isPrivateRecallDestination(destinationContext) &&
+              chatIdAllowed,
+            );
+            const productRecallAllowed =
+              productRecallEligible && invocationConfig.toolsAllow.includes("memory_search");
+            if (productRecallEligible && !productRecallAllowed) {
+              api.logger.warn?.(
+                "active-memory: memory_search is unavailable; skipping Remember across conversations private transcript recall",
+              );
+            }
+            if (!activeMemoryAllowed && !productRecallAllowed) {
               await persistPluginStatusLines({
                 api,
                 agentId: effectiveAgentId,
@@ -3664,38 +3765,23 @@ export default definePluginEntry({
               });
               return undefined;
             }
-            if (
-              !isAllowedChatType(invocationConfig, {
-                ...ctx,
-                sessionKey: resolvedSessionKey ?? ctx.sessionKey,
-                mainKey: api.config.session?.mainKey,
-              })
-            ) {
-              await persistPluginStatusLines({
-                api,
-                agentId: effectiveAgentId,
-                sessionKey: resolvedSessionKey,
-              });
-              return undefined;
-            }
-            if (
-              !isAllowedChatId(invocationConfig, {
-                sessionKey: resolvedSessionKey ?? ctx.sessionKey,
-                messageProvider: ctx.messageProvider,
-              })
-            ) {
-              await persistPluginStatusLines({
-                api,
-                agentId: effectiveAgentId,
-                sessionKey: resolvedSessionKey,
-              });
-              return undefined;
-            }
+            const conversationRecall: ConversationRecallContext | undefined =
+              productRecallAllowed && resolvedSessionKey
+                ? {
+                    anchorSessionKey: resolvedSessionKey,
+                    scope: "same-assistant-private",
+                    corpus: activeMemoryAllowed ? "configured" : "sessions",
+                  }
+                : undefined;
+            const recallConfig =
+              productRecallAllowed && !activeMemoryAllowed
+                ? { ...invocationConfig, toolsAllow: ["memory_search"] }
+                : invocationConfig;
             const recentTurns = extractRecentTurns(event.messages);
             const query = buildQuery({
               latestUserMessage: event.prompt,
               recentTurns,
-              config: invocationConfig,
+              config: recallConfig,
             });
             const searchQuery = buildSearchQuery({
               latestUserMessage: event.prompt,
@@ -3706,7 +3792,7 @@ export default definePluginEntry({
             armHookDeadline(liveRecallTimeoutMs, "recall");
             const result = await maybeResolveActiveRecall({
               api,
-              config: invocationConfig,
+              config: recallConfig,
               agentId: effectiveAgentId,
               sessionKey: resolvedSessionKey,
               sessionId: ctx.sessionId,
@@ -3716,6 +3802,7 @@ export default definePluginEntry({
               searchQuery,
               currentModelProviderId: ctx.modelProviderId,
               currentModelId: ctx.modelId,
+              conversationRecall,
               abortSignal: deadlineController.signal,
             });
             deadlineController.signal.throwIfAborted();

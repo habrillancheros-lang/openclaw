@@ -15,10 +15,52 @@ moment for the recalled fact to feel natural has passed. Active memory gives
 the system one bounded chance to surface relevant memory before the main
 reply is generated.
 
-## Quick start
+## Remember across conversations
 
-Paste into `openclaw.json` for a safe default: plugin on, scoped to `main`,
-direct-message sessions only, model inherited from the session.
+For a personal or fully trusted agent, enable bounded recall across its other
+private conversations with one per-agent setting:
+
+```json5
+{
+  agents: {
+    list: [
+      {
+        id: "personal",
+        memorySearch: {
+          rememberAcrossConversations: true,
+        },
+      },
+    ],
+  },
+}
+```
+
+The setting is off by default. When enabled, OpenClaw indexes that agent's
+session transcripts and runs an Active Memory retrieval pass before eligible
+private replies. The pass can read relevant transcript excerpts from the same
+agent's other private conversations. It excludes the conversation already
+being answered.
+
+The privacy boundary is fixed:
+
+- private direct and persistent explicit UI conversations can recall one another
+- groups and channels are neither recall sources nor recall destinations
+- another agent's transcripts are never eligible
+- unknown or archived transcripts without enough conversation metadata are rejected
+
+This does not merge transcripts, change session keys or delivery routes, widen
+`tools.sessions.visibility`, or grant broader `sessions_*` tool access. Shared
+workspace memory (`MEMORY.md` and `memory/*.md`) keeps its existing behavior.
+
+Active Memory must remain enabled. Retrieval adds a bounded blocking step to
+eligible replies; timeout, unavailable search, and empty results all continue
+the reply without recalled transcript context. Both the builtin and QMD memory
+backends are supported.
+
+## Advanced Active Memory quick start
+
+Paste into `openclaw.json` for an advanced safe default: plugin on, scoped to
+`main`, direct-message sessions only, model inherited from the session.
 
 ```json5
 {
@@ -89,14 +131,14 @@ without extra context.
 Active memory is a conversational enrichment feature, not a platform-wide
 inference feature:
 
-| Surface                                                             | Runs active memory?                                     |
-| ------------------------------------------------------------------- | ------------------------------------------------------- |
-| Control UI / web chat persistent sessions                           | Yes, if the plugin is enabled and the agent is targeted |
-| Other interactive channel sessions on the same persistent chat path | Yes, if the plugin is enabled and the agent is targeted |
-| Headless one-shot runs                                              | No                                                      |
-| Heartbeat/background runs                                           | No                                                      |
-| Generic internal `agent-command` paths                              | No                                                      |
-| Sub-agent/internal helper execution                                 | No                                                      |
+| Surface                                                             | Runs active memory?                                      |
+| ------------------------------------------------------------------- | -------------------------------------------------------- |
+| Control UI / web chat persistent sessions                           | Yes, when either activation path targets the agent       |
+| Other interactive channel sessions on the same persistent chat path | Yes, when either activation path allows the conversation |
+| Headless one-shot runs                                              | No                                                       |
+| Heartbeat/background runs                                           | No                                                       |
+| Generic internal `agent-command` paths                              | No                                                       |
+| Sub-agent/internal helper execution                                 | No                                                       |
 
 Use it when the session is persistent and user-facing, the agent has
 meaningful long-term memory to search, and continuity/personalization matter
@@ -107,32 +149,26 @@ personalization would be surprising.
 
 ## When it runs
 
-Two gates must both pass:
+Active Memory has two activation paths:
 
-1. **Config opt-in** — the plugin is enabled and the current agent id is in `config.agents`.
-2. **Runtime eligibility** — the session is an eligible interactive persistent chat session, its chat type is allowed, and its conversation id is not filtered out.
+1. **Remember across conversations** automatically targets agents whose
+   `memorySearch.rememberAcrossConversations` setting is enabled, but only for
+   private direct or persistent explicit UI conversations.
+2. **Advanced Active Memory** targets agent IDs listed in
+   `plugins.entries.active-memory.config.agents` and applies the plugin's chat
+   type and chat ID controls.
 
-```text
-plugin enabled
-+
-agent id targeted
-+
-allowed chat type
-+
-allowed/not-denied chat id
-+
-eligible interactive persistent chat session
-=
-active memory runs
-```
-
-If any condition fails, active memory does not run for that turn (and the
-main reply is unaffected).
+Both paths require the plugin to be enabled and an eligible interactive
+persistent conversation. A session-scoped `/active-memory off` pauses both
+paths for that conversation. If any condition fails, active memory does not run
+for that turn, and the main reply is unaffected.
 
 ### Session types
 
-`config.allowedChatTypes` controls which kinds of conversations may run
-active memory. Default:
+`config.allowedChatTypes` controls which kinds of conversations may run the
+advanced Active Memory path. It cannot widen Remember across conversations:
+that product setting remains private-only even when advanced Active Memory is
+allowed in groups or channels. Default:
 
 ```json5
 allowedChatTypes: ["direct"];
@@ -184,7 +220,9 @@ config:
 ```
 
 This only affects the current session; it does not change
-`plugins.entries.active-memory.config.enabled` or other global configuration.
+`plugins.entries.active-memory.config.enabled`, an agent's
+`memorySearch.rememberAcrossConversations` setting, or other global
+configuration.
 
 To pause/resume for all sessions instead, use the global form (requires
 owner or `operator.admin`):
@@ -674,10 +712,13 @@ while warm-up finishes.
 If active memory is not showing up where you expect:
 
 1. Confirm the plugin is enabled under `plugins.entries.active-memory.enabled`.
-2. Confirm the current agent id is listed in `config.agents`.
-3. Confirm you are testing through an interactive persistent chat session.
-4. Turn on `config.logging: true` and watch the gateway logs.
-5. Verify memory search itself works with `openclaw status --deep`.
+2. For Remember across conversations, confirm the agent's
+   `memorySearch.rememberAcrossConversations` setting is `true`. For advanced
+   Active Memory, confirm the agent ID is listed in `config.agents`.
+3. Confirm you are testing through an eligible interactive persistent conversation.
+4. Remember that groups and channels never use cross-conversation transcript recall.
+5. Turn on `config.logging: true` and watch the gateway logs.
+6. Verify memory search itself works with `openclaw status --deep`.
 
 If memory hits are noisy, tighten `maxSummaryChars`. If active memory is too
 slow, lower `queryMode`, lower `timeoutMs`, or reduce recent turn counts and

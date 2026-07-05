@@ -405,6 +405,98 @@ function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
   return entry.enabled === true || entry.config !== undefined;
 }
 
+function listRememberAcrossConversationAgentIds(
+  cfg: OpenClawConfig,
+  defaultAgentId: string,
+): string[] {
+  const defaultsEnabled = cfg.agents?.defaults?.memorySearch?.rememberAcrossConversations === true;
+  const configuredAgents = cfg.agents?.list ?? [];
+  const enabledAgentIds = configuredAgents
+    .filter(
+      (agent) =>
+        (agent.memorySearch?.rememberAcrossConversations ?? defaultsEnabled) === true &&
+        Boolean(agent.id?.trim()),
+    )
+    .map((agent) => agent.id.trim());
+  const defaultEntry = configuredAgents.find(
+    (agent) => agent.id.trim().toLowerCase() === defaultAgentId.trim().toLowerCase(),
+  );
+  if (
+    (defaultEntry?.memorySearch?.rememberAcrossConversations ?? defaultsEnabled) === true &&
+    !enabledAgentIds.some(
+      (agentId) => agentId.toLowerCase() === defaultAgentId.trim().toLowerCase(),
+    )
+  ) {
+    enabledAgentIds.push(defaultAgentId);
+  }
+  return [...new Set(enabledAgentIds)];
+}
+
+function isActiveMemoryPluginAvailable(cfg: OpenClawConfig): boolean {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  if (!plugins.enabled || plugins.deny.includes("active-memory")) {
+    return false;
+  }
+  if (plugins.allow.length > 0 && !plugins.allow.includes("active-memory")) {
+    return false;
+  }
+  const entry = plugins.entries["active-memory"];
+  if (entry?.enabled === false) {
+    return false;
+  }
+  const pluginConfig = isRecord(entry?.config) ? entry.config : undefined;
+  return pluginConfig?.enabled !== false;
+}
+
+function activeMemoryAllowsConversationRecall(cfg: OpenClawConfig): boolean {
+  const entry = cfg.plugins?.entries?.["active-memory"];
+  const config = isRecord(entry?.config) ? entry.config : undefined;
+  if (!Array.isArray(config?.toolsAllow)) {
+    return true;
+  }
+  return config.toolsAllow.some(
+    (toolName) => typeof toolName === "string" && toolName.trim().toLowerCase() === "memory_search",
+  );
+}
+
+function noteRememberAcrossConversationsHealth(params: {
+  cfg: OpenClawConfig;
+  defaultAgentId: string;
+  noteFn: typeof note;
+}): { defaultAgentEnabled: boolean } {
+  const agentIds = listRememberAcrossConversationAgentIds(params.cfg, params.defaultAgentId);
+  const activeMemoryAvailable = isActiveMemoryPluginAvailable(params.cfg);
+  const memorySearchAllowed = activeMemoryAllowsConversationRecall(params.cfg);
+  for (const agentId of agentIds) {
+    if (!activeMemoryAvailable) {
+      params.noteFn(
+        `Remember across conversations is enabled for assistant "${agentId}", but the Active Memory plugin is disabled. Enable the plugin or turn off Remember across conversations.`,
+        "Memory search",
+      );
+    }
+    if (activeMemoryAvailable && !memorySearchAllowed) {
+      params.noteFn(
+        `Remember across conversations is enabled for assistant "${agentId}", but Active Memory does not allow memory_search. Add memory_search to the plugin toolsAllow list or turn off Remember across conversations.`,
+        "Memory search",
+      );
+    }
+    if (
+      agentId.trim().toLowerCase() !== params.defaultAgentId.trim().toLowerCase() &&
+      !resolveMemorySearchConfig(params.cfg, agentId)
+    ) {
+      params.noteFn(
+        `Remember across conversations is enabled for assistant "${agentId}", but memory search is disabled. Enable memory search or turn off Remember across conversations.`,
+        "Memory search",
+      );
+    }
+  }
+  return {
+    defaultAgentEnabled: agentIds.some(
+      (agentId) => agentId.trim().toLowerCase() === params.defaultAgentId.trim().toLowerCase(),
+    ),
+  };
+}
+
 /**
  * Check whether memory search has a usable embedding provider.
  * Runs as part of `openclaw doctor` — config-only checks where possible;
@@ -433,11 +525,21 @@ export async function noteMemorySearchHealth(
 
   const agentId = resolveDefaultAgentId(cfg);
   const agentDir = resolveAgentDir(cfg, agentId);
+  const recallHealth = noteRememberAcrossConversationsHealth({
+    cfg,
+    defaultAgentId: agentId,
+    noteFn,
+  });
   const resolved = resolveMemorySearchConfig(cfg, agentId);
   const hasRemoteApiKey = hasConfiguredMemorySecretInput(resolved?.remote?.apiKey);
 
   if (!resolved) {
-    noteFn("Memory search is explicitly disabled (enabled: false).", "Memory search");
+    noteFn(
+      recallHealth.defaultAgentEnabled
+        ? `Remember across conversations is enabled for assistant "${agentId}", but memory search is disabled. Enable memory search or turn off Remember across conversations.`
+        : "Memory search is explicitly disabled (enabled: false).",
+      "Memory search",
+    );
     return;
   }
   const provider =
@@ -491,7 +593,11 @@ export async function noteMemorySearchHealth(
         );
       }
     }
-    if (resolved.sources?.includes("sessions") && cfg.memory?.qmd?.sessions?.enabled !== true) {
+    if (
+      resolved.sources?.includes("sessions") &&
+      resolved.rememberAcrossConversations !== true &&
+      cfg.memory?.qmd?.sessions?.enabled !== true
+    ) {
       noteFn(
         [
           "QMD memory backend is configured and the default agent resolves memorySearch.sources with sessions,",

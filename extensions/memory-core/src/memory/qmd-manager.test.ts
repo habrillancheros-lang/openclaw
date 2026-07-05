@@ -5904,6 +5904,56 @@ describe("QmdMemoryManager", () => {
     await manager.close();
   });
 
+  it("blocks memory_get reads of remember-only session exports", async () => {
+    cfg = {
+      ...cfg,
+      agents: {
+        ...(cfg.agents ?? {}),
+        list: [{ id: "main", memorySearch: { rememberAcrossConversations: true } }],
+      },
+      memory: {
+        backend: "qmd",
+        qmd: {
+          includeDefaultMemory: false,
+          update: { interval: "0s", debounceMs: 60_000, onBoot: false },
+          paths: [{ path: workspaceDir, pattern: "**/*.md", name: "workspace" }],
+        },
+      },
+    } as OpenClawConfig;
+    const { manager } = await createManager();
+
+    // Remember-only export is search-only for trusted recall; ordinary
+    // memory_get must not read transcript exports the operator never opted into.
+    await expect(manager.readFile({ relPath: "qmd/sessions-main/export.md" })).rejects.toThrow(
+      "path required",
+    );
+
+    await manager.close();
+  });
+
+  it("keeps explicitly configured session exports readable via memory_get", async () => {
+    cfg = {
+      ...cfg,
+      memory: {
+        backend: "qmd",
+        qmd: {
+          includeDefaultMemory: false,
+          update: { interval: "0s", debounceMs: 60_000, onBoot: false },
+          sessions: { enabled: true },
+          paths: [{ path: workspaceDir, pattern: "**/*.md", name: "workspace" }],
+        },
+      },
+    } as OpenClawConfig;
+    const { manager } = await createManager();
+
+    await expect(manager.readFile({ relPath: "qmd/sessions-main/export.md" })).resolves.toEqual({
+      path: "qmd/sessions-main/export.md",
+      text: "",
+    });
+
+    await manager.close();
+  });
+
   it("rejects non-memory workspace markdown reads", async () => {
     await fs.writeFile(path.join(workspaceDir, "window.md"), "secret", "utf-8");
     await fs.mkdir(path.join(workspaceDir, ".memory"), { recursive: true });

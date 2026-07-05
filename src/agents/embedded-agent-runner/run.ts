@@ -2122,6 +2122,7 @@ async function runEmbeddedAgentInternal(
           const rawAttempt = await runEmbeddedAttemptWithBackend({
             sessionId: activeSessionId,
             sessionKey: resolvedSessionKey,
+            conversationRecall: params.conversationRecall,
             promptCacheKey: params.promptCacheKey,
             sandboxSessionKey: params.sandboxSessionKey,
             trigger: params.trigger,
