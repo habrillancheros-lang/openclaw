@@ -33,7 +33,11 @@ const mockChunksRef: {
   chunks: OpenAICompatibleChatCompletionChunk[];
   stream?: AsyncIterable<OpenAICompatibleChatCompletionChunk>;
 } = { chunks: [] };
-const mockOpenAIOptionsRef: { options: unknown[]; payloads: unknown[]; requests: unknown[] } = {
+const mockOpenAIOptionsRef: {
+  options: unknown[];
+  payloads: unknown[];
+  requests: unknown[];
+} = {
   options: [],
   payloads: [],
   requests: [],
@@ -167,7 +171,14 @@ function makeToolCallChunk(
       {
         index: 0,
         delta: {
-          tool_calls: [{ index: 0, id, function: { name, arguments: args }, type: "function" }],
+          tool_calls: [
+            {
+              index: 0,
+              id,
+              function: { name, arguments: args },
+              type: "function",
+            },
+          ],
         },
         finish_reason: finishReason as ChatCompletionChunk.Choice["finish_reason"],
       },
@@ -530,10 +541,23 @@ describe("OpenAI-compatible completions params", () => {
               cacheRead: 0,
               cacheWrite: 0,
               totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
             },
             stopReason: "toolUse",
-            content: [{ type: "toolCall", id: "call_plan", name: "update_plan", arguments: {} }],
+            content: [
+              {
+                type: "toolCall",
+                id: "call_plan",
+                name: "update_plan",
+                arguments: {},
+              },
+            ],
             timestamp: 1,
           },
           {
@@ -584,10 +608,23 @@ describe("OpenAI-compatible completions params", () => {
               cacheRead: 0,
               cacheWrite: 0,
               totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
             },
             stopReason: "toolUse",
-            content: [{ type: "toolCall", id: "call_shot", name: "screenshot", arguments: {} }],
+            content: [
+              {
+                type: "toolCall",
+                id: "call_shot",
+                name: "screenshot",
+                arguments: {},
+              },
+            ],
             timestamp: 1,
           },
           {
@@ -779,7 +816,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: "Stable prefix\nDynamic suffix",
@@ -811,7 +851,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: [
@@ -861,7 +904,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     const stableMsg = messages.find((m) => JSON.stringify(m.content).includes("stable question"));
     const carrierMsg = messages.find((m) =>
       JSON.stringify(m.content).includes("volatile current-turn metadata"),
@@ -897,7 +943,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: [
@@ -940,7 +989,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: [
@@ -982,7 +1034,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: "Stable prefix\nDynamic suffix",
@@ -1015,7 +1070,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: "Stable prefix\nDynamic suffix",
@@ -1051,7 +1109,13 @@ describe("OpenAI-compatible completions params", () => {
               cacheRead: 0,
               cacheWrite: 0,
               totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
             },
             stopReason: "toolUse",
             content: [
@@ -1415,7 +1479,10 @@ describe("openai-completions stop-reason tool-call guard", () => {
       thinking: "Let me think. Still thinking.",
       thinkingSignature: "reasoning_content",
     });
-    expect(result.content).toContainEqual({ type: "text", text: "The answer is 42." });
+    expect(result.content).toContainEqual({
+      type: "text",
+      text: "The answer is 42.",
+    });
   });
 
   it("seals the native reasoning block before a following tool call", async () => {
@@ -1601,7 +1668,11 @@ describe("openai-completions stop-reason tool-call guard", () => {
     const result = await stream.result();
 
     expect(result.content[0]).toEqual({ type: "text", text: "Use <" });
-    expect(result.content[1]).toMatchObject({ type: "toolCall", id: "call_1", name: "bash" });
+    expect(result.content[1]).toMatchObject({
+      type: "toolCall",
+      id: "call_1",
+      name: "bash",
+    });
   });
 
   it("strips toolCall blocks when finish_reason is length but tool_calls were accumulated", async () => {
@@ -1641,7 +1712,12 @@ describe("openai-completions stop-reason tool-call guard", () => {
             role: "toolResult",
             toolCallId: "call_1",
             toolName: "session_status",
-            content: [{ type: "json", payload: { sessionKey: "current", status: "ok" } }],
+            content: [
+              {
+                type: "json",
+                payload: { sessionKey: "current", status: "ok" },
+              },
+            ],
             isError: false,
             timestamp: 0,
           },

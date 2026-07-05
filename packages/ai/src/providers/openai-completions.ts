@@ -1,4 +1,5 @@
 // OpenAI completions provider adapts chat completions to the agent runtime.
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import OpenAI from "openai";
 import type {
   ChatCompletionAssistantMessageParam,
@@ -62,7 +63,6 @@ import {
   type OpenAIToolProjection,
 } from "./openai-tool-projection.js";
 import { buildBaseOptions } from "./simple-options.js";
-import { isLiteLLMAnthropicModel } from "./stream-wrappers/anthropic-family-cache-semantics.js";
 import { describeToolResultMediaPlaceholder, extractToolResultText } from "./tool-result-text.js";
 import { transformMessages } from "./transform-messages.js";
 
@@ -71,6 +71,11 @@ import { transformMessages } from "./transform-messages.js";
  * This is needed because Anthropic (via proxy) requires the tools param
  * to be present when messages include tool_calls or tool role messages.
  */
+function isLiteLLMAnthropicModel(modelId: string): boolean {
+  const normalized = normalizeLowercaseStringOrEmpty(modelId);
+  return normalized.startsWith("anthropic/") || normalized.includes("claude");
+}
+
 function hasToolHistory(messages: Message[]): boolean {
   for (const msg of messages) {
     if (msg.role === "toolResult") {
@@ -411,7 +416,9 @@ export const streamOpenAICompletions: StreamFunction<
         // Fallback: some providers (e.g., Moonshot) return usage
         // in choice.usage instead of the standard chunk.usage
         const choiceUsage = (
-          choice as typeof choice & { usage?: Parameters<typeof parseChunkUsage>[0] }
+          choice as typeof choice & {
+            usage?: Parameters<typeof parseChunkUsage>[0];
+          }
         ).usage;
         if (!chunk.usage && choiceUsage) {
           output.usage = parseChunkUsage(choiceUsage, model);
@@ -431,7 +438,11 @@ export const streamOpenAICompletions: StreamFunction<
         // the same way the managed agent transport does.
         const choiceDelta =
           choice.delta ??
-          (choice as { message?: ChatCompletionChunk["choices"][number]["delta"] }).message;
+          (
+            choice as {
+              message?: ChatCompletionChunk["choices"][number]["delta"];
+            }
+          ).message;
         if (choiceDelta) {
           // Some endpoints return reasoning in reasoning_content (llama.cpp),
           // or reasoning (other openai compatible endpoints)
@@ -692,7 +703,10 @@ function buildParams(
     prompt_cache_retention?: "24h";
     tool_stream?: boolean;
     enable_thinking?: boolean;
-    chat_template_kwargs?: { enable_thinking: boolean; preserve_thinking: boolean };
+    chat_template_kwargs?: {
+      enable_thinking: boolean;
+      preserve_thinking: boolean;
+    };
     thinking?: { type: string };
     provider?: unknown;
     providerOptions?: unknown;
@@ -781,20 +795,26 @@ function buildParams(
       preserve_thinking: true,
     };
   } else if (compat.thinkingFormat === "deepseek" && model.reasoning) {
-    params.thinking = { type: options?.reasoningEffort ? "enabled" : "disabled" };
+    params.thinking = {
+      type: options?.reasoningEffort ? "enabled" : "disabled",
+    };
     if (options?.reasoningEffort && compat.supportsReasoningEffort) {
       params.reasoning_effort =
         model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort;
     }
   } else if (compat.thinkingFormat === "openrouter" && model.reasoning) {
     // OpenRouter normalizes reasoning across providers via a nested reasoning object.
-    const openRouterParams = params as typeof params & { reasoning?: { effort?: string } };
+    const openRouterParams = params as typeof params & {
+      reasoning?: { effort?: string };
+    };
     if (options?.reasoningEffort) {
       openRouterParams.reasoning = {
         effort: model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort,
       };
     } else if (model.thinkingLevelMap?.off !== null) {
-      openRouterParams.reasoning = { effort: model.thinkingLevelMap?.off ?? "none" };
+      openRouterParams.reasoning = {
+        effort: model.thinkingLevelMap?.off ?? "none",
+      };
     }
   } else if (compat.thinkingFormat === "together" && model.reasoning) {
     const togetherParams = params as Omit<typeof params, "reasoning_effort"> & {
@@ -1175,7 +1195,9 @@ export function convertMessages(
           .filter(Boolean);
         if (reasoningDetails.length > 0) {
           (
-            assistantMsg as typeof assistantMsg & { reasoning_details?: unknown }
+            assistantMsg as typeof assistantMsg & {
+              reasoning_details?: unknown;
+            }
           ).reasoning_details = reasoningDetails;
         }
       }
@@ -1200,7 +1222,10 @@ export function convertMessages(
       }
       params.push(assistantMsg);
     } else if (msg.role === "toolResult") {
-      const imageBlocks: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+      const imageBlocks: Array<{
+        type: "image_url";
+        image_url: { url: string };
+      }> = [];
       let j = i;
 
       for (; j < transformedMessages.length && transformedMessages[j].role === "toolResult"; j++) {
@@ -1302,7 +1327,10 @@ function parseChunkUsage(
     prompt_tokens?: number;
     completion_tokens?: number;
     prompt_cache_hit_tokens?: number;
-    prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+    prompt_tokens_details?: {
+      cached_tokens?: number;
+      cache_write_tokens?: number;
+    };
     cost?: unknown;
   },
   model: Model<"openai-completions">,
