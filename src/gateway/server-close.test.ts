@@ -86,6 +86,12 @@ type DrainActiveSessionsForShutdown = NonNullable<
   GatewayCloseHandlerParams["drainActiveSessionsForShutdown"]
 >;
 const originalRestartTraceEnv = process.env.OPENCLAW_GATEWAY_RESTART_TRACE;
+const testIntervalHandles: ReturnType<typeof setInterval>[] = [];
+
+function trackTestInterval<T extends ReturnType<typeof setInterval>>(handle: T): T {
+  testIntervalHandles.push(handle);
+  return handle;
+}
 
 function firstMockCall<T extends readonly unknown[]>(mock: { mock: { calls: readonly T[] } }) {
   return mock.mock.calls[0];
@@ -112,9 +118,9 @@ function createGatewayCloseTestDeps(
     stopTaskRegistryMaintenance: null,
     nodePresenceTimers: new Map(),
     broadcast: vi.fn(),
-    tickInterval: setInterval(() => undefined, 60_000),
-    healthInterval: setInterval(() => undefined, 60_000),
-    dedupeCleanup: setInterval(() => undefined, 60_000),
+    tickInterval: trackTestInterval(setInterval(() => undefined, 60_000)),
+    healthInterval: trackTestInterval(setInterval(() => undefined, 60_000)),
+    dedupeCleanup: trackTestInterval(setInterval(() => undefined, 60_000)),
     mediaCleanup: null,
     agentUnsub: null,
     heartbeatUnsub: null,
@@ -162,6 +168,10 @@ describe("createGatewayCloseHandler", () => {
   afterEach(() => {
     vi.useRealTimers();
     resetGatewayRestartTraceForTest();
+    for (const handle of testIntervalHandles) {
+      clearInterval(handle);
+    }
+    testIntervalHandles.length = 0;
     if (originalRestartTraceEnv === undefined) {
       delete process.env.OPENCLAW_GATEWAY_RESTART_TRACE;
     } else {
@@ -1576,5 +1586,28 @@ describe("createGatewayCloseHandler", () => {
       reason: "upgrade",
       restartExpectedMs: null,
     });
+  });
+
+  it("clears tracked interval handles between test cases", () => {
+    const activeIntervalCount = () => {
+      const resources = (
+        process as NodeJS.Process & { getActiveResourcesInfo(): string[] }
+      ).getActiveResourcesInfo();
+      return resources.filter((resource) => resource === "Timeout").length;
+    };
+
+    const before = activeIntervalCount();
+    createGatewayCloseTestDeps();
+    const during = activeIntervalCount();
+    expect(during - before).toBeGreaterThanOrEqual(3);
+
+    for (const handle of testIntervalHandles) {
+      clearInterval(handle);
+    }
+    testIntervalHandles.length = 0;
+
+    const after = activeIntervalCount();
+    console.log(`[interval-cleanup] before=${before} during=${during} after=${after}`);
+    expect(after).toBe(before);
   });
 });

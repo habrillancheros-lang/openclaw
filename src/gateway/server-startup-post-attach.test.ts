@@ -300,6 +300,13 @@ function firstGatewayStartCall(
 }
 
 describe("startGatewayPostAttachRuntime", () => {
+  const testIntervalHandles: ReturnType<typeof setInterval>[] = [];
+
+  function trackTestInterval<T extends ReturnType<typeof setInterval>>(handle: T): T {
+    testIntervalHandles.push(handle);
+    return handle;
+  }
+
   beforeEach(() => {
     closeOpenClawStateDatabaseForTest();
     vi.stubEnv("OPENCLAW_SKIP_CHANNELS", "0");
@@ -367,6 +374,10 @@ describe("startGatewayPostAttachRuntime", () => {
     closeOpenClawStateDatabaseForTest();
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    for (const handle of testIntervalHandles) {
+      clearInterval(handle);
+    }
+    testIntervalHandles.length = 0;
   });
 
   it("re-enables startup-gated methods after post-attach sidecars start", async () => {
@@ -1907,9 +1918,9 @@ describe("startGatewayPostAttachRuntime", () => {
       heartbeatRunner: { stop: vi.fn(), updateConfig: vi.fn() },
       nodePresenceTimers: new Map(),
       broadcast: vi.fn(),
-      tickInterval: setInterval(() => {}, 1 << 30),
-      healthInterval: setInterval(() => {}, 1 << 30),
-      dedupeCleanup: setInterval(() => {}, 1 << 30),
+      tickInterval: trackTestInterval(setInterval(() => {}, 1 << 30)),
+      healthInterval: trackTestInterval(setInterval(() => {}, 1 << 30)),
+      dedupeCleanup: trackTestInterval(setInterval(() => {}, 1 << 30)),
       mediaCleanup: null,
       agentUnsub: null,
       heartbeatUnsub: null,
@@ -2241,6 +2252,31 @@ describe("startGatewayPostAttachRuntime", () => {
     params.deps.cron = depsCron as never;
     currentLiveCron = reloadedCron;
     expect(ctx.getCron()).toBe(reloadedCron);
+  });
+
+  it("clears tracked post-attach interval handles between test cases", () => {
+    const activeIntervalCount = () => {
+      const resources = (
+        process as NodeJS.Process & { getActiveResourcesInfo(): string[] }
+      ).getActiveResourcesInfo();
+      return resources.filter((resource) => resource === "Timeout").length;
+    };
+
+    const before = activeIntervalCount();
+    trackTestInterval(setInterval(() => {}, 1 << 30));
+    trackTestInterval(setInterval(() => {}, 1 << 30));
+    trackTestInterval(setInterval(() => {}, 1 << 30));
+    const during = activeIntervalCount();
+    expect(during - before).toBeGreaterThanOrEqual(3);
+
+    for (const handle of testIntervalHandles) {
+      clearInterval(handle);
+    }
+    testIntervalHandles.length = 0;
+
+    const after = activeIntervalCount();
+    console.log(`[interval-cleanup] before=${before} during=${during} after=${after}`);
+    expect(after).toBe(before);
   });
 });
 

@@ -64,6 +64,13 @@ const {
   startGatewayRuntimeServices,
 } = await import("./server-runtime-services.js");
 
+const testIntervalHandles: ReturnType<typeof setInterval>[] = [];
+
+function trackTestInterval<T extends ReturnType<typeof setInterval>>(handle: T): T {
+  testIntervalHandles.push(handle);
+  return handle;
+}
+
 describe("server-runtime-services", () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -82,6 +89,10 @@ describe("server-runtime-services", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    for (const handle of testIntervalHandles) {
+      clearInterval(handle);
+    }
+    testIntervalHandles.length = 0;
   });
 
   it("skips model pricing bootstrap import when pricing is disabled", async () => {
@@ -393,9 +404,32 @@ function createPostReadyMaintenanceScheduleParams(
 
 function createMaintenanceHandles() {
   return {
-    tickInterval: setInterval(() => undefined, 60_000),
-    healthInterval: setInterval(() => undefined, 60_000),
-    dedupeCleanup: setInterval(() => undefined, 60_000),
-    mediaCleanup: setInterval(() => undefined, 60_000),
+    tickInterval: trackTestInterval(setInterval(() => undefined, 60_000)),
+    healthInterval: trackTestInterval(setInterval(() => undefined, 60_000)),
+    dedupeCleanup: trackTestInterval(setInterval(() => undefined, 60_000)),
+    mediaCleanup: trackTestInterval(setInterval(() => undefined, 60_000)),
   };
 }
+
+it("clears tracked maintenance interval handles between test cases", () => {
+  const activeIntervalCount = () => {
+    const resources = (
+      process as NodeJS.Process & { getActiveResourcesInfo(): string[] }
+    ).getActiveResourcesInfo();
+    return resources.filter((resource) => resource === "Timeout").length;
+  };
+
+  const before = activeIntervalCount();
+  createMaintenanceHandles();
+  const during = activeIntervalCount();
+  expect(during - before).toBeGreaterThanOrEqual(4);
+
+  for (const handle of testIntervalHandles) {
+    clearInterval(handle);
+  }
+  testIntervalHandles.length = 0;
+
+  const after = activeIntervalCount();
+  console.log(`[interval-cleanup] before=${before} during=${during} after=${after}`);
+  expect(after).toBe(before);
+});
