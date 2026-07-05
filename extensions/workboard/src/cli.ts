@@ -20,6 +20,27 @@ type GatewayOptions = JsonOptions & {
   board?: string;
 };
 
+type DispatchOptions = GatewayOptions & {
+  maxStarts?: number;
+};
+
+function invalidCliArgument(message: string): Error & { code: string; exitCode: number } {
+  const error = new Error(message) as Error & { code: string; exitCode: number };
+  error.name = "InvalidArgumentError";
+  // Commander recognizes parser failures by code; keep the import type-only for bundled plugin deps.
+  error.code = "commander.invalidArgument";
+  error.exitCode = 1;
+  return error;
+}
+
+function parsePositiveIntegerOption(value: string, flag: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw invalidCliArgument(`${flag} must be a positive integer.`);
+  }
+  return parsed;
+}
+
 function writeJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
@@ -216,11 +237,17 @@ export function registerWorkboardCli(params: { program: Command; store: Workboar
       .command("dispatch")
       .description("Promote ready cards and start worker runs through the Gateway")
       .option("--board <id>", "Dispatch a single board")
+      .option(
+        "--max-starts <count>",
+        "Maximum new worker runs to start in this pass (default 3)",
+        (value: string) => parsePositiveIntegerOption(value, "--max-starts"),
+      )
       .option("--json", "Print JSON", false),
-  ).action(async (options: GatewayOptions) => {
+  ).action(async (options: DispatchOptions) => {
     try {
       const result = await callWorkboardGateway("workboard.cards.dispatch", options, {
         boardId: options.board,
+        ...(options.maxStarts !== undefined ? { maxStarts: options.maxStarts } : {}),
       });
       if (options.json) {
         writeJson(result);

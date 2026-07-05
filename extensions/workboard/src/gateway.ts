@@ -389,11 +389,16 @@ export function registerWorkboardGatewayMethods(params: {
           requestParams && typeof requestParams === "object" && "boardId" in requestParams
             ? requestParams.boardId
             : undefined;
+        const maxStarts =
+          requestParams && typeof requestParams === "object" && "maxStarts" in requestParams
+            ? requestParams.maxStarts
+            : undefined;
         const result = await dispatchAndStartWorkboardCards({
           store,
           subagent: api.runtime.subagent,
           options: {
             boardId: typeof boardId === "string" ? boardId : undefined,
+            ...(typeof maxStarts === "number" ? { maxStarts } : {}),
           },
         });
         respond(true, {
