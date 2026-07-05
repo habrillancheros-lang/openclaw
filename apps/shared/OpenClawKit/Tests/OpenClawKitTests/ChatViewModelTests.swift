@@ -238,7 +238,7 @@ private func makeViewModel(
     sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)? = nil,
     sendMessageStatus: String = "started",
     waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)? = nil,
-    pendingRunTimeoutMs: UInt64 = 30000,
+    pendingRunTimeoutMs: UInt64 = 120_000,
     healthResponses: [Bool] = [true],
     initialThinkingLevel: String? = nil,
     modelPickerStore: ChatModelPickerStore? = nil,
@@ -568,7 +568,7 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
         sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)? = nil,
         sendMessageStatus: String = "started",
         waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)? = nil,
-        pendingRunTimeoutMs: UInt64 = 30000,
+        pendingRunTimeoutMs: UInt64 = 120_000,
         healthResponses: [Bool] = [true])
     {
         self.historyResponses = historyResponses
@@ -2633,7 +2633,7 @@ struct ChatViewModelTests {
         }
     }
 
-    @Test func `completion wait uses default short timeout`() async throws {
+    @Test func `completion wait uses default shared timeout`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
         let (transport, vm) = await makeViewModel(historyResponses: [history])
@@ -2644,7 +2644,7 @@ struct ChatViewModelTests {
             await !(transport.waitCompletionTimeoutsMs()).isEmpty
         }
 
-        #expect(await transport.waitCompletionTimeoutsMs() == [30000])
+        #expect(await transport.waitCompletionTimeoutsMs() == [120_000])
     }
 
     @Test func `completion wait uses transport opted in timeout`() async throws {
