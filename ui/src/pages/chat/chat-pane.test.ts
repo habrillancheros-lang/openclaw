@@ -18,7 +18,7 @@ type TestChatPane = HTMLElement & {
   state: ChatPageHost;
   connectedClient: GatewayBrowserClient | null;
   connectionGeneration: number;
-  createSession: () => Promise<boolean>;
+  createSession: (params?: { label?: string }) => Promise<boolean>;
   acceptTaskSuggestion: (suggestion: TaskSuggestion) => Promise<void>;
   handleTaskSuggestionEvent: (event: TaskSuggestionEvent) => void;
   refreshTaskSuggestions: () => Promise<void>;
@@ -97,6 +97,19 @@ function createTestChatPane(params: { client: GatewayBrowserClient; sessions: Se
 }
 
 describe("chat pane session creation lifecycle", () => {
+  it("forwards typed new-chat labels through the current pane lifecycle", async () => {
+    const sessions = {
+      create: vi.fn(async () => "agent:main:research-plan"),
+    } as unknown as SessionCapability;
+    const client = {} as GatewayBrowserClient;
+    const { pane } = createTestChatPane({ client, sessions });
+
+    await expect(pane.createSession({ label: "Research Plan" })).resolves.toBe(true);
+    expect(sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ label: "Research Plan" }),
+    );
+  });
+
   it("drops a created session after a same-client reconnect", async () => {
     const created = createDeferred<string | null>();
     const sessions = {

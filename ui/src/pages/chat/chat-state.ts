@@ -34,6 +34,7 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
+  resolveUiConfiguredMainKey,
   resolveUiDefaultAgentId,
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
@@ -231,7 +232,7 @@ export type ChatPageHost = ChatHost &
     handleCloseSidebar: () => void;
     handleSplitRatioChange: (ratio: number) => void;
     announceSessionSwitch?: (sessionKey: string, label: string) => void;
-    createChatSession?: () => Promise<void>;
+    createChatSession?: (params?: { label?: string }) => Promise<void>;
     exportCurrentChat?: () => Promise<void> | void;
     refreshCurrentSessionTools?: () => Promise<void>;
     refreshCurrentChat?: () => Promise<void>;
@@ -256,6 +257,42 @@ export function canCreateChatSession(
     state.chatStream === null &&
     state.chatQueue.length === 0
   );
+}
+
+function isPersistedSessionRow(row: GatewaySessionRow): boolean {
+  const sessionId = typeof row.sessionId === "string" ? row.sessionId.trim() : "";
+  return Boolean(sessionId);
+}
+
+export function resolveNewChatCurrentSessionKey(
+  state: Pick<ChatPageHost, "agentsList" | "hello" | "sessionsResult">,
+  previousSessionKey: string,
+): string | undefined {
+  const normalizedPreviousSessionKey = previousSessionKey.trim();
+  if (!normalizedPreviousSessionKey) {
+    return undefined;
+  }
+  const normalizedPreviousSessionKeyLower = normalizedPreviousSessionKey.toLowerCase();
+  if (normalizedPreviousSessionKeyLower === "unknown") {
+    return undefined;
+  }
+  const sessions = state.sessionsResult?.sessions;
+  const parsed = parseAgentSessionKey(normalizedPreviousSessionKey);
+  const mainKey = resolveUiConfiguredMainKey(state);
+  if (
+    sessions &&
+    sessions.length === 0 &&
+    (normalizedPreviousSessionKeyLower === mainKey || parsed?.rest.toLowerCase() === mainKey)
+  ) {
+    return undefined;
+  }
+  const currentRow = sessions?.find((row) =>
+    areUiSessionKeysEquivalent(row.key, normalizedPreviousSessionKey),
+  );
+  if (currentRow && !isPersistedSessionRow(currentRow)) {
+    return undefined;
+  }
+  return normalizedPreviousSessionKey;
 }
 
 export async function handleChatManualRefresh(state: ChatPageHost): Promise<void> {

@@ -1224,6 +1224,25 @@ describe("handleSendChat", () => {
     expect(host.chatMessage).toBe("");
   });
 
+  it("passes a typed /new label to session creation", async () => {
+    const request = vi.fn(async (method: string) => {
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    const createChatSession = vi.fn();
+    const host = makeHost({
+      client: { request } as unknown as ChatHost["client"],
+      chatMessage: "/new Research Plan",
+      sessionKey: "agent:main",
+      createChatSession,
+    });
+
+    await handleSendChat(host);
+
+    expect(request).not.toHaveBeenCalled();
+    expect(createChatSession).toHaveBeenCalledWith({ label: "Research Plan" });
+    expect(host.chatMessage).toBe("");
+  });
+
   it("does not queue typed /new behind an active run", async () => {
     const createChatSession = vi.fn();
     const host = makeHost({
@@ -2151,6 +2170,28 @@ describe("handleSendChat", () => {
     });
     expect(host.sessions.state.modelOverrides.main).toBe("openai/gpt-5-mini");
     expect(refreshCurrentSessionTools).toHaveBeenCalledTimes(1);
+  });
+
+  it("patches the current session label for typed /label", async () => {
+    const request = vi.fn(async (method: string) => {
+      if (method === "sessions.patch") {
+        return { ok: true, entry: { label: "Research Plan" } };
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    const host = makeHost({
+      client: { request } as unknown as ChatHost["client"],
+      chatMessage: "/label Research Plan",
+      sessionKey: "agent:main",
+    });
+
+    await handleSendChat(host);
+
+    expect(request).toHaveBeenCalledWith("sessions.patch", {
+      key: "agent:main",
+      label: "Research Plan",
+    });
+    expect(host.chatMessage).toBe("");
   });
 
   it("shows local slash-command feedback when the gateway client is unavailable", async () => {

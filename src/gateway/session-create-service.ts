@@ -20,6 +20,7 @@ import {
   resolveParentForkDecision,
 } from "../auto-reply/reply/session-fork.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { loadCombinedSessionStoreForGateway } from "../config/sessions/combined-store-gateway.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { createSessionEntryWithTranscript } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -282,6 +283,23 @@ export async function createGatewaySession(params: {
     );
     const parentMainKey = resolveAgentMainSessionKey({ cfg: params.cfg, agentId: parentAgentId });
     if (canonicalParentSessionKey === parentMainKey) {
+      const label = normalizeOptionalString(params.label);
+      if (label) {
+        const projected = await applySessionsPatchToStore({
+          cfg: params.cfg,
+          store: loadCombinedSessionStoreForGateway(params.cfg, { agentId: parentAgentId }).store,
+          storeKey: canonicalParentSessionKey,
+          agentId: parentAgentId,
+          patch: {
+            key: canonicalParentSessionKey,
+            label,
+          },
+          loadGatewayModelCatalog: params.loadGatewayModelCatalog,
+        });
+        if (!projected.ok) {
+          return { ok: false, error: projected.error };
+        }
+      }
       const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
       const spawnedCwd = normalizeOptionalString(params.spawnedCwd);
       const resetResult = await performGatewaySessionReset({
@@ -293,6 +311,7 @@ export async function createGatewaySession(params: {
         commandSource: params.commandSource,
         ...(spawnedCwd ? { spawnedCwd } : {}),
         ...(params.clearSpawnedCwd && !spawnedCwd ? { clearSpawnedCwd: true } : {}),
+        label,
       });
       if (!resetResult.ok) {
         return resetResult;

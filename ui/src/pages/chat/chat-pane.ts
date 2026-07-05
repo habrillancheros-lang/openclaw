@@ -65,6 +65,7 @@ import {
   resolveAssistantAttachmentAuthToken,
   resolveChatAgentId,
   resolveChatAvatarUrl,
+  resolveNewChatCurrentSessionKey,
   saveRouteSessionSettings,
   type ChatPageHost,
 } from "./chat-state.ts";
@@ -466,7 +467,7 @@ class ChatPane extends OpenClawLightDomElement {
     );
   }
 
-  private readonly createSession = async (): Promise<boolean> => {
+  private readonly createSession = async (params: { label?: string } = {}): Promise<boolean> => {
     const state = this.state;
     if (!state || !state.client || !state.connected) {
       return false;
@@ -502,11 +503,14 @@ class ChatPane extends OpenClawLightDomElement {
     state.lastError = null;
     state.chatError = null;
     const previousSessionKey = state.sessionKey;
+    const label = params.label?.trim();
+    const currentSessionKey = resolveNewChatCurrentSessionKey(state, previousSessionKey);
     const nextSessionKey = await sessions.create({
-      currentSessionKey: previousSessionKey,
+      ...(currentSessionKey ? { currentSessionKey } : {}),
       agentId:
         scopedAgentParamsForSession(state, previousSessionKey).agentId ??
         resolveAgentIdFromSessionKey(previousSessionKey),
+      ...(label ? { label } : {}),
     });
     if (!isCurrent()) {
       return false;
@@ -665,8 +669,8 @@ class ChatPane extends OpenClawLightDomElement {
       this.removeEventListener("focusin", this.handlePaneFocus);
     });
     const pageState = createPageState(this.context, chatState.createRenderLifecycle(), this);
-    pageState.createChatSession = async () => {
-      await this.createSession();
+    pageState.createChatSession = async (params) => {
+      await this.createSession(params);
     };
     pageState.exportCurrentChat = () =>
       exportChatMarkdown(pageState.chatMessages, pageState.assistantName);
