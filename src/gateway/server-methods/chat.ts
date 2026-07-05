@@ -3004,9 +3004,11 @@ async function readChatHistoryPage(params: {
         ? projectRecentChatDisplayMessages(recencyFilteredMessages, {
             maxChars: effectiveMaxChars,
             maxMessages: max,
+            redactInlineMedia: true,
           })
         : projectChatDisplayMessages(recencyFilteredMessages, {
             maxChars: effectiveMaxChars,
+            redactInlineMedia: true,
           });
     const windowed =
       offset === 0 ? projected : capOffsetChatHistoryProjectedMessages(projected, max);
@@ -3056,6 +3058,7 @@ async function readChatHistoryPage(params: {
       projectRecentChatDisplayMessages(recencyFilteredMessages, {
         maxChars: effectiveMaxChars,
         maxMessages: max,
+        redactInlineMedia: true,
       }),
     ),
   };
@@ -3361,6 +3364,7 @@ export const chatHandlers: GatewayRequestHandlers = {
     const projectedMessage = resolved.message
       ? projectChatDisplayMessage(resolved.message, {
           maxChars: effectiveMaxChars,
+          redactInlineMedia: true,
         })
       : undefined;
     const projected = projectedMessage
