@@ -221,15 +221,16 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
     expect(filtered).toEqual([hit]);
   });
 
-  it("allows a recognized explicit private session with direct chat metadata", async () => {
+  it("allows recognized explicit private sessions with persisted direct metadata", async () => {
+    const anchorSessionKey = "agent:main:explicit:laptop";
     combinedSessionStore = {
-      "agent:main:telegram:direct:owner": {
+      [anchorSessionKey]: {
         sessionId: "current",
         updatedAt: 2,
         sessionFile: "/tmp/sessions/current.jsonl",
-        chatType: "direct",
+        origin: { chatType: "direct" },
       },
-      "agent:main:explicit:laptop:group:shadow": {
+      "agent:main:explicit:phone:group:shadow": {
         sessionId: "explicit-private",
         updatedAt: 1,
         sessionFile: "/tmp/sessions/explicit-private.jsonl",
@@ -248,11 +249,11 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
 
     const filtered = await filterMemorySearchHitsBySessionVisibility({
       cfg,
-      requesterSessionKey: "agent:main:telegram:direct:owner",
+      requesterSessionKey: `${anchorSessionKey}:active-memory:123456abcdef`,
       sandboxed: false,
       hits: [hit],
       conversationRecall: {
-        anchorSessionKey: "agent:main:telegram:direct:owner",
+        anchorSessionKey,
         scope: "same-agent-private",
         corpus: "sessions",
       },

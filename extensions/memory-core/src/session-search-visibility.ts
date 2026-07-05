@@ -72,6 +72,8 @@ function isPrivateConversation(params: {
     return false;
   }
   if (key.startsWith(`${prefix}explicit:`)) {
+    // Gateway UI turns persist direct metadata before prompt hooks run. Requiring
+    // it distinguishes private UI sessions from headless/model-run explicit keys.
     return chatTypes.length > 0 && chatTypes.every((chatType) => chatType === "direct");
   }
   if (
