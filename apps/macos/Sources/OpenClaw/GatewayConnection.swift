@@ -5,7 +5,6 @@ import OpenClawProtocol
 import OSLog
 
 private let gatewayConnectionLogger = Logger(subsystem: "ai.openclaw", category: "gateway.connection")
-private let defaultChatSendAgentTimeoutMs = 300_000
 private let defaultChatSendRequestTimeoutMs = 30000
 
 enum GatewayAgentChannel: String, Codable, CaseIterable {
@@ -808,7 +807,8 @@ extension GatewayConnection {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
-        timeoutMs: Int = defaultChatSendRequestTimeoutMs,
+        agentRunTimeoutMs: Int = defaultChatSendRequestTimeoutMs,
+        requestTimeoutMs: Int = defaultChatSendRequestTimeoutMs,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -817,7 +817,7 @@ extension GatewayConnection {
             "sessionKey": AnyCodable(resolvedKey),
             "message": AnyCodable(message),
             "idempotencyKey": AnyCodable(idempotencyKey),
-            "timeoutMs": AnyCodable(timeoutMs),
+            "timeoutMs": AnyCodable(agentRunTimeoutMs),
         ]
         if let agentID = agentID?.trimmingCharacters(in: .whitespacesAndNewlines), !agentID.isEmpty {
             params["agentId"] = AnyCodable(agentID)
@@ -850,7 +850,7 @@ extension GatewayConnection {
             let data = try await request(
                 method: Method.chatSend.rawValue,
                 params: params,
-                timeoutMs: Double(defaultChatSendRequestTimeoutMs),
+                timeoutMs: Double(requestTimeoutMs),
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
             return try self.decoder.decode(OpenClawChatSendResponse.self, from: data)
@@ -858,7 +858,7 @@ extension GatewayConnection {
         return try await self.requestDecoded(
             method: .chatSend,
             params: params,
-            timeoutMs: Double(defaultChatSendRequestTimeoutMs))
+            timeoutMs: Double(requestTimeoutMs))
     }
 
     func chatAbort(sessionKey: String, runId: String) async throws -> Bool {
