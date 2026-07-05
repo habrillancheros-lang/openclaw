@@ -540,7 +540,7 @@ describe("noteMemorySearchHealth", () => {
     await noteMemorySearchHealth(qmdCfg, { skipQmdBinaryProbe: true });
 
     expect(firstNoteMessage()).toBe(
-      'Remember across conversations is enabled for assistant "personal", but the Active Memory plugin is disabled. Enable the plugin or turn off Remember across conversations.',
+      'Remember across conversations is enabled for agent "personal", but the Active Memory plugin is disabled. Enable the plugin or turn off Remember across conversations.',
     );
   });
 
@@ -588,11 +588,11 @@ describe("noteMemorySearchHealth", () => {
     await noteMemorySearchHealth(qmdCfg, { skipQmdBinaryProbe: true });
 
     expect(firstNoteMessage()).toBe(
-      'Remember across conversations is enabled for assistant "personal", but Active Memory does not allow memory_search. Add memory_search to the plugin toolsAllow list or turn off Remember across conversations.',
+      'Remember across conversations is enabled for agent "personal", but Active Memory does not allow memory_search. Add memory_search to the plugin toolsAllow list or turn off Remember across conversations.',
     );
   });
 
-  it("warns when an opted-in assistant has memory search disabled", async () => {
+  it("warns when an opted-in agent has memory search disabled", async () => {
     const qmdCfg = {
       memory: { backend: "qmd", qmd: { command: "qmd" } },
       agents: { list: [{ id: "personal", memorySearch: { rememberAcrossConversations: true } }] },
@@ -606,7 +606,7 @@ describe("noteMemorySearchHealth", () => {
     await noteMemorySearchHealth(qmdCfg, { skipQmdBinaryProbe: true });
 
     expect(firstNoteMessage()).toBe(
-      'Remember across conversations is enabled for assistant "personal", but memory search is disabled. Enable memory search or turn off Remember across conversations.',
+      'Remember across conversations is enabled for agent "personal", but memory search is disabled. Enable memory search or turn off Remember across conversations.',
     );
   });
 

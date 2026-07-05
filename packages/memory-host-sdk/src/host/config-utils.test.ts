@@ -10,7 +10,7 @@ describe("memory search config", () => {
     });
   });
 
-  it("resolves remember across conversations with per-assistant precedence", () => {
+  it("resolves remember across conversations with per-agent precedence", () => {
     const cfg = {
       agents: {
         defaults: {

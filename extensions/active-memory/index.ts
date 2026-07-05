@@ -1158,7 +1158,7 @@ function isActiveMemoryPluginEnabled(cfg: OpenClawConfig): boolean {
   return plugins.entries["active-memory"]?.enabled !== false;
 }
 
-function hasRememberAcrossConversationsAssistant(cfg: OpenClawConfig): boolean {
+function hasRememberAcrossConversationsAgent(cfg: OpenClawConfig): boolean {
   return (
     cfg.agents?.defaults?.memorySearch?.rememberAcrossConversations === true ||
     cfg.agents?.list?.some((agent) => agent.memorySearch?.rememberAcrossConversations === true) ===
@@ -3556,7 +3556,7 @@ export default definePluginEntry({
       );
       const liveConfig = readCurrentConfig();
       const fallbackConfig =
-        liveConfig && hasRememberAcrossConversationsAssistant(liveConfig) ? {} : { enabled: false };
+        liveConfig && hasRememberAcrossConversationsAgent(liveConfig) ? {} : { enabled: false };
       const effectivePluginConfig =
         liveConfig && !isActiveMemoryPluginEnabled(liveConfig)
           ? { enabled: false }
@@ -3769,7 +3769,7 @@ export default definePluginEntry({
               productRecallAllowed && resolvedSessionKey
                 ? {
                     anchorSessionKey: resolvedSessionKey,
-                    scope: "same-assistant-private",
+                    scope: "same-agent-private",
                     corpus: activeMemoryAllowed ? "configured" : "sessions",
                   }
                 : undefined;

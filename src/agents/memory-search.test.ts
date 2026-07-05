@@ -215,7 +215,7 @@ describe("memory search config", () => {
     expect(resolved?.sources).toEqual(["memory"]);
   });
 
-  it("enables transcript indexing for an opted-in assistant", () => {
+  it("enables transcript indexing for an opted-in agent", () => {
     const cfg = asConfig({
       agents: {
         list: [
@@ -235,7 +235,7 @@ describe("memory search config", () => {
     expect(resolved?.searchSources).toEqual(["memory"]);
   });
 
-  it("preserves explicitly configured transcript search for an opted-in assistant", () => {
+  it("preserves explicitly configured transcript search for an opted-in agent", () => {
     const cfg = asConfig({
       agents: {
         list: [
@@ -256,7 +256,7 @@ describe("memory search config", () => {
     expect(resolved?.searchSources).toEqual(["sessions"]);
   });
 
-  it("lets a per-assistant false override a default true", () => {
+  it("lets a per-agent false override a default true", () => {
     const cfg = asConfig({
       agents: {
         defaults: {

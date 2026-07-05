@@ -67,8 +67,8 @@ Verify your setup with `openclaw security audit`.
 ## Remember across conversations
 
 Separate transcripts control each conversation's local history. For a personal
-or fully trusted assistant, `memorySearch.rememberAcrossConversations: true`
-adds an optional retrieval step across that assistant's other private
+or fully trusted agent, `memorySearch.rememberAcrossConversations: true`
+adds an optional retrieval step across that agent's other private
 conversations; it does not combine their transcripts.
 
 Private direct and persistent explicit UI conversations can supply relevant

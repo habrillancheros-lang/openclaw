@@ -172,7 +172,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -213,7 +213,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey,
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -253,7 +253,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -299,7 +299,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -342,7 +342,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -385,7 +385,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:global",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -424,7 +424,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -432,7 +432,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
     expect(filtered).toStrictEqual([]);
   });
 
-  it("denies another assistant's private transcript during trusted conversation recall", async () => {
+  it("denies another agent's private transcript during trusted conversation recall", async () => {
     combinedSessionStore = {
       "agent:main:telegram:direct:owner": {
         sessionId: "current",
@@ -451,7 +451,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       path: "sessions/peer-private.jsonl",
       source: "sessions",
       score: 1,
-      snippet: "other assistant context",
+      snippet: "other agent context",
       startLine: 1,
       endLine: 2,
     };
@@ -464,7 +464,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -503,7 +503,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:explicit:laptop",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -537,7 +537,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -577,7 +577,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -621,7 +621,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -667,7 +667,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -706,7 +706,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -746,7 +746,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:main",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -780,7 +780,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
     const cfg = asOpenClawConfig({ tools: { sessions: { visibility: "self" } } });
     const conversationRecall = {
       anchorSessionKey: "agent:main:telegram:group:family",
-      scope: "same-assistant-private" as const,
+      scope: "same-agent-private" as const,
       corpus: "sessions" as const,
     };
 
@@ -840,7 +840,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [memoryHit, sessionHit],
       conversationRecall: {
         anchorSessionKey: "agent:main:main",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "configured",
       },
     });
@@ -874,7 +874,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -1365,7 +1365,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -1421,7 +1421,7 @@ describe("filterMemorySearchHitsBySessionVisibility", () => {
       hits: [hit],
       conversationRecall: {
         anchorSessionKey: "agent:main:telegram:direct:owner",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });

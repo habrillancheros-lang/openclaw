@@ -195,7 +195,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   const recallAuthorized = Boolean(
     conversationRecall &&
     !params.sandboxed &&
-    conversationRecall.scope === "same-assistant-private" &&
+    conversationRecall.scope === "same-agent-private" &&
     (conversationRecall.corpus === "sessions" || conversationRecall.corpus === "configured") &&
     anchorSessionKey &&
     isTrustedRecallRequester({

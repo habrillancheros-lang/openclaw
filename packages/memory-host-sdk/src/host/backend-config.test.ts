@@ -143,7 +143,7 @@ describe("resolveMemoryBackendConfig", () => {
     expect(requireQmdConfig(resolved).sessions.enabled).toBe(false);
   });
 
-  it("enables QMD session export when an assistant remembers across conversations", () => {
+  it("enables QMD session export when an agent remembers across conversations", () => {
     const cfg = {
       agents: {
         defaults: { workspace: "/tmp/memory-test" },

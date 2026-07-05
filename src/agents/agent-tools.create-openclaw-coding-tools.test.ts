@@ -649,7 +649,7 @@ describe("createOpenClawCodingTools", () => {
     createOpenClawToolsMock.mockClear();
     const conversationRecall = {
       anchorSessionKey: "agent:main:telegram:direct:owner",
-      scope: "same-assistant-private" as const,
+      scope: "same-agent-private" as const,
       corpus: "sessions" as const,
     };
 

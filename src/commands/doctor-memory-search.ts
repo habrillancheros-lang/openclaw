@@ -470,13 +470,13 @@ function noteRememberAcrossConversationsHealth(params: {
   for (const agentId of agentIds) {
     if (!activeMemoryAvailable) {
       params.noteFn(
-        `Remember across conversations is enabled for assistant "${agentId}", but the Active Memory plugin is disabled. Enable the plugin or turn off Remember across conversations.`,
+        `Remember across conversations is enabled for agent "${agentId}", but the Active Memory plugin is disabled. Enable the plugin or turn off Remember across conversations.`,
         "Memory search",
       );
     }
     if (activeMemoryAvailable && !memorySearchAllowed) {
       params.noteFn(
-        `Remember across conversations is enabled for assistant "${agentId}", but Active Memory does not allow memory_search. Add memory_search to the plugin toolsAllow list or turn off Remember across conversations.`,
+        `Remember across conversations is enabled for agent "${agentId}", but Active Memory does not allow memory_search. Add memory_search to the plugin toolsAllow list or turn off Remember across conversations.`,
         "Memory search",
       );
     }
@@ -485,7 +485,7 @@ function noteRememberAcrossConversationsHealth(params: {
       !resolveMemorySearchConfig(params.cfg, agentId)
     ) {
       params.noteFn(
-        `Remember across conversations is enabled for assistant "${agentId}", but memory search is disabled. Enable memory search or turn off Remember across conversations.`,
+        `Remember across conversations is enabled for agent "${agentId}", but memory search is disabled. Enable memory search or turn off Remember across conversations.`,
         "Memory search",
       );
     }
@@ -536,7 +536,7 @@ export async function noteMemorySearchHealth(
   if (!resolved) {
     noteFn(
       recallHealth.defaultAgentEnabled
-        ? `Remember across conversations is enabled for assistant "${agentId}", but memory search is disabled. Enable memory search or turn off Remember across conversations.`
+        ? `Remember across conversations is enabled for agent "${agentId}", but memory search is disabled. Enable memory search or turn off Remember across conversations.`
         : "Memory search is explicitly disabled (enabled: false).",
       "Memory search",
     );

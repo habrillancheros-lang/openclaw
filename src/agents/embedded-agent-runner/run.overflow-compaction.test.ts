@@ -66,7 +66,7 @@ function makeForwardingCase(internalEvents: AgentInternalEvent[]) {
   const onAgentToolResult = vi.fn();
   const conversationRecall = {
     anchorSessionKey: "agent:main:telegram:direct:owner",
-    scope: "same-assistant-private" as const,
+    scope: "same-agent-private" as const,
     corpus: "sessions" as const,
   };
   return {

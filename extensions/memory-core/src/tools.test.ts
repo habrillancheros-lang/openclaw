@@ -913,7 +913,7 @@ describe("memory_search corpus labels", () => {
       agentSessionKey: "agent:main:main:active-memory:abcdef123456",
       conversationRecall: {
         anchorSessionKey: "agent:main:main",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "sessions",
       },
     });
@@ -951,7 +951,7 @@ describe("memory_search corpus labels", () => {
       agentSessionKey: "agent:main:main",
       conversationRecall: {
         anchorSessionKey: "agent:main:main",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "configured",
       },
     });
@@ -993,7 +993,7 @@ describe("memory_search corpus labels", () => {
       agentSessionKey: "agent:main:main",
       conversationRecall: {
         anchorSessionKey: "agent:main:main",
-        scope: "same-assistant-private",
+        scope: "same-agent-private",
         corpus: "configured",
       },
     });

@@ -512,7 +512,7 @@ describe("active-memory plugin", () => {
 
     expect(lastEmbeddedRunParams().conversationRecall).toEqual({
       anchorSessionKey: sessionKey,
-      scope: "same-assistant-private",
+      scope: "same-agent-private",
       corpus: "sessions",
     });
     expect(lastEmbeddedRunParams().toolsAllow).toEqual(["memory_search"]);
@@ -645,7 +645,7 @@ describe("active-memory plugin", () => {
 
     expect(lastEmbeddedRunParams().conversationRecall).toEqual({
       anchorSessionKey: sessionKey,
-      scope: "same-assistant-private",
+      scope: "same-agent-private",
       corpus: "sessions",
     });
   });
@@ -678,7 +678,7 @@ describe("active-memory plugin", () => {
 
     expect(lastEmbeddedRunParams().conversationRecall).toEqual({
       anchorSessionKey: sessionKey,
-      scope: "same-assistant-private",
+      scope: "same-agent-private",
       corpus: "sessions",
     });
   });
@@ -829,12 +829,12 @@ describe("active-memory plugin", () => {
 
     expect(lastEmbeddedRunParams().conversationRecall).toEqual({
       anchorSessionKey: sessionKey,
-      scope: "same-assistant-private",
+      scope: "same-agent-private",
       corpus: "configured",
     });
   });
 
-  it("lets a remember-only assistant pause recall for one session", async () => {
+  it("lets a remember-only agent pause recall for one session", async () => {
     syncRuntimePluginConfig({ agents: [], logging: true });
     configFile = {
       ...configFile,

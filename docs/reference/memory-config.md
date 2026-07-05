@@ -32,7 +32,7 @@ This page lists every configuration knob for OpenClaw memory search. For concept
 All memory search settings live under `agents.defaults.memorySearch` in `openclaw.json` (or a per-agent `agents.list[].memorySearch` override) unless noted otherwise.
 
 <Note>
-For the recommended personal-assistant workflow, use
+For the recommended personal-agent workflow, use
 `memorySearch.rememberAcrossConversations`. Advanced Active Memory targeting,
 model, prompt, and latency controls live under `plugins.entries.active-memory`.
 
@@ -44,11 +44,11 @@ transcript persistence, and safe rollout guidance.
 
 ## Remember across conversations
 
-| Key                           | Type      | Default | Description                                                                        |
-| ----------------------------- | --------- | ------- | ---------------------------------------------------------------------------------- |
-| `rememberAcrossConversations` | `boolean` | `false` | Use relevant context from this assistant's other recognized private conversations. |
+| Key                           | Type      | Default | Description                                                                    |
+| ----------------------------- | --------- | ------- | ------------------------------------------------------------------------------ |
+| `rememberAcrossConversations` | `boolean` | `false` | Use relevant context from this agent's other recognized private conversations. |
 
-Configure it per assistant when only a trusted personal assistant should use
+Configure it per agent when only a trusted personal agent should use
 cross-conversation transcript recall:
 
 ```json5
@@ -67,14 +67,14 @@ cross-conversation transcript recall:
 ```
 
 The value follows normal `agents.defaults.memorySearch` inheritance with a
-per-assistant override. Enabling it implies session transcript indexing and
-adds `sessions` to the assistant's resolved memory sources. With QMD, it also
-enables that assistant's session export; no separate
+per-agent override. Enabling it implies session transcript indexing and
+adds `sessions` to the agent's resolved memory sources. With QMD, it also
+enables that agent's session export; no separate
 `memory.qmd.sessions.enabled` setting is required for this mode.
 
 The retrieval boundary is narrower than general session search:
 
-- only the same assistant's recognized private conversations are eligible
+- only the same agent's recognized private conversations are eligible
 - the conversation being answered is excluded
 - groups and channels are excluded as sources and destinations
 - unknown conversation kinds fail closed
@@ -533,7 +533,7 @@ widen visibility to `agent` (or `all` only when cross-agent recall is also
 required and agent-to-agent policy allows it).
 
 `rememberAcrossConversations` does not widen that setting. It supplies a
-separate runtime-only authorization limited to same-assistant private
+separate runtime-only authorization limited to same-agent private
 transcripts during the bounded Active Memory pass.
 
 The examples below place these settings under `agents.defaults`. You can also
@@ -589,10 +589,10 @@ When using QMD, `agents.defaults.memorySearch.experimental.sessionMemory` and
 `sources: ["sessions"]` do not by themselves export transcripts into QMD. Set
 `memory.qmd.sessions.enabled: true` as well. The higher-level
 `rememberAcrossConversations: true` setting is the exception: it implies the
-required QMD session export for that assistant. Implied exports stay private:
+required QMD session export for that agent. Implied exports stay private:
 they always use the default internal export location (a configured
 `sessions.exportDir` applies only to explicit exports), they are searched only
-during that assistant's cross-conversation recall, and ordinary `memory_get`
+during that agent's cross-conversation recall, and ordinary `memory_get`
 cannot read them. Explicit
 `memory.qmd.sessions.enabled: true` keeps its existing behavior and makes
 exported transcripts part of the ordinary memory corpus.
