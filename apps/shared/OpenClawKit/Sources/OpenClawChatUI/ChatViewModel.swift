@@ -181,7 +181,9 @@ public final class OpenClawChatViewModel {
     private var pendingRunTimeoutArmIDs: [String: UInt64] = [:]
     @ObservationIgnored
     private nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
-    private let pendingRunTimeoutMs: UInt64 = 300_000
+    private var pendingRunTimeoutMs: UInt64 {
+        self.transport.pendingRunTimeoutMs
+    }
     private static let postSendRefreshDelaysMs: [UInt64] = [
         1500,
         4000,

@@ -149,6 +149,7 @@ public protocol OpenClawChatTransport: Sendable {
     func setSessionThinking(sessionKey: String, thinkingLevel: String) async throws
 
     func requestHealth(timeoutMs: Int) async throws -> Bool
+    var pendingRunTimeoutMs: UInt64 { get }
     func waitForRunCompletion(runId: String, timeoutMs: Int) async -> Bool
     func events() -> AsyncStream<OpenClawChatTransportEvent>
 
@@ -208,6 +209,10 @@ extension OpenClawChatTransport {
     }
 
     public func setActiveSessionKey(_: String) async throws {}
+
+    public var pendingRunTimeoutMs: UInt64 {
+        30_000
+    }
 
     public func waitForRunCompletion(runId _: String, timeoutMs _: Int) async -> Bool {
         false

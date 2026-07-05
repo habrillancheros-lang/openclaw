@@ -88,6 +88,10 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         return params
     }
 
+    var pendingRunTimeoutMs: UInt64 {
+        300_000
+    }
+
     var outboxRequiresSessionRoutingContract: Bool {
         true
     }

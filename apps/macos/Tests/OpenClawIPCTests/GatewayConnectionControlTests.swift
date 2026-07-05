@@ -332,6 +332,12 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
         #expect(params?["timeoutMs"] as? Int == 30000)
     }
 
+    @Test func `mac chat transport exposes first-run sized pending timeout`() {
+        let transport = MacGatewayChatTransport()
+
+        #expect(transport.pendingRunTimeoutMs == 300_000)
+    }
+
     @Test func `mac chat transport opts into first-run sized agent timeout`() async throws {
         let recorder = WebSocketMessageRecorder()
         let session = GatewayTestWebSocketSession(taskFactory: {

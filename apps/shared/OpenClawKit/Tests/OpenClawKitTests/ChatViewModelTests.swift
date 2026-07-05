@@ -238,6 +238,7 @@ private func makeViewModel(
     sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)? = nil,
     sendMessageStatus: String = "started",
     waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)? = nil,
+    pendingRunTimeoutMs: UInt64 = 30_000,
     healthResponses: [Bool] = [true],
     initialThinkingLevel: String? = nil,
     modelPickerStore: ChatModelPickerStore? = nil,
@@ -271,6 +272,7 @@ private func makeViewModel(
         sendMessageHook: sendMessageHook,
         sendMessageStatus: sendMessageStatus,
         waitForRunCompletionHook: waitForRunCompletionHook,
+        pendingRunTimeoutMs: pendingRunTimeoutMs,
         healthResponses: healthResponses)
     let vm = OpenClawChatViewModel(
         sessionKey: sessionKey,
@@ -539,6 +541,7 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
     private let sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)?
     private let sendMessageStatus: String
     private let waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)?
+    private let pendingRunTimeoutMsValue: UInt64
     private let healthResponses: [Bool]
 
     private let stream: AsyncStream<OpenClawChatTransportEvent>
@@ -565,6 +568,7 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
         sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)? = nil,
         sendMessageStatus: String = "started",
         waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)? = nil,
+        pendingRunTimeoutMs: UInt64 = 30_000,
         healthResponses: [Bool] = [true])
     {
         self.historyResponses = historyResponses
@@ -586,6 +590,7 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
         self.sendMessageHook = sendMessageHook
         self.sendMessageStatus = sendMessageStatus
         self.waitForRunCompletionHook = waitForRunCompletionHook
+        self.pendingRunTimeoutMsValue = pendingRunTimeoutMs
         self.healthResponses = healthResponses
         var cont: AsyncStream<OpenClawChatTransportEvent>.Continuation!
         self.stream = AsyncStream { c in
@@ -786,6 +791,10 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
             return self.healthResponses[idx]
         }
         return self.healthResponses.last ?? true
+    }
+
+    var pendingRunTimeoutMs: UInt64 {
+        self.pendingRunTimeoutMsValue
     }
 
     func waitForRunCompletion(runId: String, timeoutMs: Int) async -> Bool {
@@ -2624,10 +2633,26 @@ struct ChatViewModelTests {
         }
     }
 
-    @Test func `completion wait uses first-run sized timeout`() async throws {
+    @Test func `completion wait uses default short timeout`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
         let (transport, vm) = await makeViewModel(historyResponses: [history])
+        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+
+        await sendUserMessage(vm, text: "hello")
+        try await waitUntil("agent wait called") {
+            await !(transport.waitCompletionTimeoutsMs()).isEmpty
+        }
+
+        #expect(await transport.waitCompletionTimeoutsMs() == [30_000])
+    }
+
+    @Test func `completion wait uses transport opted in timeout`() async throws {
+        let sessionId = "sess-main"
+        let history = historyPayload(sessionId: sessionId)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [history],
+            pendingRunTimeoutMs: 300_000)
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
 
         await sendUserMessage(vm, text: "hello")
