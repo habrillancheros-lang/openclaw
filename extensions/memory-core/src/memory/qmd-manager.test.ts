@@ -5908,7 +5908,7 @@ describe("QmdMemoryManager", () => {
     cfg = {
       ...cfg,
       agents: {
-        ...(cfg.agents ?? {}),
+        ...cfg.agents,
         list: [{ id: "main", memorySearch: { rememberAcrossConversations: true } }],
       },
       memory: {

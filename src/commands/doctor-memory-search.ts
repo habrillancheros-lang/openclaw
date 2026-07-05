@@ -414,7 +414,7 @@ function listRememberAcrossConversationAgentIds(
   const enabledAgentIds = configuredAgents
     .filter(
       (agent) =>
-        (agent.memorySearch?.rememberAcrossConversations ?? defaultsEnabled) === true &&
+        (agent.memorySearch?.rememberAcrossConversations ?? defaultsEnabled) &&
         Boolean(agent.id?.trim()),
     )
     .map((agent) => agent.id.trim());
@@ -422,7 +422,7 @@ function listRememberAcrossConversationAgentIds(
     (agent) => agent.id.trim().toLowerCase() === defaultAgentId.trim().toLowerCase(),
   );
   if (
-    (defaultEntry?.memorySearch?.rememberAcrossConversations ?? defaultsEnabled) === true &&
+    (defaultEntry?.memorySearch?.rememberAcrossConversations ?? defaultsEnabled) &&
     !enabledAgentIds.some(
       (agentId) => agentId.toLowerCase() === defaultAgentId.trim().toLowerCase(),
     )
@@ -595,7 +595,7 @@ export async function noteMemorySearchHealth(
     }
     if (
       resolved.sources?.includes("sessions") &&
-      resolved.rememberAcrossConversations !== true &&
+      !resolved.rememberAcrossConversations &&
       cfg.memory?.qmd?.sessions?.enabled !== true
     ) {
       noteFn(

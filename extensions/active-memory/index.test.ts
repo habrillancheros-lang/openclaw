@@ -527,35 +527,38 @@ describe("active-memory plugin", () => {
       name: "allowlist",
       pluginConfig: { allowedChatIds: ["someone-else"] },
     },
-  ])("does not run product recall outside the configured chat $name", async ({ pluginConfig }) => {
-    syncRuntimePluginConfig({ agents: [], logging: true, ...pluginConfig });
-    configFile = {
-      ...configFile,
-      agents: {
-        list: [
-          {
-            id: "personal",
-            memorySearch: { rememberAcrossConversations: true },
-          },
-        ],
-      },
-    };
-    const sessionKey = "agent:personal:telegram:direct:owner";
-    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+  ])(
+    "does not run product recall outside the configured chat $name",
+    async ({ pluginConfig: chatFilterConfig }) => {
+      syncRuntimePluginConfig({ agents: [], logging: true, ...chatFilterConfig });
+      configFile = {
+        ...configFile,
+        agents: {
+          list: [
+            {
+              id: "personal",
+              memorySearch: { rememberAcrossConversations: true },
+            },
+          ],
+        },
+      };
+      const sessionKey = "agent:personal:telegram:direct:owner";
+      hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
 
-    await hooks.before_prompt_build(
-      { prompt: "what do I usually order?", messages: [] },
-      {
-        agentId: "personal",
-        trigger: "user",
-        sessionKey,
-        messageProvider: "telegram",
-        channelId: "owner",
-      },
-    );
+      await hooks.before_prompt_build(
+        { prompt: "what do I usually order?", messages: [] },
+        {
+          agentId: "personal",
+          trigger: "user",
+          sessionKey,
+          messageProvider: "telegram",
+          channelId: "owner",
+        },
+      );
 
-    expect(runEmbeddedAgent).not.toHaveBeenCalled();
-  });
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it("matches case-preserved conversation ids against lowercased deny lists", async () => {
     api.pluginConfig = {
