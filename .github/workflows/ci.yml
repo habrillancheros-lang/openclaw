@@ -93,6 +93,7 @@ jobs:
       run_checks_node_core_dist: ${{ steps.manifest.outputs.run_checks_node_core_dist }}
       run_check: ${{ steps.manifest.outputs.run_check }}
       run_check_additional: ${{ steps.manifest.outputs.run_check_additional }}
+      run_coverage: ${{ steps.manifest.outputs.run_coverage }}
       run_check_docs: ${{ steps.manifest.outputs.run_check_docs }}
       run_control_ui_i18n: ${{ steps.manifest.outputs.run_control_ui_i18n }}
       run_native_i18n: ${{ steps.manifest.outputs.run_native_i18n }}
@@ -353,6 +354,7 @@ jobs:
             run_checks_node_core_dist: nodeTestDistShards.length > 0,
             run_check: runNodeFull,
             run_check_additional: runNodeFull,
+            run_coverage: runNodeFull && eventName !== "pull_request",
             run_check_docs: docsChanged && eventName !== "push",
             run_control_ui_i18n: runControlUiI18n,
             run_native_i18n: runNativeI18n,
@@ -1127,6 +1129,34 @@ jobs:
           EOF
 
   # Types, lint, and format check shards.
+  coverage-threshold:
+    permissions:
+      contents: read
+    needs: [preflight]
+    if: needs.preflight.outputs.run_coverage == 'true'
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04') }}
+    timeout-minutes: 20
+    steps:
+      - *linux_node_checkout_step
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+
+      - name: Run coverage threshold gate
+        run: pnpm test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: coverage-threshold-report
+          path: |
+            coverage/lcov.info
+            coverage/coverage-final.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   check-shard:
     permissions:
       contents: read
