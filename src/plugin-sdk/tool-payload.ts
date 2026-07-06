@@ -35,17 +35,37 @@ export function parseStandalonePlainTextToolCallBlocks(
   return parseStandaloneRepairToolCallBlocks(text, options);
 }
 
+/** Options for the plugin-facing plain-text tool-call stripper. */
+export type StripPlainTextToolCallOptions = {
+  /**
+   * Skip blocks that sit inside a Markdown code fence or inline span, treating
+   * them as documentation examples rather than leaked calls. Off by default so
+   * the exported helper stays a strict scrubber of untrusted visible text.
+   */
+  preserveCodeRegions?: boolean;
+};
+
 /**
  * Removes full-line standalone plain-text tool call blocks from visible text.
  *
- * Code-aware by default: a complete invoke block inside a Markdown code fence or
- * inline span is an example, not a #97750 degraded tool-call leak, so it is left
- * intact. Plugin callers (e.g. the Discord reply-safety path) get this guard for
- * free by computing the regions here rather than threading a predicate.
+ * Strict by default: a complete invoke block is scrubbed even when it sits
+ * inside a Markdown code fence or inline span. This preserves the prior/main SDK
+ * contract for plugin callers that use the exported helper to sanitize
+ * untrusted visible text, where a tool-call-shaped block is always a leak.
+ *
+ * Pass `{ preserveCodeRegions: true }` to opt into code-aware behavior that
+ * leaves example blocks inside code fences/spans intact (e.g. rendering docs
+ * that legitimately show the `<invoke>` dialect).
  */
-export function stripPlainTextToolCallBlocks(text: string): string {
-  const codeRegions = findCodeRegions(text);
-  return stripRepairToolCallBlocks(text, (offset) => isInsideCode(offset, codeRegions));
+export function stripPlainTextToolCallBlocks(
+  text: string,
+  options?: StripPlainTextToolCallOptions,
+): string {
+  if (options?.preserveCodeRegions) {
+    const codeRegions = findCodeRegions(text);
+    return stripRepairToolCallBlocks(text, (offset) => isInsideCode(offset, codeRegions));
+  }
+  return stripRepairToolCallBlocks(text);
 }
 
 type ToolPayloadTextBlock = {

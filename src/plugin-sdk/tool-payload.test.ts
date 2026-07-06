@@ -705,10 +705,10 @@ describe("stripPlainTextToolCallBlocks", () => {
     expect(stripPlainTextToolCallBlocks(raw)).toBe(raw);
   });
 
-  it("preserves a fenced multiline namespaced invoke example", () => {
-    // A complete multiline invoke inside a Markdown fence is documentation, not
-    // a #97750 degraded leak. The public wrapper is code-aware by default, so it
-    // must leave fenced examples untouched.
+  it("strips a fenced multiline namespaced invoke by default and preserves it with the opt-in", () => {
+    // The exported wrapper is a strict scrubber by default: a complete multiline
+    // invoke is a #97750-shaped leak and is removed even inside a Markdown fence.
+    // preserveCodeRegions opts into treating fenced blocks as documentation.
     const raw = [
       "The attribute dialect looks like:",
       "```",
@@ -721,10 +721,13 @@ describe("stripPlainTextToolCallBlocks", () => {
       "done",
     ].join("\n");
 
-    expect(stripPlainTextToolCallBlocks(raw)).toBe(raw);
+    expect(stripPlainTextToolCallBlocks(raw)).toBe(
+      ["The attribute dialect looks like:", "```", "```", "done"].join("\n"),
+    );
+    expect(stripPlainTextToolCallBlocks(raw, { preserveCodeRegions: true })).toBe(raw);
   });
 
-  it("preserves a fenced multiline plain invoke example", () => {
+  it("strips a fenced multiline plain invoke by default and preserves it with the opt-in", () => {
     const raw = [
       "Example:",
       "```",
@@ -735,7 +738,8 @@ describe("stripPlainTextToolCallBlocks", () => {
       "done",
     ].join("\n");
 
-    expect(stripPlainTextToolCallBlocks(raw)).toBe(raw);
+    expect(stripPlainTextToolCallBlocks(raw)).toBe(["Example:", "```", "```", "done"].join("\n"));
+    expect(stripPlainTextToolCallBlocks(raw, { preserveCodeRegions: true })).toBe(raw);
   });
 
   it("preserves an inline-code invoke example on its own line", () => {
@@ -748,7 +752,7 @@ describe("stripPlainTextToolCallBlocks", () => {
     expect(stripPlainTextToolCallBlocks(raw)).toBe(raw);
   });
 
-  it("still strips an unfenced standalone invoke block while preserving its fenced sibling", () => {
+  it("strips both fenced and unfenced invoke blocks by default, sparing the fenced one with the opt-in", () => {
     const raw = [
       "```",
       '<invoke name="exec">',
@@ -761,7 +765,11 @@ describe("stripPlainTextToolCallBlocks", () => {
       "after",
     ].join("\n");
 
-    expect(stripPlainTextToolCallBlocks(raw)).toBe(
+    // Default strict scrubber removes the fenced block too, leaving bare fences.
+    expect(stripPlainTextToolCallBlocks(raw)).toBe(["```", "```", "after"].join("\n"));
+
+    // With the opt-in, only the unfenced sibling is a leak; the fenced example stays.
+    expect(stripPlainTextToolCallBlocks(raw, { preserveCodeRegions: true })).toBe(
       [
         "```",
         '<invoke name="exec">',
@@ -808,9 +816,10 @@ describe("stripPlainTextToolCallBlocks", () => {
     expect(stripPlainTextToolCallBlocks(raw)).toBe(raw);
   });
 
-  it("preserves a fenced closed zero-parameter invoke example", () => {
+  it("strips a fenced closed zero-parameter invoke by default and preserves it with the opt-in", () => {
     const raw = ["Example:", "```", '<invoke name="read"></invoke>', "```", "done"].join("\n");
 
-    expect(stripPlainTextToolCallBlocks(raw)).toBe(raw);
+    expect(stripPlainTextToolCallBlocks(raw)).toBe(["Example:", "```", "```", "done"].join("\n"));
+    expect(stripPlainTextToolCallBlocks(raw, { preserveCodeRegions: true })).toBe(raw);
   });
 });
