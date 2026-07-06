@@ -1147,6 +1147,7 @@ describe("handleMessageEnd", () => {
     const ctx = createMessageEndContext({
       warn,
       emitBlockReply,
+      consumeReplyDirectives: vi.fn((text: string) => ({ text })),
     });
 
     void handleMessageEnd(ctx, {

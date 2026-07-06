@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   detectAssistantTranscriptRoleHeaderText,
   escapeAssistantTranscriptRoleHeaders,
+} from "./assistant-transcript-role-headers.js";
+import {
   sanitizeAssistantFinalAnswerText,
   sanitizeAssistantVisibleText,
   sanitizeAssistantVisibleTextWithProfile,

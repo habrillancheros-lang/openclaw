@@ -19,7 +19,7 @@ import {
   parseAssistantTextSignature,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
-import { escapeAssistantTranscriptRoleHeaders } from "../shared/text/assistant-visible-text.js";
+import { escapeAssistantTranscriptRoleHeaders } from "../shared/text/assistant-transcript-role-headers.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
