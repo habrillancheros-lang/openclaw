@@ -31,11 +31,13 @@ const deniedCfg = {
 
 console.log("=== openclaw security audit exposure matrix (programmatic) ===");
 
-for (const [label, cfg] of [
-  ["open group + coding profile", openGroupCodingCfg],
-  ["open DM + tools.allow gateway", openDmGatewayCfg],
-  ["open group + deny gateway/cron", deniedCfg],
-]) {
+const cases = [
+  { label: "open group + coding profile", cfg: openGroupCodingCfg },
+  { label: "open DM + tools.allow gateway", cfg: openDmGatewayCfg },
+  { label: "open group + deny gateway/cron", cfg: deniedCfg },
+];
+
+for (const { label, cfg } of cases) {
   const findings = collectExposureMatrixFindings(cfg);
   const controlPlane = findings.filter(
     (f) => f.checkId === "security.exposure.open_groups_with_control_plane_tools",
