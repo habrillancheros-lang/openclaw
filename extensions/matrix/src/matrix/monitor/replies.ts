@@ -10,6 +10,12 @@ const THINKING_TAG_RE =
 const THINKING_BLOCK_RE =
   /<\s*(?:(?:antml:|mm:)?(?:think(?:ing)?|thought)|antthinking)\b[^<>]*>[\s\S]*?<\s*\/\s*(?:(?:antml:|mm:)?(?:think(?:ing)?|thought)|antthinking)\s*>/gi;
 
+function stripReasoningTags(text: string): string {
+  let result = text.replace(THINKING_BLOCK_RE, "");
+  result = result.replace(THINKING_TAG_RE, "");
+  return result.trim();
+}
+
 function shouldSuppressReasoningReplyText(text?: string): boolean {
   if (typeof text !== "string") {
     return false;
@@ -80,7 +86,7 @@ export async function deliverMatrixReplies(params: {
       : params.replyToMode === "off"
         ? undefined
         : replyToIdRaw;
-    const rawText = reply.text ?? "";
+    const rawText = stripReasoningTags(reply.text ?? "");
     const mediaList = reply.mediaUrls?.length
       ? reply.mediaUrls
       : reply.mediaUrl

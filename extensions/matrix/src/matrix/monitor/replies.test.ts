@@ -231,7 +231,8 @@ describe("deliverMatrixReplies", () => {
 
     expect(sendMessageMatrixMock).toHaveBeenCalledTimes(1);
     expect(sendCall(0)[0]).toBe("room:mm-mixed");
-    expect(sendCall(0)[1]).toContain("Here is the answer");
+    // Reasoning tags stripped from mixed content before sending
+    expect(sendCall(0)[1]).toBe("Here is the answer");
   });
 
   it("still suppresses antml: namespace reasoning (backward compatibility)", async () => {
