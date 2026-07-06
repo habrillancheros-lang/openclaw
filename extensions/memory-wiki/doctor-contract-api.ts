@@ -209,6 +209,10 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       })) {
         const records = await readLegacyMemoryWikiImportRunRecords(vaultRoot);
         if (records.length === 0) {
+          // No valid records to migrate, but the import-runs directory may still
+          // contain malformed or schema-invalid files. Run archive so those files
+          // produce a diagnostic warning instead of being silently left behind.
+          await archiveLegacyImportRunRecords({ vaultRoot, changes, warnings });
           continue;
         }
         const existingRecords = await listMemoryWikiImportRunRecords(vaultRoot, store);
