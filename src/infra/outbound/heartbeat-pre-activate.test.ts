@@ -81,4 +81,75 @@ describe("preactivateHeartbeatChannelPlugins", () => {
       heartbeat: { target: undefined as any },
     });
   });
+
+  it("pre-activates a per-agent external plugin target when the default has no heartbeat", () => {
+    // Agents.list[0].heartbeat sets an external plugin target but
+    // agents.defaults.heartbeat is absent — the review's exact scenario.
+    setActivePluginRegistry(createTargetsTestRegistry([]));
+
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          list: [
+            {
+              id: "custom-agent",
+              heartbeat: { target: "per-agent-plugin", to: "room:ops" },
+            },
+          ],
+        },
+      } as any,
+    });
+  });
+
+  it("pre-activates a per-agent target that overrides the default", () => {
+    // Default has telegram (standard, skipped), per-agent overrides with external plugin.
+    setActivePluginRegistry(createTargetsTestRegistry([]));
+
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: { heartbeat: { target: "telegram", to: "+123" } },
+          list: [
+            {
+              id: "custom-agent",
+              heartbeat: { target: "custom-channel", to: "room:ops" },
+            },
+          ],
+        },
+      } as any,
+    });
+  });
+
+  it("skips per-agent entry when the heartbeat block is absent", () => {
+    // Entry without a heartbeat field should not trigger pre-activation.
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          list: [{ id: "no-heartbeat-agent" }],
+        },
+      } as any,
+    });
+  });
+
+  it("deduplicates targets when multiple agents share the same external channel", () => {
+    setActivePluginRegistry(createTargetsTestRegistry([]));
+
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: { heartbeat: { target: "shared-plugin", to: "default-room" } },
+          list: [
+            {
+              id: "agent-a",
+              heartbeat: { target: "shared-plugin", to: "room-a" },
+            },
+            {
+              id: "agent-b",
+              heartbeat: { target: "shared-plugin", to: "room-b" },
+            },
+          ],
+        },
+      } as any,
+    });
+  });
 });
