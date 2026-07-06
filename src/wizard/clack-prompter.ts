@@ -39,9 +39,11 @@ import { WizardCancelledError, WizardNavigationError } from "./prompts.js";
 
 // Clack-backed WizardPrompter implementation for interactive CLI setup. It
 // converts the generic wizard prompt contract into styled Clack prompts.
-function guardCancel<T>(value: T | symbol): T {
+function guardCancel<T>(value: T | symbol, options?: { signal?: AbortSignal }): T {
   if (isCancel(value)) {
-    cancel(stylePromptTitle("Setup cancelled.") ?? "Setup cancelled.");
+    if (!options?.signal?.aborted) {
+      cancel(stylePromptTitle("Setup cancelled.") ?? "Setup cancelled.");
+    }
     throw new WizardCancelledError();
   }
   return value;
@@ -66,6 +68,17 @@ function resolveNavigationDirection(
 
 function hasPromptNavigation(navigation: WizardPromptNavigation | undefined): boolean {
   return navigation?.canGoBack === true || navigation?.canGoForward === true;
+}
+
+function mergePromptSignals(...signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
+  const activeSignals = signals.filter((signal): signal is AbortSignal => Boolean(signal));
+  if (activeSignals.length === 0) {
+    return undefined;
+  }
+  if (activeSignals.length === 1) {
+    return activeSignals[0];
+  }
+  return AbortSignal.any(activeSignals);
 }
 
 async function withHorizontalCursorActionsDisabled<T>(
@@ -95,9 +108,11 @@ async function withHorizontalCursorActionsDisabled<T>(
 async function runPromptWithNavigation<T>(
   navigation: WizardPromptNavigation | undefined,
   work: (signal: AbortSignal | undefined) => Promise<T | symbol>,
+  options?: { signal?: AbortSignal },
 ): Promise<T> {
   const controller =
     navigation?.canGoBack || navigation?.canGoForward ? new AbortController() : undefined;
+  const signal = mergePromptSignals(controller?.signal, options?.signal);
   let rejectNavigation: ((error: Error) => void) | undefined;
   const onKeypress = (_input: string | undefined, key: KeypressInfo | undefined) => {
     const nextDirection = resolveNavigationDirection(navigation, key);
@@ -110,18 +125,18 @@ async function runPromptWithNavigation<T>(
 
   try {
     if (!controller) {
-      return guardCancel(await work(undefined));
+      return guardCancel(await work(signal), { signal });
     }
 
     const navigationPromise = new Promise<T | symbol>((_, reject) => {
       rejectNavigation = reject;
     });
     process.stdin.on("keypress", onKeypress);
-    const promptPromise = work(controller.signal);
+    const promptPromise = work(signal);
     promptPromise.catch(() => {
       // Navigation may settle first while Clack is still unwinding its prompt.
     });
-    return guardCancel(await Promise.race([promptPromise, navigationPromise]));
+    return guardCancel(await Promise.race([promptPromise, navigationPromise]), { signal });
   } finally {
     if (controller) {
       process.stdin.off("keypress", onKeypress);
@@ -278,42 +293,48 @@ export function createClackPrompter(): WizardPrompter {
         return await withHorizontalCursorActionsDisabled(
           hasPromptNavigation(params.navigation),
           async () =>
-            await runPromptWithNavigation(params.navigation, async (signal) =>
-              params.navigation
-                ? await passwordWithNavigationFooter({
-                    message: stylePromptMessage(params.message),
-                    validate: validate ? (value) => validate(value ?? "") : undefined,
-                    navigation: params.navigation,
-                    signal,
-                  })
-                : await password({
-                    message: stylePromptMessage(params.message),
-                    validate: validate ? (value) => validate(value ?? "") : undefined,
-                    signal,
-                  }),
+            await runPromptWithNavigation(
+              params.navigation,
+              async (signal) =>
+                params.navigation
+                  ? await passwordWithNavigationFooter({
+                      message: stylePromptMessage(params.message),
+                      validate: validate ? (value) => validate(value ?? "") : undefined,
+                      navigation: params.navigation,
+                      signal,
+                    })
+                  : await password({
+                      message: stylePromptMessage(params.message),
+                      validate: validate ? (value) => validate(value ?? "") : undefined,
+                      signal,
+                    }),
+              { signal: params.signal },
             ),
         );
       }
       return await withHorizontalCursorActionsDisabled(
         hasPromptNavigation(params.navigation),
         async () =>
-          await runPromptWithNavigation(params.navigation, async (signal) =>
-            params.navigation
-              ? await textWithNavigationFooter({
-                  message: stylePromptMessage(params.message),
-                  initialValue: params.initialValue,
-                  placeholder: params.placeholder,
-                  validate: validate ? (value) => validate(value ?? "") : undefined,
-                  navigation: params.navigation,
-                  signal,
-                })
-              : await text({
-                  message: stylePromptMessage(params.message),
-                  initialValue: params.initialValue,
-                  placeholder: params.placeholder,
-                  validate: validate ? (value) => validate(value ?? "") : undefined,
-                  signal,
-                }),
+          await runPromptWithNavigation(
+            params.navigation,
+            async (signal) =>
+              params.navigation
+                ? await textWithNavigationFooter({
+                    message: stylePromptMessage(params.message),
+                    initialValue: params.initialValue,
+                    placeholder: params.placeholder,
+                    validate: validate ? (value) => validate(value ?? "") : undefined,
+                    navigation: params.navigation,
+                    signal,
+                  })
+                : await text({
+                    message: stylePromptMessage(params.message),
+                    initialValue: params.initialValue,
+                    placeholder: params.placeholder,
+                    validate: validate ? (value) => validate(value ?? "") : undefined,
+                    signal,
+                  }),
+            { signal: params.signal },
           ),
       );
     },
