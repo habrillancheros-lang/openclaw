@@ -912,6 +912,46 @@ export async function executePreparedCliRun(
         beginGatewayCapture(initialGatewayCaptureKey);
         let observedCliActivity = false;
         const emitLiveEvents = params.executionMode !== "side-question";
+        const emitCliToolCardStart = (event: {
+          toolCallId: string;
+          name: string;
+          args: Record<string, unknown>;
+        }) => {
+          if (!emitLiveEvents) {
+            return;
+          }
+          emitAgentEvent({
+            runId: params.runId,
+            stream: "tool",
+            data: {
+              phase: "start",
+              name: event.name,
+              toolCallId: event.toolCallId,
+              args: sanitizeToolArgs(event.args),
+            },
+          });
+        };
+        const emitCliToolCardResult = (event: {
+          toolCallId: string;
+          name: string;
+          isError: boolean;
+          result?: unknown;
+        }) => {
+          if (!emitLiveEvents) {
+            return;
+          }
+          emitAgentEvent({
+            runId: params.runId,
+            stream: "tool",
+            data: {
+              phase: "result",
+              name: event.name,
+              toolCallId: event.toolCallId,
+              isError: event.isError,
+              result: sanitizeToolResult(event.result),
+            },
+          });
+        };
         const emitCliToolUseStart = (event: {
           toolCallId: string;
           name: string;
@@ -939,19 +979,7 @@ export async function executePreparedCliRun(
               target: extractCliMessagingTarget(context, toolName, event.args),
             });
           }
-          if (!emitLiveEvents) {
-            return;
-          }
-          emitAgentEvent({
-            runId: params.runId,
-            stream: "tool",
-            data: {
-              phase: "start",
-              name: event.name,
-              toolCallId: event.toolCallId,
-              args: sanitizeToolArgs(event.args),
-            },
-          });
+          emitCliToolCardStart(event);
         };
         const emitCliToolResult = (event: {
           toolCallId: string;
@@ -971,20 +999,24 @@ export async function executePreparedCliRun(
               isError: event.isError,
             });
           }
-          if (!emitLiveEvents) {
-            return;
-          }
-          emitAgentEvent({
-            runId: params.runId,
-            stream: "tool",
-            data: {
-              phase: "result",
-              name: event.name,
-              toolCallId: event.toolCallId,
-              isError: event.isError,
-              result: sanitizeToolResult(event.result),
-            },
-          });
+          emitCliToolCardResult(event);
+        };
+        const emitCliDisplayToolUseStart = (event: {
+          toolCallId: string;
+          name: string;
+          args: Record<string, unknown>;
+        }) => {
+          observedCliActivity = true;
+          emitCliToolCardStart(event);
+        };
+        const emitCliDisplayToolResult = (event: {
+          toolCallId: string;
+          name: string;
+          isError: boolean;
+          result?: unknown;
+        }) => {
+          observedCliActivity = true;
+          emitCliToolCardResult(event);
         };
         let commentaryCounter = 0;
         const emitCliCommentaryText = (text: string) => {
@@ -1108,11 +1140,14 @@ export async function executePreparedCliRun(
             ? createCliJsonlStreamingParser({
                 backend,
                 providerId: context.backendResolved.id,
+                parseJsonlEvent: context.backendResolved.parseJsonlEvent,
                 onAssistantDelta: emitCliAssistantDelta,
                 onThinkingDelta: emitCliThinkingDelta,
                 onThinkingProgress: emitCliThinkingProgress,
                 onToolUseStart: emitCliToolUseStart,
                 onToolResult: emitCliToolResult,
+                onDisplayToolUseStart: emitCliDisplayToolUseStart,
+                onDisplayToolResult: emitCliDisplayToolResult,
                 onCommentaryText:
                   emitLiveEvents && context.params.emitCommentaryText
                     ? emitCliCommentaryText
