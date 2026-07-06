@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildStatusText, resolveStatusChannelFeatureLine } from "./status-text.js";
+import { resolveStatusChannelFeatureLine } from "./status-text.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
 function minimalBuildStatusTextParams(
