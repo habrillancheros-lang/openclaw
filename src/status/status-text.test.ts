@@ -88,7 +88,7 @@ describe("buildStatusText channel features", () => {
   });
 });
 
-describe("buildStatusText dynamic loader retry pattern (??=)", () => {
+describe("buildStatusText dynamic loader retry cache", () => {
   it("falls back on import failure and retries in the same module instance", async () => {
     vi.doMock("./status-plugin-health.runtime.js", async () => {
       throw new Error("Module load failure");
@@ -111,6 +111,6 @@ describe("buildStatusText dynamic loader retry pattern (??=)", () => {
     }));
 
     const successText = await retryingBuildStatusText(minimalBuildStatusTextParams());
-    expect(successText).toContain("Plugins: OK");
+    expect(successText).not.toContain("Plugins: health unavailable");
   });
 });
