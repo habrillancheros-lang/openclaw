@@ -94,7 +94,7 @@ openclaw-chat-page {
   gap: 6px;
   padding: 6px 12px;
   margin: 8px auto 0;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1;
   font-family: var(--font-body);
   color: var(--text);
@@ -147,7 +147,7 @@ openclaw-chat-page {
   padding: 0 7px;
   border-radius: var(--radius-full);
   color: currentColor;
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   line-height: 1;
   list-style: none;
   cursor: pointer;
@@ -221,14 +221,14 @@ openclaw-chat-page {
 .context-usage__title,
 .context-usage__section-label {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .context-usage__context-value {
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -283,7 +283,7 @@ openclaw-chat-page {
 
 .context-usage__stats dt {
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--control-ui-text-2xs);
   font-weight: 650;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -293,7 +293,7 @@ openclaw-chat-page {
   margin: 4px 0 0;
   overflow: hidden;
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--control-ui-text-md);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
@@ -304,7 +304,7 @@ openclaw-chat-page {
   margin-top: 12px;
   overflow: hidden;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -330,7 +330,7 @@ openclaw-chat-page {
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: currentColor;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   line-height: 1;
   cursor: pointer;
   transition:
@@ -376,7 +376,7 @@ openclaw-chat-page {
   background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   border-radius: var(--radius-lg);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1.25;
 }
 
@@ -542,7 +542,7 @@ openclaw-chat-page {
   border: none;
   background: rgba(0, 0, 0, 0.7);
   color: #fff;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1;
   cursor: pointer;
   display: flex;
@@ -659,14 +659,14 @@ openclaw-chat-page {
 .chat-assistant-attachment-card__title,
 .chat-assistant-attachment-card__link {
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   text-decoration: none;
   word-break: break-word;
 }
 
 .chat-assistant-attachment-card__reason {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1.4;
 }
 
@@ -690,7 +690,7 @@ openclaw-chat-page {
   width: fit-content;
   max-width: 100%;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
 }
 
 .chat-assistant-attachment-badge {
@@ -729,7 +729,7 @@ openclaw-chat-page {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   color: var(--muted);
 }
 
@@ -1133,7 +1133,7 @@ openclaw-chat-page {
 
 .chat-settings-popover__label {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 650;
   letter-spacing: 0;
   text-transform: uppercase;
@@ -1184,7 +1184,7 @@ openclaw-chat-page {
   min-width: 0;
   overflow: hidden;
   color: currentColor;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 600;
   line-height: 1;
   text-overflow: ellipsis;
@@ -1195,7 +1195,7 @@ openclaw-chat-page {
   display: grid;
   gap: 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 600;
 }
 
@@ -1354,7 +1354,7 @@ openclaw-chat-page {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -1434,7 +1434,7 @@ openclaw-chat-page {
   min-width: 0;
   overflow: hidden;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1444,7 +1444,7 @@ openclaw-chat-page {
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   line-height: 1.45;
   white-space: pre-wrap;
 }
@@ -2192,7 +2192,7 @@ openclaw-chat-page {
   gap: 4px;
   padding: 4px 8px;
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1;
 }
 
@@ -2432,7 +2432,7 @@ openclaw-chat-page {
   border: none;
   background: rgba(0, 0, 0, 0.6);
   color: #fff;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1;
   cursor: pointer;
   display: flex;
@@ -2545,7 +2545,7 @@ openclaw-chat-page {
   background: var(--bg-elevated);
   color: var(--text);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--control-ui-text-md);
   line-height: 1.2;
   cursor: pointer;
   min-width: 0;
@@ -2599,7 +2599,7 @@ openclaw-chat-page {
 .chat-controls__session-notice {
   width: 100%;
   min-height: 16px;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 16px;
   color: var(--muted);
 }
@@ -2665,7 +2665,7 @@ openclaw-chat-page {
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   line-height: 1.35;
   cursor: pointer;
   overflow: hidden;
@@ -2748,7 +2748,7 @@ openclaw-chat-page {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   text-align: left;
   cursor: pointer;
 }
@@ -2811,7 +2811,7 @@ openclaw-chat-page {
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 550;
   text-align: left;
   cursor: pointer;
@@ -2836,7 +2836,7 @@ openclaw-chat-page {
 .chat-controls__provider-icon--fallback {
   border: 1px solid color-mix(in srgb, currentColor 48%, transparent);
   border-radius: var(--radius-sm);
-  font-size: 9px;
+  font-size: calc(9px * var(--control-ui-text-scale));
   font-weight: 700;
   line-height: 1;
 }
@@ -2895,7 +2895,7 @@ openclaw-chat-page {
 .chat-controls__inline-select-section-label {
   padding: 3px 6px 2px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -2929,13 +2929,13 @@ openclaw-chat-page {
 
 .chat-controls__model-option-title {
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 600;
 }
 
 .chat-controls__model-option-provider {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   font-weight: 450;
 }
 
@@ -2972,7 +2972,7 @@ openclaw-chat-page {
   background: none;
   color: var(--muted);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2995,7 +2995,7 @@ openclaw-chat-page {
   padding-right: 8px;
   overflow: hidden;
   color: var(--text-strong);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -3121,7 +3121,7 @@ openclaw-chat-page {
   justify-content: space-between;
   margin: 0 6px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
 }
 
 .chat-controls__reasoning-options {
@@ -3143,7 +3143,7 @@ openclaw-chat-page {
   background: color-mix(in srgb, var(--card) 74%, transparent);
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1;
   cursor: pointer;
 }
@@ -3205,7 +3205,7 @@ openclaw-chat-page {
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--card) 72%, transparent);
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 650;
   line-height: 1;
   text-decoration: none;
@@ -3237,7 +3237,7 @@ openclaw-chat-page {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
 }
 
 /* Controls separator: the visible divider is the background; any glyph content
@@ -3251,7 +3251,7 @@ openclaw-chat-page {
   overflow: hidden;
   background: color-mix(in srgb, var(--border-strong) 72%, transparent);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   line-height: 1;
   font-weight: 300;
   user-select: none;
@@ -3280,7 +3280,7 @@ openclaw-chat-page {
   border-color: color-mix(in srgb, var(--input) 88%, transparent);
   border-radius: var(--radius-lg);
   background-color: color-mix(in srgb, var(--card) 92%, var(--bg-elevated) 8%);
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -3289,7 +3289,7 @@ openclaw-chat-page {
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   padding: 4px 10px;
   background: rgba(255, 255, 255, 0.04);
   border-radius: var(--radius-sm);
@@ -3415,7 +3415,7 @@ openclaw-chat-page {
 
   .chat-controls__provider-option {
     padding-inline: 8px;
-    font-size: 12px;
+    font-size: var(--control-ui-text-sm);
   }
 
   .chat-controls {
@@ -3471,7 +3471,7 @@ openclaw-chat-page {
 }
 
 .agent-chat__welcome h2 {
-  font-size: 20px;
+  font-size: var(--control-ui-text-xl);
   font-weight: 600;
   margin: 0;
   color: var(--foreground);
@@ -3497,7 +3497,7 @@ openclaw-chat-page {
   color: var(--foreground);
   display: grid;
   place-items: center;
-  font-size: 20px;
+  font-size: var(--control-ui-text-xl);
   font-weight: 700;
 }
 
@@ -3518,7 +3518,7 @@ openclaw-chat-page {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   font-weight: 500;
   color: var(--muted);
   background: var(--panel);
@@ -3534,7 +3534,7 @@ openclaw-chat-page {
 }
 
 .agent-chat__hint {
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   color: var(--muted);
   margin: 0;
 }
@@ -3542,7 +3542,7 @@ openclaw-chat-page {
 .agent-chat__hint kbd {
   display: inline-block;
   padding: 1px 6px;
-  font-size: 12px; /* was 11px */
+  font-size: var(--control-ui-text-sm);
   font-family: var(--font-mono);
   background: var(--panel-strong);
   border: 1px solid var(--border);
@@ -3559,7 +3559,7 @@ openclaw-chat-page {
 
 .agent-chat__suggestion {
   min-height: 40px;
-  font-size: 13px;
+  font-size: var(--control-ui-text-compact);
   padding: 8px 16px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);

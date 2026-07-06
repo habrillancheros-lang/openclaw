@@ -68,7 +68,7 @@ openclaw-chat-pane {
   border-radius: 999px;
   background: var(--panel);
   color: var(--text);
-  font-size: 11px;
+  font-size: var(--control-ui-text-xs);
   font-weight: 500;
   white-space: nowrap;
   pointer-events: none;
@@ -136,7 +136,7 @@ openclaw-chat-pane {
   color: var(--text);
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--control-ui-text-sm);
   text-overflow: ellipsis;
 }
 
