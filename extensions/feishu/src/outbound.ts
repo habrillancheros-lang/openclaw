@@ -12,6 +12,7 @@ import {
   renderMessagePresentationFallbackText,
   resolveInteractiveTextFallback,
 } from "openclaw/plugin-sdk/interactive-runtime";
+import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import {
   resolvePayloadMediaUrls,
   sendPayloadMediaSequenceAndFinalize,
@@ -23,6 +24,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { convertMarkdownTables } from "openclaw/plugin-sdk/text-chunking";
 import { resolveFeishuAccount } from "./accounts.js";
 import { createFeishuClient } from "./client.js";
 import { cleanupAmbientCommentTypingReaction } from "./comment-reaction.js";
@@ -37,6 +39,7 @@ import {
 import { chunkTextForOutbound, type ChannelOutboundAdapter } from "./outbound-runtime-api.js";
 import { buildFeishuPresentationCardElements } from "./presentation-card.js";
 import {
+  normalizeFeishuPostMarkdownNewlines,
   resolveFeishuCardTemplate,
   sendCardFeishu,
   sendMarkdownCardFeishu,
@@ -474,6 +477,9 @@ async function sendOutboundText(params: {
   const account = resolveFeishuAccount({ cfg, accountId });
   const renderMode = account.config?.renderMode ?? "auto";
 
+  // Decide card routing on the original text so card content is never
+  // modified by post-md newline normalization. Only the post path below
+  // upgrades single newlines to paragraph breaks for Feishu rendering.
   if (renderMode === "card" || (renderMode === "auto" && shouldUseCard(text))) {
     return sendMarkdownCardFeishu({
       cfg,
@@ -485,12 +491,56 @@ async function sendOutboundText(params: {
     });
   }
 
-  return sendMessageFeishu({ cfg, to, text, accountId, replyToMessageId, replyInThread });
+  // Post-md path: convert markdown tables before normalizing newlines.
+  // Normalization inserts blank lines between consecutive non-empty lines,
+  // which breaks markdown table row contiguity for the converter. Converting
+  // first preserves table structure; then single newlines are upgraded to
+  // paragraph breaks for Feishu post rendering.  sendMessageFeishu will
+  // run convertMarkdownTables again internally, but that is a no-op on
+  // already-converted text.
+  const tableMode = resolveMarkdownTableMode({ cfg, channel: "feishu" });
+  const tableConvertedText = convertMarkdownTables(text, tableMode);
+  const normalizedText = normalizeFeishuPostMarkdownNewlines(tableConvertedText);
+
+  // The outbound chunker measures raw text before expansion, so a chunk
+  // that was within the 4000-character boundary can exceed it after
+  // normalization. Re-chunk expanded text before sending so every post
+  // payload stays inside Feishu's content limit.
+  const postLimit = 4000;
+  if (normalizedText.length <= postLimit) {
+    return sendMessageFeishu({
+      cfg,
+      to,
+      text: normalizedText,
+      accountId,
+      replyToMessageId,
+      replyInThread,
+      alreadyNormalized: true,
+    });
+  }
+
+  const subChunks = chunkTextForOutbound(normalizedText, postLimit);
+  let lastResult: Awaited<ReturnType<typeof sendMessageFeishu>> | undefined;
+  for (const [i, chunk] of subChunks.entries()) {
+    // Only the first subchunk carries the reply target so single-use
+    // implicit reply ids (replyToMode "first") are consumed once per
+    // platform send, matching core sendTextMediaPayload fanout behavior.
+    lastResult = await sendMessageFeishu({
+      cfg,
+      to,
+      text: chunk,
+      accountId,
+      replyToMessageId: i === 0 ? replyToMessageId : undefined,
+      replyInThread: i === 0 ? replyInThread : undefined,
+      alreadyNormalized: true,
+    });
+  }
+  return lastResult!;
 }
 
 export const feishuOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
-  chunker: chunkTextForOutbound,
+  chunker: (text, limit) => chunkTextForOutbound(text, limit),
   chunkerMode: "markdown",
   textChunkLimit: 4000,
   presentationCapabilities: {

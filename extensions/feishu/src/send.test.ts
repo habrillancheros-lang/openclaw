@@ -1,7 +1,11 @@
 // Feishu tests cover send plugin behavior.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClawdbotConfig } from "../runtime-api.js";
-import { buildFeishuPostMessagePayload, buildMarkdownCard } from "./send.js";
+import {
+  buildFeishuPostMessagePayload,
+  buildMarkdownCard,
+  normalizeFeishuPostMarkdownNewlines,
+} from "./send.js";
 
 const {
   mockConvertMarkdownTables,
@@ -104,6 +108,111 @@ describe("buildFeishuPostMessagePayload", () => {
         ],
       },
     });
+  });
+
+  it("upgrades single newlines to paragraph breaks for Feishu md rendering", () => {
+    const payload = buildFeishuPostMessagePayload({
+      messageText: "first line\nsecond line\nthird line",
+    });
+    const element = JSON.parse(payload.content).zh_cn.content[0][0];
+    expect(element.tag).toBe("md");
+    expect(element.text).toBe("first line\n\nsecond line\n\nthird line");
+  });
+
+  it("preserves existing double newlines and code blocks when upgrading newlines", () => {
+    const payload = buildFeishuPostMessagePayload({
+      messageText: [
+        "paragraph one",
+        "",
+        "paragraph two has",
+        "a soft break",
+        "",
+        "```ts",
+        "const x = 1\nconst y = 2",
+        "```",
+        "",
+        "tail with",
+        "soft break",
+      ].join("\n"),
+    });
+    const element = JSON.parse(payload.content).zh_cn.content[0][0];
+    expect(element.text).toBe(
+      [
+        "paragraph one",
+        "",
+        "paragraph two has",
+        "",
+        "a soft break",
+        "",
+        "```ts",
+        "const x = 1\nconst y = 2",
+        "```",
+        "",
+        "tail with",
+        "",
+        "soft break",
+      ].join("\n"),
+    );
+  });
+
+  it("skips normalization when alreadyNormalized is true (pre-chunked text)", () => {
+    const payload = buildFeishuPostMessagePayload({
+      messageText: "line one\nline two\nline three",
+      alreadyNormalized: true,
+    });
+    const element = JSON.parse(payload.content).zh_cn.content[0][0];
+    expect(element.text).toBe("line one\nline two\nline three");
+  });
+
+  it("does not expand code-block newlines in already-normalized chunks split inside a fenced region", () => {
+    // Simulate a sub-chunk that starts mid-code-block — the opening fence
+    // is in a prior chunk so findCodeRegions would not detect this as code.
+    // alreadyNormalized must prevent the second pass from expanding code
+    // newlines to paragraph breaks.
+    const payload = buildFeishuPostMessagePayload({
+      messageText: "code line 1\ncode line 2\ncode line 3",
+      alreadyNormalized: true,
+    });
+    const element = JSON.parse(payload.content).zh_cn.content[0][0];
+    // Without the flag, normalizeFeishuPostMarkdownNewlines would expand
+    // these single newlines to \n\n. With the flag, they stay single.
+    expect(element.text).toBe("code line 1\ncode line 2\ncode line 3");
+  });
+});
+
+describe("normalizeFeishuPostMarkdownNewlines", () => {
+  it("upgrades single newlines to paragraph breaks", () => {
+    expect(normalizeFeishuPostMarkdownNewlines("line one\nline two\nline three")).toBe(
+      "line one\n\nline two\n\nline three",
+    );
+  });
+
+  it("preserves existing double newlines", () => {
+    expect(normalizeFeishuPostMarkdownNewlines("para a\n\npara b")).toBe("para a\n\npara b");
+  });
+
+  it("preserves fenced code block internals", () => {
+    const input = "intro\n```\ncode line 1\ncode line 2\n```\noutro";
+    expect(normalizeFeishuPostMarkdownNewlines(input)).toBe(
+      "intro\n\n```\ncode line 1\ncode line 2\n```\n\noutro",
+    );
+  });
+
+  it("preserves inline code spans", () => {
+    const input = "run `const x = 1\nconst y = 2` now\nmore text";
+    const result = normalizeFeishuPostMarkdownNewlines(input);
+    expect(result).toContain("`const x = 1\nconst y = 2`");
+    expect(result).toBe("run `const x = 1\nconst y = 2` now\n\nmore text");
+  });
+
+  it("does not alter text without newlines", () => {
+    expect(normalizeFeishuPostMarkdownNewlines("plain single line")).toBe("plain single line");
+  });
+
+  it("is idempotent", () => {
+    const once = normalizeFeishuPostMarkdownNewlines("a\nb\n\nc\nd");
+    const twice = normalizeFeishuPostMarkdownNewlines(once);
+    expect(twice).toBe(once);
   });
 });
 
@@ -769,6 +878,32 @@ describe("Feishu card schema config", () => {
     },
   ])("$name uses schema-2.0 width config instead of legacy wide screen mode", ({ build }) => {
     expectSchema2WidthConfig(build());
+  });
+});
+
+describe("Feishu card-mode newline preservation", () => {
+  it("preserves single newlines in markdown card text", () => {
+    const card = buildMarkdownCard("line one\nline two\nline three");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("line one\nline two\nline three");
+  });
+
+  it("preserves single newlines in structured card text", () => {
+    const card = buildStructuredCard("first\nsecond\nthird");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("first\nsecond\nthird");
+  });
+
+  it("keeps existing double newlines unchanged in markdown card text", () => {
+    const card = buildMarkdownCard("para a\n\npara b");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("para a\n\npara b");
+  });
+
+  it("keeps existing double newlines unchanged in structured card text", () => {
+    const card = buildStructuredCard("section 1\n\nsection 2");
+    const elements = card.body as { elements: Array<{ tag: string; content: string }> };
+    expect(elements.elements[0].content).toBe("section 1\n\nsection 2");
   });
 });
 
