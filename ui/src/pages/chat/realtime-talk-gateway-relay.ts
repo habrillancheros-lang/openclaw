@@ -37,6 +37,13 @@ type GatewayRelayEvent = {
   | { type?: "close"; reason?: string }
 );
 
+type DelayedToolResult = {
+  callId: string;
+  result: unknown;
+  options?: { suppressResponse?: boolean; willContinue?: boolean };
+  timer?: ReturnType<typeof window.setTimeout>;
+};
+
 const BARGE_IN_RMS_THRESHOLD = 0.02;
 const BARGE_IN_PEAK_THRESHOLD = 0.08;
 const BARGE_IN_CONSECUTIVE_SPEECH_FRAMES = 2;
@@ -52,6 +59,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
   private readonly outputQueue = new RealtimeTalkPcmOutputQueue();
   private readonly consultAbortControllers = new Map<string, AbortController>();
   private readonly completedToolCalls = new Set<string>();
+  private readonly delayedToolResults = new Set<DelayedToolResult>();
   private cancelRequestedForPlayback = false;
   private speechFramesDuringPlayback = 0;
   private lastRelayError: string | undefined;
@@ -110,6 +118,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     this.inputProcessor = null;
     this.inputSource?.disconnect();
     this.inputSource = null;
+    this.discardDelayedToolResults();
     this.abortConsults();
     this.media?.getTracks().forEach((track) => track.stop());
     this.media = null;
@@ -221,6 +230,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
   private stopOutput(): void {
     this.outputQueue.stop(this.outputContext);
     this.speechFramesDuringPlayback = 0;
+    this.flushDelayedToolResults();
   }
 
   private scheduleMarkAck(): void {
@@ -288,6 +298,27 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     result: unknown,
     options?: { suppressResponse?: boolean; willContinue?: boolean },
   ): void {
+    if (this.closed) {
+      return;
+    }
+    if (this.completedToolCalls.has(callId)) {
+      return;
+    }
+    const shouldAllowProviderResponse =
+      options?.suppressResponse !== true && options?.willContinue !== true;
+    const playbackDelayMs = shouldAllowProviderResponse ? this.outputPlaybackDelayMs() : 0;
+    if (playbackDelayMs > 0) {
+      this.scheduleDelayedToolResult({ callId, result, ...(options ? { options } : {}) });
+      return;
+    }
+    this.sendToolResultNow(callId, result, options);
+  }
+
+  private sendToolResultNow(
+    callId: string,
+    result: unknown,
+    options?: { suppressResponse?: boolean; willContinue?: boolean },
+  ): void {
     if (this.completedToolCalls.has(callId)) {
       return;
     }
@@ -297,6 +328,59 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       result,
       ...(options ? { options } : {}),
     });
+  }
+
+  private outputPlaybackDelayMs(): number {
+    if (!this.outputContext) {
+      return 0;
+    }
+    const currentTime = this.outputContext?.currentTime ?? 0;
+    return Math.max(0, Math.ceil((this.outputQueue.queuedUntil - currentTime) * 1000));
+  }
+
+  private scheduleDelayedToolResult(pending: DelayedToolResult): void {
+    this.delayedToolResults.add(pending);
+    this.rescheduleDelayedToolResult(pending);
+  }
+
+  private rescheduleDelayedToolResult(pending: DelayedToolResult): void {
+    if (this.closed) {
+      this.discardDelayedToolResult(pending);
+      return;
+    }
+    const playbackDelayMs = this.outputPlaybackDelayMs();
+    if (playbackDelayMs > 0) {
+      pending.timer = window.setTimeout(() => {
+        pending.timer = undefined;
+        this.rescheduleDelayedToolResult(pending);
+      }, playbackDelayMs);
+      return;
+    }
+    this.discardDelayedToolResult(pending);
+    this.sendToolResultNow(pending.callId, pending.result, pending.options);
+  }
+
+  private flushDelayedToolResults(): void {
+    for (const pending of [...this.delayedToolResults]) {
+      this.discardDelayedToolResult(pending);
+      if (!this.closed) {
+        this.sendToolResultNow(pending.callId, pending.result, pending.options);
+      }
+    }
+  }
+
+  private discardDelayedToolResults(): void {
+    for (const pending of [...this.delayedToolResults]) {
+      this.discardDelayedToolResult(pending);
+    }
+  }
+
+  private discardDelayedToolResult(pending: DelayedToolResult): void {
+    if (pending.timer !== undefined) {
+      window.clearTimeout(pending.timer);
+      pending.timer = undefined;
+    }
+    this.delayedToolResults.delete(pending);
   }
 
   private completeToolCall(callIdRaw: string | undefined): void {
