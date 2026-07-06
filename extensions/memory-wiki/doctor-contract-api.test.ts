@@ -304,6 +304,66 @@ describe("memory-wiki doctor source sync migration", () => {
     await expect(fs.stat(`${badSchemaPath}.migrated`)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("skips a malformed-only vault without crashing", async () => {
+    const stateDir = await makeTempDir();
+    const vaultRoot = path.join(stateDir, "vault");
+    const malformedPath = resolveLegacyImportRunRecordPath(vaultRoot, "broken");
+    await fs.mkdir(path.dirname(malformedPath), { recursive: true });
+    await fs.writeFile(malformedPath, "{ not json , ");
+
+    const params = migrationParams({ stateDir, vaultRoot });
+    const migration = stateMigrations.find(
+      (entry) => entry.id === "memory-wiki-import-runs-json-to-plugin-state",
+    );
+    if (!migration) {
+      throw new Error("Expected import-run migration");
+    }
+
+    // No valid records -> detect returns null (no legacy state to preview).
+    await expect(migration.detectLegacyState(params)).resolves.toBeNull();
+    // migrate does not throw; malformed file stays in place.
+    await expect(migration.migrateLegacyState(params)).resolves.toBeDefined();
+    await expect(fs.stat(malformedPath)).resolves.toBeDefined();
+  });
+
+  it("skips a schema-invalid-only vault without crashing", async () => {
+    const stateDir = await makeTempDir();
+    const vaultRoot = path.join(stateDir, "vault");
+    const badSchemaPath = resolveLegacyImportRunRecordPath(vaultRoot, "bad");
+    await fs.mkdir(path.dirname(badSchemaPath), { recursive: true });
+    await fs.writeFile(
+      badSchemaPath,
+      JSON.stringify({
+        version: 99,
+        runId: "bad",
+        importType: "chatgpt",
+        exportPath: "/tmp/b",
+        sourcePath: "/tmp/b/conv.json",
+        appliedAt: "2026-04-10T10:00:00.000Z",
+        conversationCount: 1,
+        createdCount: 1,
+        updatedCount: 0,
+        skippedCount: 0,
+        createdPaths: [],
+        updatedPaths: [],
+      }) + "\n",
+    );
+
+    const params = migrationParams({ stateDir, vaultRoot });
+    const migration = stateMigrations.find(
+      (entry) => entry.id === "memory-wiki-import-runs-json-to-plugin-state",
+    );
+    if (!migration) {
+      throw new Error("Expected import-run migration");
+    }
+
+    // No valid records -> detect returns null.
+    await expect(migration.detectLegacyState(params)).resolves.toBeNull();
+    // migrate does not throw; schema-invalid file stays in place.
+    await expect(migration.migrateLegacyState(params)).resolves.toBeDefined();
+    await expect(fs.stat(badSchemaPath)).resolves.toBeDefined();
+  });
+
   it("merges legacy entries with existing plugin state before archiving", async () => {
     const stateDir = await makeTempDir();
     const vaultRoot = path.join(stateDir, "vault");
