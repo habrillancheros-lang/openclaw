@@ -232,15 +232,17 @@ export async function startClickClackGatewayAccount(
       });
       if (!ctx.abortSignal.aborted) {
         await new Promise<void>((resolve) => {
-          const timeout = setTimeout(resolve, account.reconnectMs);
-          ctx.abortSignal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timeout);
-              resolve();
-            },
-            { once: true },
-          );
+          const timeout = setTimeout(() => {
+            removeAbortListener();
+            resolve();
+          }, account.reconnectMs);
+          const abort = () => {
+            clearTimeout(timeout);
+            removeAbortListener();
+            resolve();
+          };
+          const removeAbortListener = () => ctx.abortSignal.removeEventListener("abort", abort);
+          ctx.abortSignal.addEventListener("abort", abort, { once: true });
         });
       }
     }

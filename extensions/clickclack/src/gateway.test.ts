@@ -298,7 +298,11 @@ describe("ClickClack gateway", () => {
     mocks.client.websocket.mockReturnValue(socket);
     const abort = new AbortController();
     const ctx = createGatewayContext(abort.signal);
-    ctx.cfg.channels.clickclack.reconnectMs = 60_000;
+    const clickclack = ctx.cfg.channels?.clickclack;
+    if (!clickclack) {
+      throw new Error("ClickClack channel config missing");
+    }
+    clickclack.reconnectMs = 60_000;
 
     const startTime = Date.now();
     const run = startClickClackGatewayAccount(ctx);

@@ -1,6 +1,7 @@
 // IMessage RPC client tests cover lifecycle edge cases.
 import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
+import type { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IMessageRpcClient } from "./client.js";
 
@@ -12,23 +13,28 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-function createMockChild() {
-  const stdin =
-    new EventEmitter() as unknown as childProcess.ChildProcessWithoutNullStreams["stdin"] & {
-      end: ReturnType<typeof vi.fn>;
-    };
+type MockStdin = EventEmitter & {
+  end: ReturnType<typeof vi.fn>;
+};
+
+type MockChild = EventEmitter & {
+  stdin: MockStdin;
+  stderr: Readable | null;
+  stdout: EventEmitter;
+  killed: boolean;
+  kill: ReturnType<typeof vi.fn>;
+};
+
+function createMockChild(): MockChild {
+  const stdin = new EventEmitter() as MockStdin;
   stdin.end = vi.fn();
 
-  const child = new EventEmitter() as unknown as childProcess.ChildProcessWithoutNullStreams & {
-    stdin: typeof stdin;
-    killed: boolean;
-    kill: ReturnType<typeof vi.fn>;
-  };
+  const child = new EventEmitter() as MockChild;
   child.stdin = stdin;
+  child.stderr = null;
+  child.stdout = new EventEmitter();
   child.killed = false;
   child.kill = vi.fn();
-  child.stderr = null;
-  child.stdout = new EventEmitter() as unknown as typeof child.stdout;
   return child;
 }
 
@@ -74,7 +80,11 @@ describe("IMessageRpcClient.stop", () => {
     expect(child.stdin.end).toHaveBeenCalled();
     expect(child.kill).not.toHaveBeenCalled();
 
-    // The 500ms fallback timer must not keep the event loop alive.
+    // The 500ms fallback timer must be cleared as soon as stop settles, not
+    // left running until it fires.
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Advance time to confirm no timer fires after settlement.
     vi.advanceTimersByTime(600);
     expect(vi.getTimerCount()).toBe(0);
   });
