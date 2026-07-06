@@ -231,8 +231,16 @@ export async function startClickClackGatewayAccount(
         });
       });
       if (!ctx.abortSignal.aborted) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, account.reconnectMs);
+        await new Promise<void>((resolve) => {
+          const timeout = setTimeout(resolve, account.reconnectMs);
+          ctx.abortSignal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timeout);
+              resolve();
+            },
+            { once: true },
+          );
         });
       }
     }
