@@ -2182,6 +2182,32 @@ export async function runCodexAppServerAttempt(
       runAbortController.signal.addEventListener("abort", abortListener, { once: true });
     });
   };
+  const ignoredNotificationWarningKeys = new Set<string>();
+  const warnIgnoredCodexNotificationBeforeDrop = (
+    correlation: ReturnType<typeof describeCodexNotificationCorrelation>,
+  ): void => {
+    if (correlation.method === "turn/completed") {
+      return;
+    }
+    const key = [
+      correlation.method,
+      correlation.threadId ?? "",
+      correlation.turnId ?? "",
+      correlation.nestedTurnThreadId ?? "",
+      correlation.nestedTurnId ?? "",
+    ].join(":");
+    if (ignoredNotificationWarningKeys.has(key)) {
+      return;
+    }
+    ignoredNotificationWarningKeys.add(key);
+    if (correlation.matchesActiveThread) {
+      embeddedAgentLog.warn("codex app-server notification ignored for inactive turn", correlation);
+      return;
+    }
+    embeddedAgentLog.debug("codex app-server notification ignored for other subscribed thread", {
+      ...correlation,
+    });
+  };
   const enqueueNotification = (notification: CodexServerNotification): Promise<void> => {
     const projector = projectorRef.current;
     const turnId = turnIdRef.current;
@@ -2210,6 +2236,7 @@ export async function runCodexAppServerAttempt(
       }
     }
     if (isCodexNotificationOutsideActiveRun(correlation)) {
+      warnIgnoredCodexNotificationBeforeDrop(correlation);
       return Promise.resolve();
     }
     if (!projector || !turnId) {

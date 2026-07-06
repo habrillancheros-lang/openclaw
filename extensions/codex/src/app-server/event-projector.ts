@@ -27,6 +27,7 @@ import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveCodexLocalRuntimeAttribution } from "./local-runtime-attribution.js";
 import {
+  describeCodexNotificationCorrelation,
   readCodexNotificationThreadId,
   readCodexNotificationTurnId,
 } from "./notification-correlation.js";
@@ -214,6 +215,7 @@ export class CodexAppServerEventProjector {
   private guardianReviewCount = 0;
   private completedCompactionCount = 0;
   private latestRateLimits: JsonValue | undefined;
+  private readonly projectionWarningKeys = new Set<string>();
 
   constructor(
     private readonly params: EmbeddedRunAttemptParams,
@@ -307,9 +309,17 @@ export class CodexAppServerEventProjector {
     }
     if (isHookNotificationMethod(notification.method)) {
       if (!this.isHookNotificationForCurrentThread(params)) {
+        this.warnIgnoredNotificationOnce(
+          notification,
+          "codex app-server hook notification ignored for inactive thread",
+        );
         return;
       }
     } else if (!this.isNotificationForTurn(params)) {
+      this.warnIgnoredNotificationOnce(
+        notification,
+        "codex app-server notification ignored for inactive turn",
+      );
       return;
     }
 
@@ -364,6 +374,10 @@ export class CodexAppServerEventProjector {
         this.promptErrorSource = "prompt";
         break;
       default:
+        this.warnIgnoredNotificationOnce(
+          notification,
+          "codex app-server notification ignored with unknown method",
+        );
         break;
     }
   }
@@ -2124,6 +2138,36 @@ export class CodexAppServerEventProjector {
     const turnId = params.turnId;
     return threadId === this.threadId && (turnId === this.turnId || turnId === null);
   }
+
+  private warnIgnoredNotificationOnce(
+    notification: CodexServerNotification,
+    message: string,
+  ): void {
+    const correlation = describeCodexNotificationCorrelation(notification, {
+      threadId: this.threadId,
+      turnId: this.turnId,
+    });
+    this.warnProjectionOnce(
+      [
+        message,
+        correlation.method,
+        correlation.threadId ?? "",
+        correlation.turnId ?? "",
+        correlation.nestedTurnThreadId ?? "",
+        correlation.nestedTurnId ?? "",
+      ].join(":"),
+      message,
+      correlation,
+    );
+  }
+
+  private warnProjectionOnce(messageKey: string, message: string, context: JsonObject): void {
+    if (this.projectionWarningKeys.has(messageKey)) {
+      return;
+    }
+    this.projectionWarningKeys.add(messageKey);
+    embeddedAgentLog.warn(message, context);
+  }
 }
 
 function isHookNotificationMethod(method: string): method is "hook/started" | "hook/completed" {
@@ -2408,8 +2452,13 @@ function itemTitle(item: CodexThreadItem): string {
   }
 }
 
+const unknownItemStatusWarningKeys = new Set<string>();
+
 function itemStatus(item: CodexThreadItem): "completed" | "failed" | "running" | "blocked" {
   const status = readItemString(item, "status");
+  if (status === undefined || status === "completed") {
+    return "completed";
+  }
   if (status === "failed") {
     return "failed";
   }
@@ -2419,7 +2468,21 @@ function itemStatus(item: CodexThreadItem): "completed" | "failed" | "running" |
   if (status === "inProgress" || status === "running") {
     return "running";
   }
-  return "completed";
+  warnUnknownItemStatusOnce(item, status);
+  return "failed";
+}
+
+function warnUnknownItemStatusOnce(item: CodexThreadItem, status: string): void {
+  const key = `${item.type}:${status}`;
+  if (unknownItemStatusWarningKeys.has(key)) {
+    return;
+  }
+  unknownItemStatusWarningKeys.add(key);
+  embeddedAgentLog.warn("codex app-server item reported unknown status", {
+    itemId: item.id,
+    itemType: item.type,
+    status,
+  });
 }
 
 function formatMissingToolResultError(params: { id: string; name: string }): string {

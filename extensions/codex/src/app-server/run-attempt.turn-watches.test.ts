@@ -3435,6 +3435,50 @@ describe("runCodexAppServerAttempt turn watches", () => {
     );
   });
 
+  it("warns once when same-thread stale notifications are dropped before projection", async () => {
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const harness = createStartedThreadHarness();
+    const params = createParams(
+      path.join(tempDir, "session-stale-notification.jsonl"),
+      path.join(tempDir, "workspace-stale-notification"),
+    );
+    params.timeoutMs = 200;
+
+    const run = runCodexAppServerAttempt(params, { turnCompletionIdleTimeoutMs: 50 });
+    await harness.waitForMethod("turn/start");
+
+    const staleNotification: CodexServerNotification = {
+      method: "item/agentMessage/delta",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-stale",
+        itemId: "msg-stale",
+        delta: "ignored",
+      },
+    };
+    await harness.notify(staleNotification);
+    await harness.notify(staleNotification);
+
+    const staleWarnings = warn.mock.calls.filter(
+      ([message, context]) =>
+        message === "codex app-server notification ignored for inactive turn" &&
+        (context as { turnId?: string } | undefined)?.turnId === "turn-stale",
+    );
+    expect(staleWarnings).toHaveLength(1);
+    expect(staleWarnings[0]?.[1]).toMatchObject({
+      method: "item/agentMessage/delta",
+      activeThreadId: "thread-1",
+      activeTurnId: "turn-1",
+      threadId: "thread-1",
+      turnId: "turn-stale",
+      matchesActiveThread: true,
+      matchesActiveTurn: false,
+    });
+
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await expect(run).resolves.toMatchObject({ aborted: false, timedOut: false });
+  });
+
   it("clears the thread binding after a completion-idle timeout so the next turn starts fresh", async () => {
     // Regression for openclaw#89974. The "user interrupted the previous turn on
     // purpose" wording is Codex's generic <turn_aborted> rollout marker, written

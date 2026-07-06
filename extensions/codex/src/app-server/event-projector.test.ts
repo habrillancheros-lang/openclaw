@@ -3608,6 +3608,114 @@ describe("CodexAppServerEventProjector", () => {
     expect(toolResult.isError).toBe(true);
   });
 
+  it("marks unknown Codex-native item statuses as failed", async () => {
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const onAgentEvent = vi.fn();
+    const projector = await createProjector({ ...(await createParams()), onAgentEvent });
+
+    await projector.handleNotification(
+      forCurrentTurn("item/completed", {
+        item: {
+          type: "commandExecution",
+          id: "cmd-paused-by-protocol",
+          command: "pnpm test extensions/codex",
+          cwd: "/workspace",
+          processId: null,
+          source: "agent",
+          status: "pausedByProtocol",
+          commandActions: [],
+          aggregatedOutput: null,
+          exitCode: null,
+          durationMs: null,
+        },
+      }),
+    );
+
+    const itemEnd = findAgentEvent(onAgentEvent, {
+      stream: "item",
+      phase: "end",
+      itemId: "cmd-paused-by-protocol",
+    }).data;
+    expect(itemEnd.status).toBe("failed");
+    const toolResult = findAgentEvent(onAgentEvent, {
+      stream: "tool",
+      phase: "result",
+      itemId: "cmd-paused-by-protocol",
+      name: "bash",
+    }).data;
+    expect(toolResult.status).toBe("failed");
+    expect(toolResult.isError).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      "codex app-server item reported unknown status",
+      expect.objectContaining({
+        itemId: "cmd-paused-by-protocol",
+        itemType: "commandExecution",
+        status: "pausedByProtocol",
+      }),
+    );
+  });
+
+  it("warns once when dropping notifications outside the active turn", async () => {
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const projector = await createProjector();
+    const staleNotification = {
+      method: "item/agentMessage/delta",
+      params: {
+        threadId: THREAD_ID,
+        turnId: "turn-stale",
+        itemId: "msg-stale",
+        delta: "ignored",
+      },
+    } as ProjectorNotification;
+
+    await projector.handleNotification(staleNotification);
+    await projector.handleNotification(staleNotification);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      "codex app-server notification ignored for inactive turn",
+      expect.objectContaining({
+        method: "item/agentMessage/delta",
+        activeThreadId: THREAD_ID,
+        activeTurnId: TURN_ID,
+        threadId: THREAD_ID,
+        turnId: "turn-stale",
+        matchesActiveThread: true,
+        matchesActiveTurn: false,
+      }),
+    );
+  });
+
+  it("warns once when ignoring an unknown notification method", async () => {
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const projector = await createProjector();
+    const futureNotification = {
+      method: "item/futureStatus/updated",
+      params: {
+        threadId: THREAD_ID,
+        turnId: TURN_ID,
+        itemId: "future-1",
+      },
+    } as ProjectorNotification;
+
+    await projector.handleNotification(futureNotification);
+    await projector.handleNotification(futureNotification);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      "codex app-server notification ignored with unknown method",
+      expect.objectContaining({
+        method: "item/futureStatus/updated",
+        activeThreadId: THREAD_ID,
+        activeTurnId: TURN_ID,
+        threadId: THREAD_ID,
+        turnId: TURN_ID,
+        matchesActiveThread: true,
+        matchesActiveTurn: true,
+      }),
+    );
+  });
+
   it("leaves Codex dynamic tool item progress to item/tool/call normalization", async () => {
     const onAgentEvent = vi.fn();
     const projector = await createProjector({ ...(await createParams()), onAgentEvent });
