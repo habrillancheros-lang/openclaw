@@ -785,16 +785,17 @@ describe("resolveSessionDeliveryTarget", () => {
 
     expect(resolved.channel).toBe("forum");
     expect(resolved.to).toBe("room:ops");
-    // Heartbeat must not trigger bootstrap: allowBootstrap + allowBundledFallback are off.
+    // target: "last" is session-derived — pre-activation cannot cover it,
+    // so the hot path keeps the guarded bootstrap fallback.
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "forum",
       cfg: {},
-      allowBootstrap: false,
+      allowBootstrap: true,
       allowBundledFallback: false,
     });
   });
 
-  it("does not bypass target policy for registry-resolved plugin-channel heartbeat routes", () => {
+  it("keeps guarded bootstrap for session-derived target:last with invalid targets", () => {
     const forum = createForumTargetTestPlugin();
     setActivePluginRegistry(createTargetsTestRegistry([forum]));
 
@@ -816,12 +817,12 @@ describe("resolveSessionDeliveryTarget", () => {
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "forum",
       cfg: {},
-      allowBootstrap: false,
+      allowBootstrap: true,
       allowBundledFallback: false,
     });
   });
 
-  it("does not bypass account validation for registry-resolved plugin-channel heartbeat routes", () => {
+  it("keeps guarded bootstrap for session-derived target:last with missing accounts", () => {
     const forum = createForumTargetTestPlugin();
     const forumWithAccounts = {
       ...forum,
@@ -851,7 +852,7 @@ describe("resolveSessionDeliveryTarget", () => {
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "forum",
       cfg: {},
-      allowBootstrap: false,
+      allowBootstrap: true,
       allowBundledFallback: false,
     });
   });
@@ -875,6 +876,54 @@ describe("resolveSessionDeliveryTarget", () => {
     expect(resolved.channel).toBe("none");
     expect(resolved.reason).toBe("no-target");
     expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+  });
+
+  it("preserves bootstrap for session-derived target:last routes", () => {
+    const forum = createForumTargetTestPlugin();
+    setActivePluginRegistry(createTargetsTestRegistry([forum]));
+
+    resolveHeartbeatDeliveryTarget({
+      cfg: {},
+      entry: {
+        sessionId: "sess-heartbeat-last-external",
+        updatedAt: 1,
+        lastChannel: "forum",
+        lastTo: "room:ops",
+      },
+      heartbeat: {
+        target: "last",
+      },
+    });
+
+    // target: "last" is session-derived — pre-activation cannot cover it,
+    // so the hot path must keep bootstrap for external plugin channels.
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "forum", allowBootstrap: true }),
+    );
+  });
+
+  it("preserves bootstrap for session-derived target:last in session-route resolution", async () => {
+    const forum = createForumTargetTestPlugin();
+    setActivePluginRegistry(createTargetsTestRegistry([forum]));
+
+    await resolveHeartbeatDeliveryTargetWithSessionRoute({
+      cfg: {},
+      agentId: "main",
+      entry: {
+        sessionId: "sess-heartbeat-last-route-external",
+        updatedAt: 1,
+        lastChannel: "forum",
+        lastTo: "room:ops",
+      },
+      heartbeat: {
+        target: "last",
+      },
+    });
+
+    // Session-route resolution must also preserve bootstrap for dynamic targets.
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: "forum", allowBootstrap: true }),
+    );
   });
 
   it("resolves explicit heartbeat plugin targets through the outbound session route", async () => {

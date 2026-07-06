@@ -202,14 +202,19 @@ export function resolveHeartbeatDeliveryTarget(params: {
   }
 
   // Resolve the channel plugin for account validation, policy checks, and
-  // allow-from comparison. Do not trigger bootstrap on the heartbeat hot path.
+  // allow-from comparison. Explicitly configured targets are pre-activated at
+  // startup and must not trigger bootstrap on the hot path. Session-derived
+  // targets (target: "last" or implicit last from turn source) cannot be
+  // pre-activated because the concrete channel depends on session state, so
+  // keep the guarded bootstrap for those routes.
+  const isSessionDerived = target === "last";
   const plugin =
     preparedExplicitPlugin ??
     resolveOutboundChannelPlugin({
       channel: resolvedTarget.channel,
       cfg,
-      allowBootstrap: false,
-      allowBundledFallback: false,
+      allowBootstrap: isSessionDerived,
+      allowBundledFallback: !isSessionDerived,
     });
 
   if (heartbeatAccountId) {
@@ -341,12 +346,17 @@ export async function resolveHeartbeatDeliveryTargetWithSessionRoute(params: {
     return delivery;
   }
   const deliveryTo = delivery.to;
-  // Session-route resolution must not trigger plugin bootstrap on the wake path.
+  // Session-route resolution must not trigger plugin bootstrap on the wake path
+  // for explicitly configured targets (pre-activated at startup). Session-derived
+  // targets cannot be pre-activated, so keep the guarded fallback for them.
+  const isSessionDerivedRoute =
+    heartbeat?.target === "last" ||
+    (heartbeat?.target === undefined && params.turnSource?.channel != null);
   const plugin = resolveOutboundChannelPlugin({
     channel: delivery.channel,
     cfg: params.cfg,
-    allowBootstrap: false,
-    allowBundledFallback: false,
+    allowBootstrap: isSessionDerivedRoute,
+    allowBundledFallback: !isSessionDerivedRoute,
   });
   const resolveSessionRoute = plugin?.messaging?.resolveOutboundSessionRoute;
   if (!resolveSessionRoute && !plugin?.messaging?.targetResolver) {
