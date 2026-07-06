@@ -1584,6 +1584,7 @@ export async function runCodexAppServerAttempt(
       startupAuthProfileId,
       startupAuthAccountCacheKey,
       startupEnvApiKeyCacheKey,
+      authProfileStore: params.authProfileStore,
       agentDir,
       config: params.config,
       buildAttemptParams: buildActiveRunAttemptParams,
@@ -2392,6 +2393,7 @@ export async function runCodexAppServerAttempt(
         return refreshCodexAppServerAuthTokens({
           agentDir,
           authProfileId: startupAuthProfileId,
+          authProfileStore: params.authProfileStore,
           config: params.config,
         });
       }

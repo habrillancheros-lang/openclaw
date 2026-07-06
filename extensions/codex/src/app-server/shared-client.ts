@@ -2,6 +2,7 @@
  * Owns shared and isolated Codex app-server client startup, auth application,
  * lease tracking, and teardown.
  */
+import { createHash } from "node:crypto";
 import { resolveDefaultAgentDir, type AuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
 import {
   applyCodexAppServerAuthProfile,
@@ -109,15 +110,14 @@ type CodexAppServerClientOptions = {
   startOptions?: CodexAppServerStartOptions;
   timeoutMs?: number;
   authProfileId?: string | null;
+  authProfileStore?: AuthProfileStore;
   agentDir?: string;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
   onStartedClient?: (client: CodexAppServerClient) => void;
   abandonSignal?: AbortSignal;
 };
 
-type IsolatedCodexAppServerClientOptions = CodexAppServerClientOptions & {
-  authProfileStore?: AuthProfileStore;
-};
+type IsolatedCodexAppServerClientOptions = CodexAppServerClientOptions;
 
 type ResolvedCodexAppServerClientStartContext = {
   agentDir: string;
@@ -128,7 +128,7 @@ type ResolvedCodexAppServerClientStartContext = {
 };
 
 async function resolveCodexAppServerClientStartContext(
-  options?: IsolatedCodexAppServerClientOptions,
+  options?: CodexAppServerClientOptions,
 ): Promise<ResolvedCodexAppServerClientStartContext> {
   const agentDir = options?.agentDir ?? resolveDefaultAgentDir(options?.config ?? {});
   const requestedStartOptions =
@@ -213,15 +213,19 @@ async function acquireSharedCodexAppServerClient(
   options?: CodexAppServerClientOptions,
   leaseOptions?: { leased: true },
 ): Promise<{ client: CodexAppServerClient; release?: () => void }> {
-  const { agentDir, usesNativeAuth, authProfileId, startOptions } =
+  const { agentDir, usesNativeAuth, authProfileId, authProfileStore, startOptions } =
     await resolveCodexAppServerClientStartContext(options);
   const fallbackApiKeyCacheKey = authProfileId
     ? undefined
     : resolveCodexAppServerFallbackApiKeyCacheKey({ startOptions });
+  const authProfileStoreCacheKey = usesNativeAuth
+    ? undefined
+    : resolveScopedAuthProfileStoreCacheKey(authProfileStore);
   const key = codexAppServerStartOptionsKey(startOptions, {
     authProfileId,
     agentDir: usesNativeAuth ? undefined : agentDir,
     fallbackApiKeyCacheKey,
+    authProfileStoreCacheKey,
   });
   const state = getSharedCodexAppServerClientState();
   const entry = getOrCreateSharedClientEntry(state, key);
@@ -247,6 +251,7 @@ async function acquireSharedCodexAppServerClient(
         startOptions,
         agentDir,
         authProfileId: usesNativeAuth ? null : authProfileId,
+        authProfileStore,
         config: options?.config,
         onStartedClient: (startedClient) => {
           entry.client = startedClient;
@@ -280,6 +285,34 @@ async function acquireSharedCodexAppServerClient(
     cleanupAbandonSignal?.();
     releasePendingAcquire();
   }
+}
+
+function resolveScopedAuthProfileStoreCacheKey(
+  authProfileStore: AuthProfileStore | undefined,
+): string | undefined {
+  if (!authProfileStore || Object.keys(authProfileStore.profiles).length === 0) {
+    return undefined;
+  }
+  return `scoped-auth-store:${createHash("sha256")
+    .update(stableStringifyAuthProfileStoreValue(authProfileStore))
+    .digest("hex")}`;
+}
+
+function stableStringifyAuthProfileStoreValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return String(value);
+  }
+  if (typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringifyAuthProfileStoreValue(item)).join(",")}]`;
+  }
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record)
+    .toSorted()
+    .map((key) => `${JSON.stringify(key)}:${stableStringifyAuthProfileStoreValue(record[key])}`)
+    .join(",")}}`;
 }
 
 /** Starts a non-shared Codex app-server client owned entirely by the caller. */
