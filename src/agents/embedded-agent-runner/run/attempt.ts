@@ -407,6 +407,7 @@ import {
   shouldInjectHeartbeatPrompt,
 } from "./attempt.prompt-helpers.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "./attempt.queue-message.js";
+import { releaseRetainedSessionLockWithTimeout } from "./attempt.release-lock-timeout.js";
 import {
   resolveAttemptStreamAuthProfileId,
   resolveAttemptToolPolicyMessageProvider,
@@ -5889,7 +5890,18 @@ export async function runEmbeddedAttempt(
       }
     }
     try {
-      await releaseRetainedSessionLock?.();
+      if (releaseRetainedSessionLock) {
+        const LOCK_RELEASE_TIMEOUT_MS = 30_000;
+        const releaseResult = await releaseRetainedSessionLockWithTimeout({
+          releaseRetainedSessionLock,
+          timeoutMs: LOCK_RELEASE_TIMEOUT_MS,
+        });
+        if (releaseResult === "timeout") {
+          log.error(
+            `session lock release timed out after ${LOCK_RELEASE_TIMEOUT_MS}ms on attempt teardown: runId=${params.runId}; lock remains governed by its configured maxHoldMs watchdog`,
+          );
+        }
+      }
     } catch (releaseErr) {
       log.error(
         `failed to release retained session lock on attempt teardown: runId=${params.runId} ${String(releaseErr)}`,
