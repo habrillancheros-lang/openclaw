@@ -231,6 +231,74 @@ describe("security audit trust model findings", () => {
           ).toBe(false);
         },
       },
+      {
+        name: "flags open groupPolicy when gateway/cron control-plane tools are exposed",
+        cfg: {
+          channels: { whatsapp: { groupPolicy: "open" } },
+          tools: { elevated: { enabled: false }, profile: "coding" },
+        } satisfies OpenClawConfig,
+        assert: (findings: ReturnType<typeof audit>) => {
+          const finding = findings.find(
+            (entry) => entry.checkId === "security.exposure.open_groups_with_control_plane_tools",
+          );
+          expect(finding?.severity).toBe("critical");
+          expect(finding?.detail).toContain("channels.whatsapp.groupPolicy");
+          expect(finding?.detail).toContain("controlPlane=[cron]");
+          expect(finding?.detail).not.toContain("controlPlane=[gateway, cron]");
+        },
+      },
+      {
+        name: "flags open dmPolicy when gateway is explicitly allowed",
+        cfg: {
+          channels: { slack: { dmPolicy: "open" } },
+          tools: {
+            elevated: { enabled: false },
+            allow: ["gateway"],
+          },
+        } satisfies OpenClawConfig,
+        assert: (findings: ReturnType<typeof audit>) => {
+          const finding = findings.find(
+            (entry) => entry.checkId === "security.exposure.open_groups_with_control_plane_tools",
+          );
+          expect(finding?.severity).toBe("critical");
+          expect(finding?.detail).toContain("channels.slack.dmPolicy");
+          expect(finding?.detail).toContain("controlPlane=[gateway]");
+        },
+      },
+      {
+        name: "does not flag control-plane exposure for open groups when gateway and cron are denied",
+        cfg: {
+          channels: { whatsapp: { groupPolicy: "open" } },
+          tools: {
+            elevated: { enabled: false },
+            profile: "coding",
+            deny: ["gateway", "cron"],
+          },
+        } satisfies OpenClawConfig,
+        assert: (findings: ReturnType<typeof audit>) => {
+          expect(
+            findings.some(
+              (finding) =>
+                finding.checkId === "security.exposure.open_groups_with_control_plane_tools",
+            ),
+          ).toBe(false);
+        },
+      },
+      {
+        name: "does not flag control-plane exposure when inbound policy is not open",
+        cfg: {
+          channels: { whatsapp: { groupPolicy: "allowlist" } },
+          tools: { elevated: { enabled: false }, profile: "coding" },
+        } satisfies OpenClawConfig,
+        assert: (findings: ReturnType<typeof audit>) => {
+          expect(
+            findings.some(
+              (finding) =>
+                finding.checkId === "security.exposure.open_groups_with_control_plane_tools",
+            ),
+          ).toBe(false);
+        },
+      },
     ] as const;
 
     for (const testCase of cases) {
