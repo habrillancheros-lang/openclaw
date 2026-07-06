@@ -1,60 +1,69 @@
 // Tests for heartbeat plugin pre-activation at gateway startup.
-import { describe, it, vi, beforeEach } from "vitest";
-import { setActivePluginRegistry } from "../../plugins/runtime.js";
-import { resetOutboundChannelBootstrapStateForTests } from "./channel-bootstrap.runtime.js";
-import { resetOutboundChannelResolutionStateForTest } from "./channel-resolution.js";
+import { describe, it, vi, beforeEach, expect } from "vitest";
 import { preactivateHeartbeatChannelPlugins } from "./heartbeat-pre-activate.js";
-import { createTargetsTestRegistry } from "./targets.test-helpers.js";
+
+const mocks = vi.hoisted(() => ({
+  normalizeDeliverableOutboundChannel: vi.fn(),
+  resolveOutboundChannelPlugin: vi.fn(),
+}));
+
+vi.mock("./channel-resolution.js", () => ({
+  normalizeDeliverableOutboundChannel: mocks.normalizeDeliverableOutboundChannel,
+  resolveOutboundChannelPlugin: mocks.resolveOutboundChannelPlugin,
+}));
 
 describe("preactivateHeartbeatChannelPlugins", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    resetOutboundChannelResolutionStateForTest();
-    resetOutboundChannelBootstrapStateForTests();
+    // Standard deliverable channels return their normalized id; external
+    // plugin channels return undefined (not in the bundled catalog).
+    mocks.normalizeDeliverableOutboundChannel.mockImplementation((value?: string | null) => {
+      const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
+      return ["telegram", "discord", "whatsapp"].includes(String(normalized))
+        ? normalized
+        : undefined;
+    });
+    mocks.resolveOutboundChannelPlugin.mockReturnValue(undefined);
   });
 
-  it("returns early for target: none", () => {
-    // Should not throw or resolve any plugin
+  it("does not resolve any plugin for target: none", () => {
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: { defaults: { heartbeat: { target: "none" } } },
       } as any,
     });
-    // No assertion needed — the function returns without side effects
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
-  it("returns early for target: last", () => {
+  it("does not resolve any plugin for target: last", () => {
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: { defaults: { heartbeat: { target: "last" } } },
       } as any,
     });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
-  it("returns early when no heartbeat config is present", () => {
+  it("does not resolve any plugin when no heartbeat config is present", () => {
     preactivateHeartbeatChannelPlugins({
       cfg: { agents: { defaults: {} } } as any,
     });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
-  it("returns early for a standard deliverable channel target", () => {
-    // Standard channels like telegram are recognized by normalizeDeliverableOutboundChannel
-    // and don't need pre-activation — they're in the bundled catalog.
+  it("does not resolve plugin for a standard deliverable channel target", () => {
     preactivateHeartbeatChannelPlugins({
       cfg: {
-        agents: { defaults: { heartbeat: { target: "telegram", to: "+123" } } },
+        agents: {
+          defaults: { heartbeat: { target: "telegram", to: "+123" } },
+        },
       } as any,
     });
+    // Standard channels are in the bundled catalog — no bootstrap needed.
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
-  it("resolves a non-standard channel through bootstrap when plugin is not yet active", () => {
-    // Empty registry simulates a plugin that hasn't been loaded yet.
-    // Pre-activation calls resolveOutboundChannelPlugin with allowBootstrap: true,
-    // which tries to load the plugin from disk via resolveRuntimePluginRegistry.
-    // In test env without real plugins, the resolve is best-effort; the function
-    // must not throw.
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-
+  it("resolves an external plugin target with allowBootstrap: true", () => {
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: {
@@ -64,14 +73,24 @@ describe("preactivateHeartbeatChannelPlugins", () => {
         },
       } as any,
     });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "external-channel",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
   });
 
   it("pre-activates when heartbeat is passed directly instead of from config", () => {
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-
     preactivateHeartbeatChannelPlugins({
       cfg: {} as any,
       heartbeat: { target: "plugin-channel", to: "room:ops" },
+    });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "plugin-channel",
+      cfg: expect.anything(),
+      allowBootstrap: true,
     });
   });
 
@@ -80,13 +99,10 @@ describe("preactivateHeartbeatChannelPlugins", () => {
       cfg: { agents: { defaults: {} } } as any,
       heartbeat: { target: undefined as any },
     });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
   it("pre-activates a per-agent external plugin target when the default has no heartbeat", () => {
-    // Agents.list[0].heartbeat sets an external plugin target but
-    // agents.defaults.heartbeat is absent — the review's exact scenario.
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: {
@@ -99,12 +115,16 @@ describe("preactivateHeartbeatChannelPlugins", () => {
         },
       } as any,
     });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "per-agent-plugin",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
   });
 
   it("pre-activates a per-agent target that overrides the default", () => {
-    // Default has telegram (standard, skipped), per-agent overrides with external plugin.
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-
+    // Default has telegram (standard, skipped), per-agent overrides with external.
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: {
@@ -118,10 +138,15 @@ describe("preactivateHeartbeatChannelPlugins", () => {
         },
       } as any,
     });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "custom-channel",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
   });
 
   it("skips per-agent entry when the heartbeat block is absent", () => {
-    // Entry without a heartbeat field should not trigger pre-activation.
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: {
@@ -129,15 +154,16 @@ describe("preactivateHeartbeatChannelPlugins", () => {
         },
       } as any,
     });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
   it("deduplicates targets when multiple agents share the same external channel", () => {
-    setActivePluginRegistry(createTargetsTestRegistry([]));
-
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: {
-          defaults: { heartbeat: { target: "shared-plugin", to: "default-room" } },
+          defaults: {
+            heartbeat: { target: "shared-plugin", to: "default-room" },
+          },
           list: [
             {
               id: "agent-a",
@@ -151,5 +177,49 @@ describe("preactivateHeartbeatChannelPlugins", () => {
         },
       } as any,
     });
+    // Three config entries share the same external channel — one resolve call.
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "shared-plugin",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
+  });
+
+  it("pre-activates distinct external targets from defaults and per-agent configs", () => {
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: {
+            heartbeat: { target: "plugin-a", to: "default-room" },
+          },
+          list: [
+            {
+              id: "agent-1",
+              heartbeat: { target: "plugin-b", to: "room-b" },
+            },
+          ],
+        },
+      } as any,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(2);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "plugin-a",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "plugin-b",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
+  });
+
+  it("does not pre-activate standard channels with a heartbeat override", () => {
+    preactivateHeartbeatChannelPlugins({
+      cfg: {} as any,
+      heartbeat: { target: "discord", to: "channel:general" },
+    });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 });

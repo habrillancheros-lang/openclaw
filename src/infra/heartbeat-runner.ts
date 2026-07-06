@@ -148,6 +148,7 @@ import {
   setHeartbeatWakeHandler,
 } from "./heartbeat-wake.js";
 import type { OutboundSendDeps } from "./outbound/deliver.js";
+import { preactivateHeartbeatChannelPlugins } from "./outbound/heartbeat-pre-activate.js";
 import { resolveAgentOutboundIdentity } from "./outbound/identity.js";
 import { buildOutboundSessionContext } from "./outbound/session-context.js";
 import {
@@ -2476,6 +2477,10 @@ export function startHeartbeatRunner(opts: {
     if (state.stopped) {
       return;
     }
+    // Pre-activate heartbeat plugin channels so the hot path can skip
+    // bootstrap for explicitly configured external targets. Startup covers
+    // the initial config; this call covers hot reload and config updates.
+    preactivateHeartbeatChannelPlugins({ cfg });
     const now = Date.now();
     const prevAgents = state.agents;
     const prevEnabled = prevAgents.size > 0;
@@ -2573,6 +2578,13 @@ export function startHeartbeatRunner(opts: {
     const startedAt = Date.now();
     const now = startedAt;
     const wakeConfig = readCurrentConfig();
+    // Explicit heartbeat overrides (e.g. cron/manual wakes) can name an
+    // external plugin target that was not part of the startup or hot-reload
+    // config scan. Pre-activate it now so the hot-path no-bootstrap resolver
+    // can find the plugin without a full registry scan on the wake tick.
+    if (requestedHeartbeat) {
+      preactivateHeartbeatChannelPlugins({ cfg: wakeConfig, heartbeat: requestedHeartbeat });
+    }
     let ran = false;
     // Track retryable busy skips so we can skip re-arm in finally — the wake
     // layer handles retry for this case (DEFAULT_RETRY_MS = 1 s).

@@ -101,6 +101,12 @@ export function resolveHeartbeatDeliveryTarget(params: {
   entry?: SessionEntry;
   heartbeat?: AgentDefaultsConfig["heartbeat"];
   turnSource?: DeliveryContext;
+  /** When true, allow plugin bootstrap for explicitly configured external
+   *  targets. Defaults to false because the wake hot path must not trigger
+   *  a full plugin registry scan. Diagnostic paths (doctor) that run
+   *  outside the wake loop should pass true so they can resolve external
+   *  plugin targets without prior preactivation. */
+  allowBootstrap?: boolean;
 }): OutboundTarget {
   const { cfg, entry } = params;
   const heartbeat = params.heartbeat ?? cfg.agents?.defaults?.heartbeat;
@@ -117,14 +123,15 @@ export function resolveHeartbeatDeliveryTarget(params: {
     } else {
       const explicitTo = heartbeat?.to?.trim();
       if (explicitTo) {
-        // Heartbeats must not trigger plugin bootstrap on the wake hot path.
-        // Plugin metadata is stable while the gateway runs; changes require
-        // restart. A bootstrap here would call resolveRuntimePluginRegistry
-        // which scans all installed plugins (~60s), blocking the wake loop.
+        // The wake hot path must not trigger plugin bootstrap because it
+        // would call resolveRuntimePluginRegistry which scans all installed
+        // plugins (~60s), blocking the wake loop. Diagnostic paths (doctor)
+        // pass allowBootstrap: true to resolve external plugin targets
+        // without prior preactivation.
         preparedExplicitPlugin = resolveOutboundChannelPlugin({
           channel: rawTarget,
           cfg,
-          allowBootstrap: false,
+          allowBootstrap: params.allowBootstrap === true,
           allowBundledFallback: false,
         });
         if (preparedExplicitPlugin) {
