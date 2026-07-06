@@ -991,9 +991,19 @@ export async function startTelegramWebhook(opts: {
     }
   };
   if (opts.abortSignal?.aborted) {
-    void shutdown();
+    shutdown().catch((err: unknown) => {
+      runtime.error?.(`webhook shutdown failed: ${formatErrorMessage(err)}`);
+    });
   } else if (opts.abortSignal) {
-    opts.abortSignal.addEventListener("abort", () => void shutdown(), { once: true });
+    opts.abortSignal.addEventListener(
+      "abort",
+      () => {
+        shutdown().catch((err: unknown) => {
+          runtime.error?.(`webhook shutdown failed: ${formatErrorMessage(err)}`);
+        });
+      },
+      { once: true },
+    );
   }
 
   const advertiseWebhook = async (): Promise<void> => {
