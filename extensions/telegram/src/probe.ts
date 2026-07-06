@@ -89,7 +89,7 @@ function setCachedProbeTransport(
     if (oldestKey !== undefined) {
       const oldestTransport = probeTransportCache.get(oldestKey);
       probeTransportCache.delete(oldestKey);
-      void oldestTransport?.close();
+      Promise.resolve(oldestTransport?.close()).catch(() => undefined);
     }
   }
   return transport;
