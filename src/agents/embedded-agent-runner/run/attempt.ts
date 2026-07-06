@@ -371,6 +371,7 @@ import { createEmbeddedAgentSessionWithResourceLoader } from "./attempt-session.
 import {
   createEmbeddedRunStageTracker,
   formatEmbeddedRunStageSummary,
+  measureBootstrapSubstage,
   shouldWarnEmbeddedRunStageSummary,
 } from "./attempt-stage-timing.js";
 import { buildAttemptSystemPrompt } from "./attempt-system-prompt.js";
@@ -1487,10 +1488,9 @@ export async function runEmbeddedAttempt(
         durationMs: Math.max(0, durationMs),
       });
     };
-    const resolveBootstrapRouting = (bootstrapFiles?: readonly WorkspaceBootstrapFile[]) => {
-      const startedAt = performance.now();
-      try {
-        return resolveWorkspaceBootstrapRouting({
+    const resolveBootstrapRouting = (bootstrapFiles?: readonly WorkspaceBootstrapFile[]) =>
+      measureBootstrapSubstage(recordBootstrapContextSubstage, "bootstrap-routing", () =>
+        resolveWorkspaceBootstrapRouting({
           isWorkspaceBootstrapPending,
           bootstrapFiles,
           bootstrapContextRunKind: params.bootstrapContextRunKind,
@@ -1501,11 +1501,8 @@ export async function runEmbeddedAttempt(
           effectiveWorkspace,
           resolvedWorkspace,
           hasBootstrapFileAccess: bootstrapHasFileAccess,
-        });
-      } finally {
-        recordBootstrapContextSubstage("bootstrap-routing", performance.now() - startedAt);
-      }
-    };
+        }),
+      );
     const resolveBootstrapFilesForAttempt = () =>
       resolveBootstrapFilesForRunWithTiming({
         workspaceDir: resolvedWorkspace,
@@ -1523,14 +1520,9 @@ export async function runEmbeddedAttempt(
       contextInjectionMode === "continuation-skip" &&
       !isHeartbeatLifecycleRunKind(params.bootstrapContextRunKind);
     const shouldSkipForCompletedContinuation = shouldProbeContinuationSkip
-      ? await (async () => {
-          const startedAt = performance.now();
-          try {
-            return await hasCompletedBootstrapTurnForAttempt(params.sessionFile);
-          } finally {
-            recordBootstrapContextSubstage("continuation-scan", performance.now() - startedAt);
-          }
-        })()
+      ? await measureBootstrapSubstage(recordBootstrapContextSubstage, "continuation-scan", () =>
+          hasCompletedBootstrapTurnForAttempt(params.sessionFile),
+        )
       : false;
     let preloadedBootstrapFiles: WorkspaceBootstrapFile[] | undefined;
     let bootstrapRouting =
