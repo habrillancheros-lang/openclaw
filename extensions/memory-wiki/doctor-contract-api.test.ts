@@ -222,7 +222,9 @@ describe("memory-wiki doctor source sync migration", () => {
     const migration = stateMigrations.find(
       (entry) => entry.id === "memory-wiki-import-runs-json-to-plugin-state",
     );
-    if (!migration) throw new Error("Expected import-run migration");
+    if (!migration) {
+      throw new Error("Expected import-run migration");
+    }
 
     // Detection still reports the valid record; malformed ones do not block detection.
     await expect(migration.detectLegacyState(params)).resolves.toEqual({
@@ -285,7 +287,9 @@ describe("memory-wiki doctor source sync migration", () => {
     const migration = stateMigrations.find(
       (entry) => entry.id === "memory-wiki-import-runs-json-to-plugin-state",
     );
-    if (!migration) throw new Error("Expected import-run migration");
+    if (!migration) {
+      throw new Error("Expected import-run migration");
+    }
 
     await expect(migration.detectLegacyState(params)).resolves.toEqual({
       preview: [expect.stringContaining("Memory Wiki import runs:")],
