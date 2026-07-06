@@ -1,6 +1,6 @@
 // Builds OpenAI-compatible embedding provider entries for plugins.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { applyQueryInstructionTemplate } from "../../packages/memory-host-sdk/src/engine-embeddings.js";
+import { applyQueryInstructionTemplate } from "../../packages/memory-host-sdk/src/host/query-instruction-templates.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { normalizeSecretInputString } from "../config/types.secrets.js";
 import { resolveConfiguredSecretInputString } from "../gateway/resolve-configured-secret-input-string.js";
