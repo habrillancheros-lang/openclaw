@@ -253,6 +253,33 @@ describe("deliverMatrixReplies", () => {
     expect(sendCall(0)[1]).toBe("Real answer");
   });
 
+  it("preserves literal mm: reasoning tags inside fenced code blocks", async () => {
+    await deliverMatrixReplies({
+      cfg,
+      replies: [
+        {
+          text:
+            "Here is the syntax for reasoning tags:\n" +
+            "```xml\n<mm:think>hidden reasoning</mm:think>\n```\n" +
+            "That is how you use them.",
+        },
+      ],
+      roomId: "room:code-preserve",
+      client: {} as MatrixClient,
+      runtime: runtimeEnv,
+      textLimit: 4000,
+      replyToMode: "off",
+    });
+
+    expect(sendMessageMatrixMock).toHaveBeenCalledTimes(1);
+    const sentText = sendCall(0)[1] as string;
+    // Tags inside fenced code block are preserved
+    expect(sentText).toContain("<mm:think>");
+    expect(sentText).toContain("```xml");
+    // But visible reasoning tags outside code blocks are stripped
+    expect(sentText).not.toContain("<mm:thought>");
+  });
+
   it("uses supplied cfg for chunking and send delivery without reloading runtime config", async () => {
     const explicitCfg = {
       channels: {
