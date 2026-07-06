@@ -875,6 +875,22 @@ describe("stripToolCallXmlTags", () => {
     const input = `Use \`<${ns}function_calls><${ns}invoke name="find">secret</${ns}invoke></${ns}function_calls>\` literally.`;
     expect(stripToolCallXmlTags(input, { stripFunctionCallsXmlPayloads: true })).toBe(input);
   });
+
+  // Regression lock for #97750: a namespaced invoke that leaks inline in prose
+  // must be stripped without any opt-in, while a bare (no-namespace) invoke is
+  // ordinary prose and must survive untouched. The namespace prefix is the only
+  // signal that distinguishes the two.
+  it("strips an inline namespaced invoke block without opt-in (antml and mm)", () => {
+    for (const ns of ["antml:", "mm:"]) {
+      const input = `before <${ns}invoke name="exec"><${ns}parameter name="command">ls</${ns}parameter></${ns}invoke> after`;
+      expect(stripToolCallXmlTags(input)).toBe("before  after");
+    }
+  });
+
+  it("preserves an inline bare (no-namespace) invoke block", () => {
+    const input = 'keep <invoke name="something">content</invoke> keep';
+    expect(stripToolCallXmlTags(input)).toBe(input);
+  });
 });
 
 describe("stripMinimaxToolCallXml", () => {
