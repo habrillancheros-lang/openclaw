@@ -41,7 +41,7 @@ type DelayedToolResult = {
   callId: string;
   result: unknown;
   options?: { suppressResponse?: boolean; willContinue?: boolean };
-  timer?: ReturnType<typeof window.setTimeout>;
+  timer?: number;
 };
 
 const BARGE_IN_RMS_THRESHOLD = 0.02;
@@ -361,7 +361,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
   }
 
   private flushDelayedToolResults(): void {
-    for (const pending of [...this.delayedToolResults]) {
+    for (const pending of this.delayedToolResults) {
       this.discardDelayedToolResult(pending);
       if (!this.closed) {
         this.sendToolResultNow(pending.callId, pending.result, pending.options);
@@ -370,7 +370,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
   }
 
   private discardDelayedToolResults(): void {
-    for (const pending of [...this.delayedToolResults]) {
+    for (const pending of this.delayedToolResults) {
       this.discardDelayedToolResult(pending);
     }
   }
