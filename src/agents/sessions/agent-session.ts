@@ -34,6 +34,11 @@ import type {
   TextContent,
 } from "../../llm/types.js";
 import { isRetryableAssistantError } from "../../llm/utils/retry.js";
+import { attachRuntimeUserTurnTranscriptContext } from "../../sessions/user-turn-transcript-runtime-context.js";
+import type {
+  PersistedUserTurnMessage,
+  UserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.types.js";
 import { isCompactionTimeoutResultAccepted } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import type {
   Agent,
@@ -1366,9 +1371,14 @@ export class AgentSession {
    * before the next LLM call.
    * Expands skill commands and prompt templates. Errors on extension commands.
    * @param images Optional image attachments to include with the message
+   * @param userTurnTranscriptRecorder Prepared channel fields for transcript-only persistence
    * @throws Error if text is an extension command
    */
-  async steer(text: string, images?: ImageContent[]): Promise<void> {
+  async steer(
+    text: string,
+    images?: ImageContent[],
+    userTurnTranscriptRecorder?: UserTurnTranscriptRecorder,
+  ): Promise<void> {
     // Check for extension commands (cannot be queued)
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -1378,7 +1388,14 @@ export class AgentSession {
     let expandedText = this.expandSkillCommand(text);
     expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
-    await this.queueSteer(expandedText, images);
+    const preparedMessage = await userTurnTranscriptRecorder?.resolveMessage();
+    await this.queueSteer(
+      expandedText,
+      images,
+      preparedMessage && userTurnTranscriptRecorder
+        ? { message: preparedMessage, recorder: userTurnTranscriptRecorder }
+        : undefined,
+    );
   }
 
   /**
@@ -1404,18 +1421,30 @@ export class AgentSession {
   /**
    * Internal: Queue a steering message (already expanded, no extension command check).
    */
-  private async queueSteer(text: string, images?: ImageContent[]): Promise<void> {
+  private async queueSteer(
+    text: string,
+    images?: ImageContent[],
+    transcriptContext?: {
+      message: PersistedUserTurnMessage;
+      recorder: UserTurnTranscriptRecorder;
+    },
+  ): Promise<void> {
     this.steeringMessages.push(text);
     this.emitQueueUpdate();
     const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
     if (images) {
       content.push(...images);
     }
-    this.agent.steer({
+    const runtimeMessage = {
       role: "user",
       content,
       timestamp: Date.now(),
-    });
+    } satisfies PersistedUserTurnMessage;
+    this.agent.steer(
+      transcriptContext
+        ? attachRuntimeUserTurnTranscriptContext(runtimeMessage, transcriptContext)
+        : runtimeMessage,
+    );
   }
 
   /**
