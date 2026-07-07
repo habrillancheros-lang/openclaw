@@ -2,26 +2,41 @@
 import { describe, it, vi, beforeEach, expect } from "vitest";
 import { preactivateHeartbeatChannelPlugins } from "./heartbeat-pre-activate.js";
 
+const KNOWN_CHANNELS = new Set(["telegram", "discord", "whatsapp"]);
+
 const mocks = vi.hoisted(() => ({
-  normalizeDeliverableOutboundChannel: vi.fn(),
+  normalizeChatChannelId: vi.fn(),
+  isDeliverableMessageChannel: vi.fn(),
   resolveOutboundChannelPlugin: vi.fn(),
 }));
 
+vi.mock("../../channels/ids.js", () => ({
+  normalizeChatChannelId: mocks.normalizeChatChannelId,
+}));
+
+vi.mock("../../utils/message-channel.js", () => ({
+  isDeliverableMessageChannel: mocks.isDeliverableMessageChannel,
+}));
+
 vi.mock("./channel-resolution.js", () => ({
-  normalizeDeliverableOutboundChannel: mocks.normalizeDeliverableOutboundChannel,
   resolveOutboundChannelPlugin: mocks.resolveOutboundChannelPlugin,
 }));
 
 describe("preactivateHeartbeatChannelPlugins", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    // Standard deliverable channels return their normalized id; external
-    // plugin channels return undefined (not in the bundled catalog).
-    mocks.normalizeDeliverableOutboundChannel.mockImplementation((value?: string | null) => {
-      const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
-      return ["telegram", "discord", "whatsapp"].includes(String(normalized))
-        ? normalized
-        : undefined;
+    // Reflects the real contract: any non-empty normalized lowercase string
+    // that is not the internal channel is deliverable, including unknown
+    // external plugin ids preserved by normalizeMessageChannel.
+    mocks.isDeliverableMessageChannel.mockImplementation((value: string) => {
+      return typeof value === "string" && value.trim().length > 0;
+    });
+    // Only built-in channel ids are recognized by the bundled catalog;
+    // external plugin channel ids return null so isExternalPluginTarget
+    // correctly classifies them as needing preactivation.
+    mocks.normalizeChatChannelId.mockImplementation((value?: string | null) => {
+      const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+      return KNOWN_CHANNELS.has(normalized) ? normalized : null;
     });
     mocks.resolveOutboundChannelPlugin.mockReturnValue(undefined);
   });

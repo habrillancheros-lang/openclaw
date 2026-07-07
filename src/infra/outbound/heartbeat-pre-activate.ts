@@ -1,12 +1,11 @@
 // Heartbeat plugin pre-activation resolves external channel plugins at startup
 // so the heartbeat hot path can use allowBootstrap: false without dropping delivery.
+import { normalizeChatChannelId } from "../../channels/ids.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
 import { resolveHeartbeatIntervalMs } from "../heartbeat-summary.js";
-import {
-  normalizeDeliverableOutboundChannel,
-  resolveOutboundChannelPlugin,
-} from "./channel-resolution.js";
+import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 
 /** Resolves heartbeat channel plugins once at startup so the wake hot path can
  *  skip bootstrap without losing delivery for external plugin channels.
@@ -97,8 +96,14 @@ function isExternalPluginTarget(rawTarget: unknown): rawTarget is string {
   if (typeof rawTarget !== "string") {
     return false;
   }
-  // Standard deliverable channels (telegram, discord, etc.) are already in the
-  // bundled channel catalog and do not need bootstrap pre-activation.
-  const normalized = normalizeDeliverableOutboundChannel(rawTarget);
-  return !normalized;
+  // External plugin targets are deliverable channel ids that are NOT recognized
+  // as built-in chat channels. Standard channels (telegram, discord, etc.) are
+  // already in the bundled catalog and do not need bootstrap preactivation.
+  // normalizeDeliverableOutboundChannel is intentionally not used here because
+  // it preserves unknown plugin ids as deliverable (for external-plugin routing),
+  // which would cause isExternalPluginTarget to return false for external targets.
+  if (!isDeliverableMessageChannel(rawTarget)) {
+    return false;
+  }
+  return !normalizeChatChannelId(rawTarget);
 }
