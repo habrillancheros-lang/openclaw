@@ -3,7 +3,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   executeProviderOperationWithRetry,
-  isTransientProviderOperationError,
   resolveTransientProviderAttempts,
 } from "./operation-retry.js";
 
@@ -46,49 +45,110 @@ describe("executeProviderOperationWithRetry", () => {
   });
 });
 
-describe("isTransientProviderOperationError", () => {
+describe("transient error classification", () => {
   function makeError(code: string) {
     const error = new Error("fetch failed");
     Object.assign(error, { cause: Object.assign(new Error("connect error"), { code }) });
     return error;
   }
 
-  it("classifies transient network error codes as retryable", () => {
-    const transientCodes = [
-      "ECONNRESET",
-      "ECONNREFUSED",
-      "ETIMEDOUT",
-      "EAI_AGAIN",
-      "EPIPE",
-      "EHOSTUNREACH",
-      "ENETUNREACH",
-      "ENOTFOUND",
-    ];
-    for (const code of transientCodes) {
-      expect(
-        isTransientProviderOperationError(makeError(code), "fetch failed"),
-        `${code} should be transient`,
-      ).toBe(true);
+  function makeOnceThrower(error: Error) {
+    let called = 0;
+    return vi.fn(async () => {
+      called += 1;
+      if (called === 1) {
+        throw error;
+      }
+      return "ok";
+    });
+  }
+
+  it("retries newly covered transient network error codes", async () => {
+    const newlyCovered = ["EPIPE", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND"];
+    for (const code of newlyCovered) {
+      const operation = makeOnceThrower(makeError(code));
+      await expect(
+        executeProviderOperationWithRetry({
+          provider: "test",
+          stage: "read",
+          operation,
+          retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+        }),
+        `${code} should be retried`,
+      ).resolves.toBe("ok");
+      expect(operation).toHaveBeenCalledTimes(2);
     }
   });
 
-  it("treats 4xx status as non-retryable", () => {
-    const error = Object.assign(new Error("Bad Request"), { status: 400 });
-    expect(isTransientProviderOperationError(error, "Bad Request")).toBe(false);
+  it("retries EAI_AGAIN (pre-existing code)", async () => {
+    const operation = makeOnceThrower(makeError("EAI_AGAIN"));
+    await expect(
+      executeProviderOperationWithRetry({
+        provider: "test",
+        stage: "read",
+        operation,
+        retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+      }),
+    ).resolves.toBe("ok");
+    expect(operation).toHaveBeenCalledTimes(2);
   });
 
-  it("treats 5xx status as retryable", () => {
-    const error = Object.assign(new Error("Server Error"), { status: 503 });
-    expect(isTransientProviderOperationError(error, "Server Error")).toBe(true);
+  it("does not retry 4xx status errors", async () => {
+    const operation = vi.fn(async () => {
+      const error = Object.assign(new Error("Bad Request"), { status: 400 });
+      throw error;
+    });
+    await expect(
+      executeProviderOperationWithRetry({
+        provider: "test",
+        stage: "read",
+        operation,
+        retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+      }),
+    ).rejects.toThrow("Bad Request");
+    expect(operation).toHaveBeenCalledTimes(1);
   });
 
-  it("treats transient codes in the top-level error message as retryable", () => {
+  it("retries 5xx status errors", async () => {
+    const operation = makeOnceThrower(Object.assign(new Error("Server Error"), { status: 503 }));
+    await expect(
+      executeProviderOperationWithRetry({
+        provider: "test",
+        stage: "read",
+        operation,
+        retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+      }),
+    ).resolves.toBe("ok");
+    expect(operation).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries transient codes in the top-level error message", async () => {
     const error = new Error("connect ECONNRESET 127.0.0.1:443");
-    expect(isTransientProviderOperationError(error, error.message)).toBe(true);
+    const operation = makeOnceThrower(error);
+    await expect(
+      executeProviderOperationWithRetry({
+        provider: "test",
+        stage: "read",
+        operation,
+        retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+      }),
+    ).resolves.toBe("ok");
+    expect(operation).toHaveBeenCalledTimes(2);
   });
 
-  it("treats non-transient codes as non-retryable", () => {
+  it("does not retry non-transient errors", async () => {
     const error = new Error("ENOENT: no such file or directory");
-    expect(isTransientProviderOperationError(error, error.message)).toBe(false);
+    const operation = vi.fn(async () => {
+      throw error;
+    });
+    await expect(
+      executeProviderOperationWithRetry({
+        provider: "test",
+        stage: "read",
+        operation,
+        retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 },
+      }),
+    ).rejects.toThrow("ENOENT");
+    expect(operation).toHaveBeenCalledTimes(1);
   });
 });
