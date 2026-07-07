@@ -5,7 +5,21 @@
  * copies instead of reusing host-path snapshots.
  */
 import path from "node:path";
-import type { SkillEligibilityContext, SkillEntry, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
+import type {
+  SkillEligibilityContext,
+  SkillEntry,
+  SkillSnapshot,
+  SkillUsagePath,
+} from "../../skills/types.js";
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
 
 const MATERIALIZED_SKILLS_WORKSPACE_CONTAINER_PARTS = [".openclaw", "sandbox-skills"] as const;
 type SandboxSkillRuntimeContext = {
@@ -148,7 +162,7 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       params.sandbox.skipSkillsSync && params.skillsSnapshot?.resolvedSkills
         ? {
             prompt: `<available_skills>\n${params.skillsSnapshot.resolvedSkills
-              .map((s) => `  <skill>\n    <name>${s.name}</name>\n  </skill>`)
+              .map((s) => `  <skill>\n    <name>${escapeXml(s.name)}</name>\n  </skill>`)
               .join("\n")}\n</available_skills>`,
             skills: params.skillsSnapshot.skills,
           }

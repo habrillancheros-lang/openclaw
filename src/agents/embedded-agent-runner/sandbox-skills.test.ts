@@ -285,4 +285,47 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it("escapes XML-special characters in skill names when skipSkillsSync is enabled", () => {
+    const xmlSnapshot: SkillSnapshot = {
+      prompt: "",
+      skills: [{ name: 'a&b<evil>"test"' }],
+      resolvedSkills: [
+        {
+          name: 'a&b<evil>"test"',
+          description: "XML special chars skill",
+          filePath: "/usr/lib/skills/test/SKILL.md",
+          baseDir: "/usr/lib/skills/test",
+          source: "openclaw-bundled",
+          sourceInfo: createSyntheticSourceInfo("/usr/lib/skills/test/SKILL.md", {
+            source: "openclaw-bundled",
+            baseDir: "/usr/lib/skills/test",
+          }),
+          disableModelInvocation: false,
+        },
+      ],
+    };
+    expect(
+      resolveSandboxSkillRuntimeInputs({
+        sandbox: {
+          enabled: true,
+          containerWorkdir: "/workspace",
+          skillsWorkspaceDir: "/state/sandbox-skills",
+          workspaceAccess: "ro",
+          skipSkillsSync: true,
+        },
+        effectiveWorkspace: "/workspace",
+        skillsSnapshot: xmlSnapshot,
+      }),
+    ).toEqual({
+      skillsSnapshot: {
+        prompt:
+          "<available_skills>\n  <skill>\n    <name>a&amp;b&lt;evil&gt;&quot;test&quot;</name>\n  </skill>\n</available_skills>",
+        skills: [{ name: 'a&b<evil>"test"' }],
+      },
+      skillsPromptWorkspaceDir: "/workspace",
+      skillsWorkspaceDir: "/state/sandbox-skills",
+      workspaceOnly: true,
+    });
+  });
 });
