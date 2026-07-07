@@ -768,14 +768,26 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
     "dashboard.widget.state.set",
     async (opts) => {
       try {
-        const params = readParams(opts.params, ["widgetId", "state"]);
+        const params = readParams(opts.params, ["widgetId", "state", "expectedVersion"]);
         const widgetId = readWidgetId(params, "widgetId");
         if (!Object.hasOwn(params, "state")) {
           throw new Error("state is required");
         }
+        // Optional optimistic-concurrency guard: reject the write whole when the
+        // caller's expected version no longer matches (two-browser lost-update case).
+        let expectedVersion: number | undefined;
+        if (params.expectedVersion !== undefined) {
+          const raw = params.expectedVersion;
+          if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) {
+            throw new Error("expectedVersion must be a non-negative integer");
+          }
+          expectedVersion = raw;
+        }
         // The blob is opaque to the plugin, but it must be JSON-serializable; the
         // store rejects an oversize serialization WHOLE (nothing written).
-        const { version } = await store.writeWidgetState(widgetId, params.state as JsonValue);
+        const { version } = await store.writeWidgetState(widgetId, params.state as JsonValue, {
+          expectedVersion,
+        });
         // Minimal change marker: id + version only, NEVER the blob. Receivers refetch.
         opts.context.broadcast("plugin.dashboard.widget-state.changed", { widgetId, version });
         opts.respond(true, { widgetId, version });

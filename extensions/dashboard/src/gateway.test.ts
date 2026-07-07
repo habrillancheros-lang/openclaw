@@ -312,6 +312,55 @@ describe("dashboard widget write-back methods", () => {
     });
   });
 
+  it("enforces optimistic concurrency via expectedVersion", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const methods = setup(stateDir);
+      const set = methods.get("dashboard.widget.state.set")!;
+
+      // First write: expectedVersion 0 = "never written" — succeeds.
+      const first = await callMethod(set, {
+        widgetId: "notes-1",
+        state: { text: "a" },
+        expectedVersion: 0,
+      });
+      expect(first.response?.[1]).toEqual({ widgetId: "notes-1", version: 1 });
+
+      // Stale expectedVersion: rejected WHOLE — no broadcast, prior state intact.
+      const staleBroadcast = vi.fn();
+      const stale = await callMethod(
+        set,
+        { widgetId: "notes-1", state: { text: "clobber" }, expectedVersion: 0 },
+        staleBroadcast,
+      );
+      expect(stale.response?.[0]).toBe(false);
+      expect(stale.response?.[2]?.message).toContain("version conflict");
+      expect(staleBroadcast).not.toHaveBeenCalled();
+      const get = await callMethod(methods.get("dashboard.widget.state.get")!, {
+        widgetId: "notes-1",
+      });
+      expect(get.response?.[1]).toMatchObject({ state: { text: "a" }, version: 1 });
+
+      // Matching expectedVersion succeeds; malformed expectedVersion rejects.
+      const second = await callMethod(set, {
+        widgetId: "notes-1",
+        state: { text: "b" },
+        expectedVersion: 1,
+      });
+      expect(second.response?.[1]).toEqual({ widgetId: "notes-1", version: 2 });
+      const malformed = await callMethod(set, {
+        widgetId: "notes-1",
+        state: { text: "c" },
+        expectedVersion: -1,
+      });
+      expect(malformed.response?.[0]).toBe(false);
+      expect(malformed.response?.[2]?.message).toContain("non-negative integer");
+
+      // Omitted expectedVersion preserves last-write-wins (back-compat).
+      const lww = await callMethod(set, { widgetId: "notes-1", state: { text: "d" } });
+      expect(lww.response?.[1]).toEqual({ widgetId: "notes-1", version: 3 });
+    });
+  });
+
   it("rejects an oversize blob WHOLE (nothing written)", async () => {
     await withTempStateDir(async (stateDir) => {
       const methods = setup(stateDir);

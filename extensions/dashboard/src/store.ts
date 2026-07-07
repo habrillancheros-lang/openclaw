@@ -123,13 +123,29 @@ export class DashboardStore {
    * envelope is size-capped BEFORE the write, so an oversize blob is rejected WHOLE
    * (nothing is written). Writes are serialized through the process mutex and land
    * atomically; the version increments per successful write for change markers.
+   *
+   * Optimistic concurrency: when `opts.expectedVersion` is supplied, the write only
+   * proceeds if it matches the current persisted version (0 = never written) —
+   * otherwise it rejects WHOLE with a conflict, so two clients editing the same
+   * widget can't silently lose each other's updates. Omitting it preserves the
+   * original last-write-wins behavior.
    */
-  async writeWidgetState(widgetId: string, blob: JsonValue): Promise<WidgetStateWriteResult> {
+  async writeWidgetState(
+    widgetId: string,
+    blob: JsonValue,
+    opts: { expectedVersion?: number } = {},
+  ): Promise<WidgetStateWriteResult> {
     const filePath = this.resolveWidgetStatePath(widgetId);
     return await this.runExclusive(async () => {
       const previous = await this.readWidgetState(widgetId).catch(() => null);
+      const currentVersion = previous?.version ?? 0;
+      if (opts.expectedVersion !== undefined && opts.expectedVersion !== currentVersion) {
+        throw new Error(
+          `widget state version conflict: expected ${opts.expectedVersion}, found ${currentVersion}`,
+        );
+      }
       const record: WidgetStateRecord = {
-        version: (previous?.version ?? 0) + 1,
+        version: currentVersion + 1,
         updatedAt: new Date().toISOString(),
         blob,
       };
