@@ -113,6 +113,7 @@ describe("LINE send helpers", () => {
 
   beforeEach(() => {
     vi.setSystemTime(fixedSentAt);
+    sendModule.resetLineUserProfileCacheForTests();
     pushMessageMock.mockReset();
     replyMessageMock.mockReset();
     showLoadingAnimationMock.mockReset();
@@ -432,6 +433,26 @@ describe("LINE send helpers", () => {
       pictureUrl: "https://example.com/peter.jpg",
     });
     expect(second).toEqual(first);
+    expect(getProfileMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("evicts oldest profile cache entries once the cache exceeds its cap", async () => {
+    getProfileMock.mockImplementation(async (userId: string) => ({
+      displayName: `User ${userId}`,
+      pictureUrl: undefined,
+    }));
+
+    const firstUserId = "U-first";
+    await sendModule.getUserProfile(firstUserId, { cfg: LINE_TEST_CFG });
+    expect(getProfileMock).toHaveBeenCalledTimes(1);
+
+    for (let i = 1; i <= 1024; i += 1) {
+      await sendModule.getUserProfile(`U-fill-${i}`, { cfg: LINE_TEST_CFG });
+    }
+    expect(getProfileMock).toHaveBeenCalledTimes(1025);
+
+    getProfileMock.mockClear();
+    await sendModule.getUserProfile(firstUserId, { cfg: LINE_TEST_CFG });
     expect(getProfileMock).toHaveBeenCalledTimes(1);
   });
 
