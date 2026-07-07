@@ -72,6 +72,44 @@ describe("navigateToWorkspaceTab", () => {
   });
 });
 
+describe("deep-link (#101154)", () => {
+  afterEach(() => {
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("round-trips a slug through the ?ws= param, preserving plugin + id", () => {
+    window.history.replaceState({}, "", "/plugin?plugin=dashboard&id=workspaces");
+    navigateToWorkspaceTab("empty");
+    // A deep link opens directly to a tab: the pushed URL parses back to the slug.
+    expect(requestedWorkspaceSlug(window.location.search)).toBe("empty");
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("plugin")).toBe("dashboard");
+    expect(params.get("id")).toBe("workspaces");
+  });
+
+  it("resolves a back-compat ?ws= link to that tab on render", () => {
+    window.history.replaceState({}, "", "/plugin?plugin=dashboard&id=workspaces&ws=empty");
+    const host = {};
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = doc;
+    state.activeSlug = "main";
+    renderView(host);
+    expect(state.activeSlug).toBe("empty");
+  });
+
+  it("falls back to the first visible tab when the ?ws= slug is unknown", () => {
+    window.history.replaceState({}, "", "/plugin?plugin=dashboard&id=workspaces&ws=does-not-exist");
+    const host = {};
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = doc;
+    state.activeSlug = null;
+    renderView(host);
+    expect(state.activeSlug).toBe("main");
+  });
+});
+
 describe("renderDashboard", () => {
   afterEach(() => {
     window.history.replaceState({}, "", "/");
@@ -114,6 +152,18 @@ describe("renderDashboard", () => {
     state.activeSlug = "empty";
     const container = renderView(host);
     expect(container.querySelector('[data-test-id="dashboard-empty-tab"]')).not.toBeNull();
+  });
+
+  it("renders the export / import toolbar in the header (#101155)", () => {
+    const host = {};
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = doc;
+    state.activeSlug = "main";
+    const container = renderView(host);
+    expect(container.querySelector('[data-test-id="dashboard-export"]')).not.toBeNull();
+    expect(container.querySelector('[data-test-id="dashboard-import"]')).not.toBeNull();
+    expect(container.querySelector('[data-test-id="dashboard-import-input"]')).not.toBeNull();
   });
 
   it("surfaces an action error toast", () => {

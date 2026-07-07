@@ -33,10 +33,12 @@ import {
   clearActiveDrag,
   customWidgetName,
   customWidgetStatus,
+  exportWorkspace,
   findTab,
   getDashboardState,
   hiddenTabs,
   hideWidget,
+  importWorkspace,
   loadWorkspace,
   moveWidget,
   moveWidgetToTab,
@@ -236,7 +238,18 @@ export function bumpDashboardDataVersion(host: object): void {
   getViewState(host).dataVersion += 1;
 }
 
-/** The workspace tab slug requested via the `?ws=` deep-link query param. */
+/**
+ * The workspace tab slug requested via the `?ws=` deep-link query param.
+ *
+ * The active workspace tab is deep-linked through a query param rather than a
+ * `/plugin/dashboard/:slug` PATH segment because `@openclaw/uirouter` matches
+ * routes by EXACT path (an internal `byPath` map lookup — no dynamic segments),
+ * and the plugin page is itself a single `/plugin` route multiplexed by
+ * `?plugin=&id=`. A trailing slug segment would never match and the startup guard
+ * would redirect it to `/chat`. The query is still a real deep link: it resolves
+ * on load, survives back/forward (pushState + popstate below), and is the stable
+ * back-compat URL shape.
+ */
 export function requestedWorkspaceSlug(search: string): string | null {
   const params = new URLSearchParams(search);
   const ws = params.get("ws")?.trim();
@@ -925,7 +938,7 @@ function renderBody(
     </div>`;
   }
   return html`
-    ${renderWorkspacesHeader(tab)}
+    ${renderWorkspacesHeader(props, state, tab)}
     ${renderOnboardingBanner(viewState, () => props.onRequestUpdate?.())}
     ${renderTabStrip(state, workspace)} ${renderGrid(props, state, viewState, workspace, tab)}
   `;
@@ -934,13 +947,102 @@ function renderBody(
 /**
  * Page-header treatment for the Workspaces view (#7): the active workspace tab as
  * the title with a subtitle line, matching the app's .page-title / .page-sub
- * idiom used by the other top-level pages.
+ * idiom used by the other top-level pages. The distribution toolbar (#101155)
+ * sits on the trailing edge.
  */
-function renderWorkspacesHeader(tab: DashboardTab): TemplateResult {
+function renderWorkspacesHeader(
+  props: DashboardProps,
+  state: DashboardUiState,
+  tab: DashboardTab,
+): TemplateResult {
   return html`
     <div class="dashboard-page-header" data-test-id="dashboard-page-header">
-      <div class="page-title">${tab.title}</div>
-      <div class="page-sub">${t("dashboard.header.subtitle")}</div>
+      <div class="dashboard-page-header__heading">
+        <div class="page-title">${tab.title}</div>
+        <div class="page-sub">${t("dashboard.header.subtitle")}</div>
+      </div>
+      ${renderDistributionToolbar(props, state)}
+    </div>
+  `;
+}
+
+/** Trigger a browser download of `json` under `filename` (no-op outside a document). */
+function downloadWorkspaceJson(filename: string, json: string): void {
+  if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
+    return;
+  }
+  const blob = new Blob([json], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Export the full workspace to a downloadable JSON file; a failure surfaces a toast. */
+function runWorkspaceExport(props: DashboardProps, state: DashboardUiState): void {
+  void exportWorkspace(props.client)
+    .then((file) => downloadWorkspaceJson(file.filename, file.json))
+    .catch((err) => {
+      state.actionError = err instanceof Error ? err.message : String(err);
+      props.onRequestUpdate?.();
+    });
+}
+
+/** Read the chosen file and apply it via importWorkspace (custom widgets → pending). */
+function onWorkspaceImportChange(
+  props: DashboardProps,
+  state: DashboardUiState,
+  event: Event,
+): void {
+  const input = event.currentTarget as HTMLInputElement;
+  const file = input.files?.[0];
+  // Reset so re-selecting the same file re-fires change.
+  input.value = "";
+  if (!file) {
+    return;
+  }
+  void file.text().then((text) => importWorkspace(state, props.client, text));
+}
+
+/**
+ * Export / import controls (#101155). Export downloads the current `workspace.json`;
+ * import re-validates server-side and lands custom widgets pending (approval gate).
+ */
+function renderDistributionToolbar(props: DashboardProps, state: DashboardUiState): TemplateResult {
+  return html`
+    <div class="dashboard-toolbar" data-test-id="dashboard-toolbar">
+      <button
+        class="btn btn--small"
+        type="button"
+        data-test-id="dashboard-export"
+        title=${t("dashboard.distribution.exportTitle")}
+        @click=${() => runWorkspaceExport(props, state)}
+      >
+        ${t("dashboard.distribution.export")}
+      </button>
+      <button
+        class="btn btn--small"
+        type="button"
+        data-test-id="dashboard-import"
+        title=${t("dashboard.distribution.importTitle")}
+        @click=${(event: Event) =>
+          (event.currentTarget as HTMLElement).parentElement
+            ?.querySelector<HTMLInputElement>('input[type="file"]')
+            ?.click()}
+      >
+        ${t("dashboard.distribution.import")}
+      </button>
+      <input
+        type="file"
+        accept="application/json,.json"
+        hidden
+        data-test-id="dashboard-import-input"
+        @change=${(event: Event) => onWorkspaceImportChange(props, state, event)}
+      />
     </div>
   `;
 }
