@@ -3,10 +3,14 @@ import { html, LitElement, nothing } from "lit";
 import { property, state } from "lit/decorators.js";
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../../api/gateway.ts";
 import type { RouteId } from "../../app-route-paths.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { applicationContext, type ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveEmbedSandbox } from "../../lib/chat/tool-display.ts";
-import { pluginTabKey } from "./route.ts";
+import { pluginTabKey, pluginTabSearch } from "./route.ts";
+
+/** Plugin id + tab id of the bundled logbook Control-UI tab (M2 blame deep link). */
+const LOGBOOK_TAB_REF = { pluginId: "logbook", id: "logbook" } as const;
 
 /**
  * Bundled plugin tab views ship with the Control UI and render natively; every
@@ -27,6 +31,8 @@ type BundledPluginTabView = {
     // key (prompt dispatch). Bundled views that don't use them ignore these.
     basePath?: string;
     sessionKey?: string;
+    // M2: dashboard blame line links to the logbook tab. Other bundled views ignore it.
+    logbookHref?: string | null;
   }) => unknown;
   stop: (host: object) => void;
 };
@@ -112,6 +118,23 @@ export class PluginPage extends LitElement {
     return tabs.find((tab) => tab.pluginId === this.pluginId && tab.id === this.tabId);
   }
 
+  /**
+   * Deep link to the logbook tab for the dashboard blame line (M2), or null when
+   * the logbook tab is not advertised (plugin disabled or scope lacking). The
+   * logbook exposes no per-entry/day URL filter, so the tab root is the closest
+   * derivable target.
+   */
+  private logbookHref(): string | null {
+    const tabs = this.context?.gateway.snapshot.hello?.controlUiTabs ?? [];
+    const hasLogbook = tabs.some(
+      (tab) => tab.pluginId === LOGBOOK_TAB_REF.pluginId && tab.id === LOGBOOK_TAB_REF.id,
+    );
+    if (!hasLogbook) {
+      return null;
+    }
+    return `${pathForRoute("plugin", this.context?.basePath ?? "")}${pluginTabSearch(LOGBOOK_TAB_REF)}`;
+  }
+
   override render() {
     const context = this.context;
     if (!context) {
@@ -141,6 +164,7 @@ export class PluginPage extends LitElement {
         onRequestUpdate: () => this.requestUpdate(),
         basePath: context.basePath,
         sessionKey: snapshot.sessionKey,
+        logbookHref: this.logbookHref(),
       });
     }
     if (info?.path) {

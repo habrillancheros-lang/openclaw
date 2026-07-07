@@ -12,6 +12,7 @@ import {
 import {
   renderWidgetCell,
   type DashboardCustomWidgetContext,
+  type DashboardWidgetBlame,
   type DashboardWidgetCellCallbacks,
 } from "../../components/dashboard-widget-cell.ts";
 import { icons } from "../../components/icons.ts";
@@ -30,10 +31,12 @@ import {
 } from "../../lib/dashboard/grid.ts";
 import {
   computeWorkspaceDiff,
+  firstSeenVersion,
   groupDiffByActor,
   loadHistoryList,
   loadHistorySnapshot,
   type DashboardHistoryEntry,
+  type DashboardHistorySnapshot,
 } from "../../lib/dashboard/history.ts";
 import {
   approveWidget,
@@ -85,6 +88,13 @@ export type DashboardProps = {
   basePath?: string;
   /** Session key for custom-widget prompt dispatch (L5). */
   sessionKey?: string;
+  /**
+   * Deep link to the logbook Control-UI tab, or null when it is unavailable (M2
+   * blame). The logbook exposes no per-entry/day URL filter, so this is the
+   * closest derivable target — the blame line links here for agent-authored
+   * widgets only. See plugin-page.ts for how it is resolved.
+   */
+  logbookHref?: string | null;
 };
 
 const DEFAULT_EMBED_CONTEXT: BuiltinWidgetContext["embed"] = {
@@ -276,6 +286,39 @@ export function dashboardDataVersion(host: object): number {
 /** Advance the data-refresh counter so the next render re-resolves bindings. */
 export function bumpDashboardDataVersion(host: object): void {
   getViewState(host).dataVersion += 1;
+}
+
+/** Loaded snapshot bodies as an ordered list, for the blame first-seen lookup (M2). */
+function loadedHistorySnapshots(viewState: DashboardViewState): DashboardHistorySnapshot[] {
+  return [...viewState.history.snapshots.entries()].map(([version, workspace]) => ({
+    version,
+    workspace,
+  }));
+}
+
+/**
+ * Build the blame line for a widget (M2), or undefined when it carries no
+ * provenance. The first-seen version is recovered from whatever history snapshots
+ * are already loaded (the panel loads them); the logbook link is offered only for
+ * agent authors when a link is derivable.
+ */
+function computeWidgetBlame(
+  props: DashboardProps,
+  viewState: DashboardViewState,
+  widget: DashboardWidget,
+): DashboardWidgetBlame | undefined {
+  const actor = widget.createdBy;
+  if (!actor) {
+    return undefined;
+  }
+  const agentId = dashboardAgentProvenance(actor);
+  const seen = firstSeenVersion(widget.id, loadedHistorySnapshots(viewState));
+  return {
+    actor,
+    agentId,
+    ...(seen !== undefined ? { firstSeenVersion: seen } : {}),
+    ...(agentId ? { logbookHref: props.logbookHref ?? null } : {}),
+  };
 }
 
 /** Fetch (or refetch) the ring metadata and auto-select the newest snapshot (M2). */
@@ -660,9 +703,11 @@ function renderGrid(
     <div class="dashboard-grid" style="min-height: ${minHeight}px" data-test-id="dashboard-grid">
       ${tab.widgets.map((widget) => {
         const custom = buildCustomContext(props, state, viewState, workspace, widget);
+        const blame = computeWidgetBlame(props, viewState, widget);
         return renderWidgetCell({
           widget,
           binding: viewState.bindingResults.get(widget.id) ?? null,
+          ...(blame ? { blame } : {}),
           menuOpen: viewState.openMenuWidgetId === widget.id,
           pending: state.pendingWidgetIds.has(widget.id),
           dragging: viewState.drag?.widgetId === widget.id,

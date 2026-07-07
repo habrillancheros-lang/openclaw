@@ -108,6 +108,70 @@ describe("dashboard widget cell", () => {
     expect(chip?.getAttribute("title")).toContain("finance");
   });
 
+  it("renders a blame line in the menu with a logbook link for agent authors (M2)", () => {
+    const container = renderToContainer(
+      renderWidgetCell({
+        widget: widget({ createdBy: "agent:main" }),
+        binding: { value: 1 },
+        blame: {
+          actor: "agent:main",
+          agentId: "main",
+          firstSeenVersion: 41,
+          logbookHref: "/plugin?plugin=logbook&id=logbook",
+        },
+        menuOpen: true,
+        pending: false,
+        dragging: false,
+        builtinContext: BUILTIN_CONTEXT,
+        callbacks: noopCallbacks(),
+      }),
+    );
+    const blame = container.querySelector('[data-test-id="dashboard-widget-blame"]');
+    expect(blame?.textContent).toContain("agent:main");
+    expect(blame?.textContent).toContain("v41");
+    const link = container.querySelector<HTMLAnchorElement>(
+      '[data-test-id="dashboard-widget-blame-link"]',
+    );
+    expect(link?.getAttribute("href")).toBe("/plugin?plugin=logbook&id=logbook");
+  });
+
+  it("renders a blame line without a link for user authors (M2)", () => {
+    const container = renderToContainer(
+      renderWidgetCell({
+        widget: widget({ createdBy: "user" }),
+        binding: { value: 1 },
+        blame: { actor: "user", agentId: null },
+        menuOpen: true,
+        pending: false,
+        dragging: false,
+        builtinContext: BUILTIN_CONTEXT,
+        callbacks: noopCallbacks(),
+      }),
+    );
+    const blame = container.querySelector('[data-test-id="dashboard-widget-blame"]');
+    expect(blame?.textContent).toContain("user");
+    expect(container.querySelector('[data-test-id="dashboard-widget-blame-link"]')).toBeNull();
+  });
+
+  it("omits the blame logbook link for an agent author when no href is derivable (M2)", () => {
+    const container = renderToContainer(
+      renderWidgetCell({
+        widget: widget({ createdBy: "agent:main" }),
+        binding: { value: 1 },
+        blame: { actor: "agent:main", agentId: "main", logbookHref: null },
+        menuOpen: true,
+        pending: false,
+        dragging: false,
+        builtinContext: BUILTIN_CONTEXT,
+        callbacks: noopCallbacks(),
+      }),
+    );
+    expect(
+      container.querySelector('[data-test-id="dashboard-widget-blame"]')?.textContent,
+    ).toContain("agent:main");
+    expect(container.querySelector('[data-test-id="dashboard-widget-blame-link"]')).toBeNull();
+  });
+
   it("omits the provenance chip for user-authored widgets", () => {
     const container = renderToContainer(
       renderWidgetCell({
