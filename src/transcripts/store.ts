@@ -373,7 +373,7 @@ export class TranscriptsStore {
     sessionStarted: string | undefined,
     options: { maxUtterances?: number },
   ): Promise<TranscriptUtterance[]> {
-    const maxUtterances = normalizeMaxUtterances(options.maxUtterances);
+    const maxUtterances = resolveOptionalIntegerOption(options.maxUtterances, { min: 1 });
     const scoped = sessionStarted !== undefined;
     if (maxUtterances !== undefined) {
       const sql = scoped
