@@ -550,23 +550,23 @@ describe("noteMemorySearchHealth", () => {
 
   it.each([
     {
-      memorySlot: "memory-lancedb",
+      memoryProvider: "memory-lancedb",
       activeMemoryConfig: undefined,
     },
     {
-      memorySlot: "custom-memory",
+      memoryProvider: "custom-memory",
       activeMemoryConfig: { toolsAllow: ["memory_search"] },
     },
   ])(
-    "warns when conversation recall uses the unsupported $memorySlot memory slot",
-    async ({ memorySlot, activeMemoryConfig }) => {
+    "warns when the $memoryProvider provider lacks protected transcript recall",
+    async ({ memoryProvider, activeMemoryConfig }) => {
       const qmdCfg = {
         memory: { backend: "qmd", qmd: { command: "qmd" } },
         agents: {
           list: [{ id: "personal", memorySearch: { rememberAcrossConversations: true } }],
         },
         plugins: {
-          slots: { memory: memorySlot },
+          slots: { memory: memoryProvider },
           entries: {
             "active-memory": {
               enabled: true,
@@ -586,7 +586,7 @@ describe("noteMemorySearchHealth", () => {
       await noteMemorySearchHealth(qmdCfg, { skipQmdBinaryProbe: true });
 
       expect(firstNoteMessage()).toBe(
-        `Remember across conversations is enabled for agent "personal", but it requires the memory-core memory slot. plugins.slots.memory currently selects "${memorySlot}". Keep memory-core selected or turn off Remember across conversations; advanced Active Memory can still use the selected plugin's own recall tools.`,
+        'Remember across conversations is enabled for agent "personal", but the current memory provider does not support protected private transcript recall. Turn off Remember across conversations or use that provider\'s own recall path; advanced Active Memory can still use its recall tools.',
       );
     },
   );

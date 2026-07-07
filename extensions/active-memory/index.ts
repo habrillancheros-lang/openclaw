@@ -3761,7 +3761,7 @@ export default definePluginEntry({
               productRecallRequested && memorySlot === MEMORY_CORE_PLUGIN_ID;
             if (productRecallRequested && !productRecallEligible) {
               api.logger.warn?.(
-                `active-memory: Remember across conversations requires the ${MEMORY_CORE_PLUGIN_ID} memory slot; skipping private transcript recall for ${memorySlot ?? "none"}`,
+                "active-memory: the current memory provider does not support protected private transcript recall; skipping Remember across conversations",
               );
             }
             const productRecallAllowed =

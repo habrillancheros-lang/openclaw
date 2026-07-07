@@ -594,7 +594,7 @@ describe("active-memory plugin", () => {
       scope: "same-agent-private",
       corpus: "sessions",
     });
-    expect(hasWarnLine("requires the memory-core memory slot")).toBe(false);
+    expect(hasWarnLine("does not support protected private transcript recall")).toBe(false);
   });
 
   it.each([
@@ -852,7 +852,7 @@ describe("active-memory plugin", () => {
 
       expect(result).toBeUndefined();
       expect(runEmbeddedAgent).not.toHaveBeenCalled();
-      expect(hasWarnLine("requires the memory-core memory slot")).toBe(true);
+      expect(hasWarnLine("does not support protected private transcript recall")).toBe(true);
     },
   );
 
@@ -2252,7 +2252,7 @@ describe("active-memory plugin", () => {
     const runParams = lastEmbeddedRunParams();
     expect(runParams.toolsAllow).toEqual(["memory_recall"]);
     expect(runParams.conversationRecall).toBeUndefined();
-    expect(hasWarnLine("requires the memory-core memory slot")).toBe(true);
+    expect(hasWarnLine("does not support protected private transcript recall")).toBe(true);
   });
 
   it("keeps explicit custom memory tools authoritative when the memory slot selects LanceDB", async () => {

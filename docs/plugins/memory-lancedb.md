@@ -32,11 +32,12 @@ but only one plugin owns the active memory slot at a time.
 </Note>
 
 <Note>
-The agent setting `memorySearch.rememberAcrossConversations` requires the
-default `memory-core` slot because Memory Core enforces its private transcript
-boundary. With `memory-lancedb` selected, use LanceDB's `autoRecall` or its
-`memory_recall` tool through [advanced Active Memory](/concepts/active-memory#lancedb-memory).
-`openclaw doctor` warns when the product setting and this slot are combined.
+LanceDB's `memory_recall` does not receive the protected private transcript
+authorization used by `memorySearch.rememberAcrossConversations`. Use LanceDB's
+`autoRecall` or its `memory_recall` tool through
+[advanced Active Memory](/concepts/active-memory#lancedb-memory).
+`openclaw doctor` reports when Remember across conversations is unavailable
+with the current memory provider.
 </Note>
 
 ## Quick start

@@ -449,18 +449,18 @@ function isActiveMemoryPluginAvailable(cfg: OpenClawConfig): boolean {
 }
 
 function resolveActiveMemoryConversationRecallSupport(cfg: OpenClawConfig): {
-  memorySlot: string;
+  providerSupported: boolean;
   memorySearchAllowed: boolean;
 } {
   const plugins = normalizePluginsConfig(cfg.plugins);
-  const memorySlot = plugins.slots.memory ?? "none";
+  const providerSupported = plugins.slots.memory === defaultSlotIdForKey("memory");
   const entry = cfg.plugins?.entries?.["active-memory"];
   const config = isRecord(entry?.config) ? entry.config : undefined;
   if (!Array.isArray(config?.toolsAllow)) {
-    return { memorySlot, memorySearchAllowed: true };
+    return { providerSupported, memorySearchAllowed: true };
   }
   return {
-    memorySlot,
+    providerSupported,
     memorySearchAllowed: config.toolsAllow.some(
       (toolName) =>
         typeof toolName === "string" && toolName.trim().toLowerCase() === "memory_search",
@@ -476,7 +476,6 @@ function noteRememberAcrossConversationsHealth(params: {
   const agentIds = listRememberAcrossConversationAgentIds(params.cfg, params.defaultAgentId);
   const activeMemoryAvailable = isActiveMemoryPluginAvailable(params.cfg);
   const conversationRecallSupport = resolveActiveMemoryConversationRecallSupport(params.cfg);
-  const memoryCoreSlot = defaultSlotIdForKey("memory");
   for (const agentId of agentIds) {
     if (!activeMemoryAvailable) {
       params.noteFn(
@@ -484,9 +483,9 @@ function noteRememberAcrossConversationsHealth(params: {
         "Memory search",
       );
     }
-    if (activeMemoryAvailable && conversationRecallSupport.memorySlot !== memoryCoreSlot) {
+    if (activeMemoryAvailable && !conversationRecallSupport.providerSupported) {
       params.noteFn(
-        `Remember across conversations is enabled for agent "${agentId}", but it requires the ${memoryCoreSlot} memory slot. plugins.slots.memory currently selects "${conversationRecallSupport.memorySlot}". Keep ${memoryCoreSlot} selected or turn off Remember across conversations; advanced Active Memory can still use the selected plugin's own recall tools.`,
+        `Remember across conversations is enabled for agent "${agentId}", but the current memory provider does not support protected private transcript recall. Turn off Remember across conversations or use that provider's own recall path; advanced Active Memory can still use its recall tools.`,
         "Memory search",
       );
     } else if (activeMemoryAvailable && !conversationRecallSupport.memorySearchAllowed) {

@@ -72,13 +72,12 @@ adds `sessions` to the agent's resolved memory sources. With QMD, it also
 enables that agent's session export; no separate
 `memory.qmd.sessions.enabled` setting is required for this mode.
 
-The selected `plugins.slots.memory` must be unset (the default) or
-`memory-core`. The builtin and QMD backends both run inside Memory Core.
-Alternate memory plugins can keep using their own recall hooks and advanced
-Active Memory tools, but this setting is skipped because its private transcript
-authorization is implemented by Memory Core. `openclaw doctor` reports an
-unsupported memory slot or an explicit Active Memory `toolsAllow` list that
-omits `memory_search`.
+OpenClaw's built-in memory provider supports this protected path with both the
+builtin and QMD backends. Alternate memory providers can keep using their own
+recall hooks and advanced Active Memory tools, but this setting is skipped
+unless the current provider supports protected private transcript recall.
+`openclaw doctor` reports an unsupported provider or an explicit Active Memory
+`toolsAllow` list that omits `memory_search`.
 
 The retrieval boundary is narrower than general session search:
 
