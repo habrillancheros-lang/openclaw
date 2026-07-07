@@ -986,7 +986,7 @@ function downloadWorkspaceJson(filename: string, json: string): void {
 function runWorkspaceExport(props: DashboardProps, state: DashboardUiState): void {
   void exportWorkspace(props.client)
     .then((file) => downloadWorkspaceJson(file.filename, file.json))
-    .catch((err) => {
+    .catch((err: unknown) => {
       state.actionError = err instanceof Error ? err.message : String(err);
       props.onRequestUpdate?.();
     });
