@@ -2608,10 +2608,16 @@ export function startHeartbeatRunner(opts: {
           source: params.source,
           mergeRequestedHeartbeat: true,
         });
-        // External plugin targets from explicit heartbeat overrides (e.g.
-        // cron/manual wakes) may not be in the active registry. Pre-activate
-        // before the no-bootstrap hot path resolves delivery.
-        preactivateHeartbeatChannelPlugins({ cfg: wakeConfig, heartbeat: effectiveHeartbeat });
+        // External plugin targets from heartbeat overrides (e.g. cron/manual
+        // wakes with a requestedHeartbeat) may not be in the active registry.
+        // Only preactivate when a requested override is present — configured
+        // targets were already preactivated in updateConfig. Without this
+        // gate, every session/agent targeted wake without an override would
+        // call allowBootstrap: true again, re-scanning all installed plugins
+        // and reintroducing the latency loop this PR removes.
+        if (requestedHeartbeat) {
+          preactivateHeartbeatChannelPlugins({ cfg: wakeConfig, heartbeat: effectiveHeartbeat });
+        }
         try {
           const res = await runOnce({
             cfg: wakeConfig,

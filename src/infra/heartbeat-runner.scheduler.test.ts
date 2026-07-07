@@ -16,6 +16,12 @@ import {
   resetHeartbeatWakeStateForTests,
 } from "./heartbeat-wake.js";
 
+const preactivateMock = vi.hoisted(() => vi.fn());
+
+vi.mock("./outbound/heartbeat-pre-activate.js", () => ({
+  preactivateHeartbeatChannelPlugins: preactivateMock,
+}));
+
 describe("startHeartbeatRunner", () => {
   type RunOnce = Parameters<typeof startHeartbeatRunner>[0]["runOnce"];
   type MockRunOnce = RunOnce & { mock: { calls: unknown[][] } };
@@ -926,6 +932,83 @@ describe("startHeartbeatRunner", () => {
     await expect(runSpy.mock.results[1]?.value).resolves.toEqual({
       status: "ran",
       durationMs: 1,
+    });
+
+    runner.stop();
+  });
+
+  it("does not preactivate plugin channels on targeted wakes without a heartbeat override", async () => {
+    // Regression: targeted wakes (session/agent) without requestedHeartbeat
+    // must NOT re-trigger preactivation. Configured targets were already
+    // preactivated in updateConfig; re-scanning would re-introduce the
+    // plugin-bootstrap latency this PR removes.
+    useFakeHeartbeatTime();
+    preactivateMock.mockClear();
+
+    const runSpy = vi.fn().mockResolvedValue({ status: "ran", durationMs: 1 });
+    const cfg = {
+      ...heartbeatConfig([{ id: "main", heartbeat: { every: "30m" } }]),
+    } as OpenClawConfig;
+
+    const runner = startHeartbeatRunner({
+      cfg,
+      runOnce: runSpy,
+      stableSchedulerSeed: TEST_SCHEDULER_SEED,
+    });
+    // updateConfig during startup preactivates once — clear for clean assertion.
+    preactivateMock.mockClear();
+
+    requestHeartbeat({
+      source: "cron",
+      intent: "event",
+      reason: "cron:job-123",
+      agentId: "main",
+      sessionKey: "agent:main:discord:channel:alerts",
+      coalesceMs: 0,
+    });
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(preactivateMock).not.toHaveBeenCalled();
+
+    runner.stop();
+  });
+
+  it("preactivates plugin channels on targeted wakes with a heartbeat override", async () => {
+    // Targeted wakes WITH requestedHeartbeat must preactivate the merged
+    // effective heartbeat so external plugin targets are in the registry
+    // before the no-bootstrap hot path resolves delivery.
+    useFakeHeartbeatTime();
+    preactivateMock.mockClear();
+
+    const runSpy = vi.fn().mockResolvedValue({ status: "ran", durationMs: 1 });
+    const cfg = {
+      ...heartbeatConfig([{ id: "main", heartbeat: { every: "30m" } }]),
+    } as OpenClawConfig;
+
+    const runner = startHeartbeatRunner({
+      cfg,
+      runOnce: runSpy,
+      stableSchedulerSeed: TEST_SCHEDULER_SEED,
+    });
+    preactivateMock.mockClear();
+
+    requestHeartbeat({
+      source: "cron",
+      intent: "event",
+      reason: "cron:job-123",
+      agentId: "main",
+      sessionKey: "agent:main:discord:channel:alerts",
+      heartbeat: { target: "external-plugin", to: "room:ops" },
+      coalesceMs: 0,
+    });
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(preactivateMock).toHaveBeenCalledTimes(1);
+    expect(preactivateMock).toHaveBeenCalledWith({
+      cfg,
+      heartbeat: expect.objectContaining({ target: "external-plugin" }),
     });
 
     runner.stop();
