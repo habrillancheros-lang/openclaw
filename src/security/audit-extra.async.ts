@@ -89,6 +89,25 @@ export async function collectPluginsTrustFindings(
   return await collect(params);
 }
 
+export async function collectPluginLoadPathFindings(params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  execIcacls?: ExecFn;
+}): Promise<SecurityAuditFinding[]> {
+  const { collectPluginLoadPathFindings: collect } = await import("./audit-plugin-load-paths.js");
+  return await collect(params);
+}
+
+export async function collectSecretRefEnvFallbackFindings(params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+}): Promise<SecurityAuditFinding[]> {
+  const { collectSecretRefEnvFallbackFindings: collect } =
+    await import("./audit-secretref-env-fallback.js");
+  return await collect(params);
+}
+
 // --------------------------------------------------------------------------
 // Helpers
 // --------------------------------------------------------------------------

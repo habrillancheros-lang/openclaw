@@ -21,8 +21,10 @@ export {
 } from "./audit-extra.sync.js";
 
 export {
-  collectSandboxBrowserHashLabelFindings,
   collectIncludeFilePermFindings,
+  collectPluginLoadPathFindings,
+  collectSandboxBrowserHashLabelFindings,
+  collectSecretRefEnvFallbackFindings,
   collectStateDeepFilesystemFindings,
   readConfigSnapshotForAudit,
 } from "./audit-extra.async.js";
