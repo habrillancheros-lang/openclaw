@@ -1745,6 +1745,13 @@ export async function runEmbeddedAttempt(
         agentId: sessionAgentId,
       }),
       onToolOutcome: params.onToolOutcome,
+      onYield: (message) => {
+        yieldDetected = true;
+        yieldMessage = message;
+        queueYieldInterruptForSession?.();
+        runAbortController.abort("sessions_yield");
+        abortSessionForYield?.();
+      },
       allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
     };
     const codeModeTools = codeModeControlsEnabledForRun
