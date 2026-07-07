@@ -104,6 +104,22 @@ describe("active-memory plugin", () => {
       },
     };
   };
+  const currentRuntimeConfig = () => {
+    const startupAgents = api.config.agents as Record<string, unknown> | undefined;
+    const liveAgents = configFile.agents as Record<string, unknown> | undefined;
+    return {
+      ...api.config,
+      ...configFile,
+      ...(startupAgents || liveAgents
+        ? {
+            agents: {
+              ...startupAgents,
+              ...liveAgents,
+            },
+          }
+        : {}),
+    };
+  };
   const api: any = {
     get pluginConfig() {
       return pluginConfig;
@@ -169,8 +185,8 @@ describe("active-memory plugin", () => {
           }),
       },
       config: {
-        current: () => configFile,
-        loadConfig: () => configFile,
+        current: currentRuntimeConfig,
+        loadConfig: currentRuntimeConfig,
         mutateConfigFile: vi.fn(
           async ({ mutate }: { mutate: (draft: Record<string, unknown>) => void }) => {
             const draft = structuredClone(configFile);
@@ -481,6 +497,500 @@ describe("active-memory plugin", () => {
     );
 
     expect(lastEmbeddedRunParams().lane).toBe("active-memory");
+  });
+
+  it("runs product recall for an opted-in direct session without an Active Memory agent entry", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            workspace: "/tmp/live-personal-workspace",
+            agentDir: "/tmp/live-personal-agent",
+            model: { primary: "openai/gpt-5.5" },
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+    const sessionKey = "agent:personal:telegram:direct:owner";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(lastEmbeddedRunParams().conversationRecall).toEqual({
+      anchorSessionKey: sessionKey,
+      scope: "same-agent-private",
+      corpus: "sessions",
+    });
+    expect(lastEmbeddedRunParams().toolsAllow).toEqual(["memory_search"]);
+    expect(lastEmbeddedRunParams()).toMatchObject({
+      workspaceDir: "/tmp/live-personal-workspace",
+      agentDir: "/tmp/live-personal-agent",
+      provider: "openai",
+      model: "gpt-5.5",
+    });
+    expect(embeddedRunConfig()).toMatchObject({
+      agents: {
+        list: [
+          {
+            id: "personal",
+            workspace: "/tmp/live-personal-workspace",
+            agentDir: "/tmp/live-personal-agent",
+            model: { primary: "openai/gpt-5.5" },
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    });
+  });
+
+  it("keeps product recall available when Lossless Claw owns the context-engine slot", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+      plugins: {
+        ...(configFile.plugins as Record<string, unknown>),
+        slots: {
+          contextEngine: "lossless-claw",
+        },
+      },
+    };
+    const sessionKey = "agent:personal:telegram:direct:owner";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(lastEmbeddedRunParams().conversationRecall).toEqual({
+      anchorSessionKey: sessionKey,
+      scope: "same-agent-private",
+      corpus: "sessions",
+    });
+    expect(hasWarnLine("does not support protected private transcript recall")).toBe(false);
+  });
+
+  it.each([
+    {
+      name: "denylist",
+      pluginConfig: { deniedChatIds: ["owner"] },
+    },
+    {
+      name: "allowlist",
+      pluginConfig: { allowedChatIds: ["someone-else"] },
+    },
+  ])(
+    "does not run product recall outside the configured chat $name",
+    async ({ pluginConfig: chatFilterConfig }) => {
+      syncRuntimePluginConfig({ agents: [], logging: true, ...chatFilterConfig });
+      configFile = {
+        ...configFile,
+        agents: {
+          list: [
+            {
+              id: "personal",
+              memorySearch: { rememberAcrossConversations: true },
+            },
+          ],
+        },
+      };
+      const sessionKey = "agent:personal:telegram:direct:owner";
+      hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+      await hooks.before_prompt_build(
+        { prompt: "what do I usually order?", messages: [] },
+        {
+          agentId: "personal",
+          trigger: "user",
+          sessionKey,
+          messageProvider: "telegram",
+          channelId: "owner",
+        },
+      );
+
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it("matches case-preserved conversation ids against lowercased deny lists", async () => {
+    api.pluginConfig = {
+      agents: ["main"],
+      allowedChatTypes: ["direct", "group"],
+      deniedChatIds: ["AbCdEfGh=="],
+    };
+    plugin.register(api as unknown as OpenClawPluginApi);
+
+    // Signal group ids keep their case inside session keys while configured
+    // deny/allow entries are lowercased; matching must be case-insensitive.
+    const result = await hooks.before_prompt_build(
+      { prompt: "hi", messages: [] },
+      {
+        agentId: "main",
+        trigger: "user",
+        sessionKey: "agent:main:signal:group:AbCdEfGh==",
+        messageProvider: "signal",
+        channelId: "signal",
+      },
+    );
+
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    expect(result).toBeUndefined();
+  });
+
+  it("does not run product recall for a denylisted peer on a main-scope DM session", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true, deniedChatIds: ["owner"] });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+    // dmScope=main direct chats collapse to agent:<id>:<mainKey>, so the
+    // session key exposes no peer id; the hook channelId still carries it.
+    const sessionKey = "agent:personal:main";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
+  it("runs product recall without an explicit Active Memory config entry", async () => {
+    configFile = {
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+      plugins: { entries: {} },
+    };
+    const sessionKey = "agent:personal:telegram:direct:owner";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(lastEmbeddedRunParams().conversationRecall).toEqual({
+      anchorSessionKey: sessionKey,
+      scope: "same-agent-private",
+      corpus: "sessions",
+    });
+  });
+
+  it("runs product recall for an opted-in persistent explicit UI session", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+    const sessionKey = "agent:personal:explicit:laptop";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-explicit", updatedAt: 0 };
+
+    await hooks.before_prompt_build(
+      { prompt: "do you remember my preference?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "webchat",
+      },
+    );
+
+    expect(lastEmbeddedRunParams().conversationRecall).toEqual({
+      anchorSessionKey: sessionKey,
+      scope: "same-agent-private",
+      corpus: "sessions",
+    });
+  });
+
+  it("does not treat a headless explicit key as a private UI destination", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+
+    await hooks.before_prompt_build(
+      { prompt: "do you remember my preference?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey: "agent:personal:explicit:headless-run",
+      },
+    );
+
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
+  it("fails open without running product recall when memory_search is unavailable", async () => {
+    syncRuntimePluginConfig({ agents: [], toolsAllow: ["memory_get"], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+
+    const result = await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey: "agent:personal:telegram:direct:owner",
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(result).toBeUndefined();
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    expect(hasWarnLine("memory_search is unavailable")).toBe(true);
+  });
+
+  it.each(["memory-lancedb", "custom-memory"])(
+    "does not expose product transcript recall through the %s memory slot",
+    async (memorySlot) => {
+      syncRuntimePluginConfig({
+        agents: [],
+        toolsAllow: ["memory_search"],
+        logging: true,
+      });
+      setMemorySlot(memorySlot);
+      configFile = {
+        ...configFile,
+        agents: {
+          list: [
+            {
+              id: "personal",
+              memorySearch: { rememberAcrossConversations: true },
+            },
+          ],
+        },
+      };
+
+      const result = await hooks.before_prompt_build(
+        { prompt: "what do I usually order?", messages: [] },
+        {
+          agentId: "personal",
+          trigger: "user",
+          sessionKey: "agent:personal:telegram:direct:owner",
+          messageProvider: "telegram",
+          channelId: "owner",
+        },
+      );
+
+      expect(result).toBeUndefined();
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      expect(hasWarnLine("does not support protected private transcript recall")).toBe(true);
+    },
+  );
+
+  it("does not run product recall for an opted-in group destination", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey: "agent:personal:telegram:group:family",
+        messageProvider: "telegram",
+        channelId: "family",
+      },
+    );
+
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
+  it("keeps advanced Active Memory group behavior outside conversation recall", async () => {
+    syncRuntimePluginConfig({
+      agents: ["personal"],
+      allowedChatTypes: ["group"],
+      logging: true,
+    });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+
+    await hooks.before_prompt_build(
+      { prompt: "what context helps here?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey: "agent:personal:telegram:group:family",
+        messageProvider: "telegram",
+        channelId: "family",
+      },
+    );
+
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(lastEmbeddedRunParams().conversationRecall).toBeUndefined();
+  });
+
+  it("keeps configured corpora for advanced private recall", async () => {
+    syncRuntimePluginConfig({ agents: ["personal"], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+    const sessionKey = "agent:personal:telegram:direct:owner";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(lastEmbeddedRunParams().conversationRecall).toEqual({
+      anchorSessionKey: sessionKey,
+      scope: "same-agent-private",
+      corpus: "configured",
+    });
+  });
+
+  it("lets a remember-only agent pause recall for one session", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+    const sessionKey = "agent:personal:telegram:direct:owner";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+    const offResult = await registeredCommands["active-memory"].handler({
+      channel: "telegram",
+      isAuthorizedSender: true,
+      sessionKey,
+      args: "off",
+      commandBody: "/active-memory off",
+      config: configFile,
+      requestConversationBinding: async () => ({ status: "error", message: "unsupported" }),
+      detachConversationBinding: async () => ({ removed: false }),
+      getCurrentConversationBinding: async () => null,
+    });
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(offResult.text).toBe("Active Memory: off for this session.");
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
   });
 
   it("registers a session-scoped active-memory toggle command", async () => {
@@ -821,6 +1331,38 @@ describe("active-memory plugin", () => {
         trigger: "user",
         sessionKey: "agent:main:live-config-disable",
         messageProvider: "webchat",
+      },
+    );
+
+    expect(result).toBeUndefined();
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
+  it("honors an outer plugin disable for remember-only recall", async () => {
+    configFile = {
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+      plugins: {
+        entries: {
+          "active-memory": { enabled: false },
+        },
+      },
+    };
+
+    const result = await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey: "agent:personal:telegram:direct:owner",
+        messageProvider: "telegram",
+        channelId: "owner",
       },
     );
 
@@ -1520,7 +2062,7 @@ describe("active-memory plugin", () => {
   });
 
   it("lets active memory inherit the main QMD search mode when configured", async () => {
-    api.config = {
+    const qmdConfig = {
       agents: {
         defaults: {
           model: {
@@ -1534,6 +2076,11 @@ describe("active-memory plugin", () => {
           searchMode: "query",
         },
       },
+    };
+    api.config = qmdConfig;
+    configFile = {
+      ...configFile,
+      ...qmdConfig,
     };
     api.pluginConfig = {
       agents: ["main"],
@@ -1673,6 +2220,39 @@ describe("active-memory plugin", () => {
     const runParams = lastEmbeddedRunParams();
     expect(runParams.toolsAllow).toEqual(["memory_recall"]);
     expect(runParams.prompt).toContain("Configured memory tools: memory_recall.");
+  });
+
+  it("keeps advanced LanceDB recall separate from product transcript recall", async () => {
+    setMemorySlot("memory-lancedb");
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "main",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+
+    await hooks.before_prompt_build(
+      {
+        prompt: "What did we decide about active memory?",
+        messages: [],
+      },
+      {
+        agentId: "main",
+        trigger: "user",
+        sessionKey: "agent:main:main",
+        messageProvider: "webchat",
+      },
+    );
+
+    const runParams = lastEmbeddedRunParams();
+    expect(runParams.toolsAllow).toEqual(["memory_recall"]);
+    expect(runParams.conversationRecall).toBeUndefined();
+    expect(hasWarnLine("does not support protected private transcript recall")).toBe(true);
   });
 
   it("keeps explicit custom memory tools authoritative when the memory slot selects LanceDB", async () => {
@@ -3323,6 +3903,47 @@ describe("active-memory plugin", () => {
     expect(infoLines.join("\n")).not.toContain("cached status=");
   });
 
+  it("does not cache cross-conversation recall summaries", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+    const sessionKey = "agent:personal:telegram:direct:owner";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+    runEmbeddedAgent.mockImplementation(async (params: { sessionFile: string }) => {
+      await writeUsableMemoryTranscript(params.sessionFile, "lemon pepper wings");
+      return {
+        payloads: [{ text: "User usually orders lemon pepper wings." }],
+      };
+    });
+    const ctx = {
+      agentId: "personal",
+      trigger: "user",
+      sessionKey,
+      messageProvider: "telegram",
+      channelId: "owner",
+    };
+
+    await hooks.before_prompt_build({ prompt: "what do I usually order?", messages: [] }, ctx);
+    await hooks.before_prompt_build({ prompt: "what do I usually order?", messages: [] }, ctx);
+
+    // Memory Core re-authorizes each recall against live session state; a cached
+    // summary would replay private transcript context after eligibility changes.
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
+    const infoLines = vi
+      .mocked(api.logger.info)
+      .mock.calls.map((call: unknown[]) => String(call[0]));
+    expect(infoLines.join("\n")).not.toContain("cached status=");
+  });
+
   it("surfaces timeout_partial summaries in status lines, metadata, and prompt prefixes", () => {
     const summary = "User prefers aisle seats.";
     const config = testing.normalizePluginConfig({
@@ -3422,7 +4043,7 @@ describe("active-memory plugin", () => {
       expect(hoisted.closeActiveMemorySearchManager).toHaveBeenCalled();
     });
     expect(hoisted.closeActiveMemorySearchManager).toHaveBeenCalledWith({
-      cfg: configFile,
+      cfg: currentRuntimeConfig(),
       agentId: "main",
     });
   });

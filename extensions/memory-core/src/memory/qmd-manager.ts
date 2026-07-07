@@ -1551,7 +1551,14 @@ export class QmdMemoryManager implements MemorySearchManager {
       this.qmd.limits.maxResults,
       opts?.maxResults ?? this.qmd.limits.maxResults,
     );
-    const requestedSources = opts?.sources?.length ? uniqueValues(opts.sources) : undefined;
+    // Remember-only session exports are indexed for trusted recall but are not
+    // part of ordinary manager searches. Explicit export keeps its existing
+    // ordinary-access behavior; trusted recall always passes sources=sessions.
+    const requestedSources = opts?.sources?.length
+      ? uniqueValues(opts.sources)
+      : this.qmd.sessions.readable
+        ? undefined
+        : (["memory"] satisfies MemorySource[]);
     const collectionNames = this.listManagedCollectionNames(requestedSources);
     const limit = resultLimit;
     if (collectionNames.length === 0) {
@@ -3439,6 +3446,12 @@ export class QmdMemoryManager implements MemorySearchManager {
       if (!rootResult) {
         throw new Error(`unknown qmd collection: ${collection}`);
       }
+      // Remember-only session exports are search-only for trusted recall;
+      // memory_get may read them only when the operator explicitly enabled
+      // memory.qmd.sessions (sessions.readable).
+      if (rootResult.kind === "sessions" && !this.qmd.sessions.readable) {
+        throw new Error("path required");
+      }
       const joined = rest.join("/");
       const resolved = path.resolve(rootResult.path, joined);
       if (!this.isWithinRoot(rootResult.path, resolved)) {
@@ -3460,6 +3473,11 @@ export class QmdMemoryManager implements MemorySearchManager {
   private isIndexedWorkspaceReadPath(absPath: string): boolean {
     const normalizedAbsPath = path.normalize(absPath);
     for (const [collection, rootValue] of this.collectionRoots.entries()) {
+      // Same read gate as resolveReadPath: non-readable session exports must not
+      // become readable through workspace-relative indexed-path resolution.
+      if (rootValue.kind === "sessions" && !this.qmd.sessions.readable) {
+        continue;
+      }
       if (!this.isWithinRoot(rootValue.path, normalizedAbsPath)) {
         continue;
       }
