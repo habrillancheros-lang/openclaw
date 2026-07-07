@@ -711,6 +711,12 @@ export const en: TranslationMap = {
     header: {
       subtitle: "Arrange widgets and tabs for this workspace.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Build your first workspace tab",
       primary: "Ask your agent to build a tab.",

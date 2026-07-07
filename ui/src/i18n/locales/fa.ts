@@ -714,6 +714,12 @@ export const fa: TranslationMap = {
     header: {
       subtitle: "ویجت‌ها و تب‌های این فضای کاری را مرتب کنید.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "اولین تب فضای کاری خود را بسازید",
       primary: "از عامل خود بخواهید تا یک تب بسازد.",

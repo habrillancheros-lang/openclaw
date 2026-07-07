@@ -5,9 +5,11 @@ import {
   cancelActiveDrag,
   clearActiveDrag,
   DASHBOARD_POLL_INTERVAL_MS,
+  exportWorkspace,
   getDashboardState,
   hiddenTabs,
   hideWidget,
+  importWorkspace,
   loadWorkspace,
   moveWidget,
   moveWidgetToTab,
@@ -518,5 +520,88 @@ describe("data-refresh polling", () => {
   it("exposes a sane default interval within the spec window", () => {
     expect(DASHBOARD_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(30_000);
     expect(DASHBOARD_POLL_INTERVAL_MS).toBeLessThanOrEqual(60_000);
+  });
+});
+
+describe("exportWorkspace", () => {
+  it("fetches the strict doc from the gateway and serializes it", async () => {
+    const request = vi.fn(async () => ({ doc: sampleDoc, workspaceVersion: 3 }));
+    const client = mockClient({ request: request as never });
+    const file = await exportWorkspace(client);
+    expect(request).toHaveBeenCalledWith("dashboard.workspace.get", {});
+    expect(file.filename).toMatch(/^dashboard-workspace-.*\.json$/);
+    expect(JSON.parse(file.json)).toEqual(sampleDoc);
+  });
+
+  it("throws when disconnected", async () => {
+    await expect(exportWorkspace(null)).rejects.toThrow(/connected/i);
+  });
+});
+
+describe("importWorkspace", () => {
+  it("sanitizes custom widgets to pending then applies via workspace.replace", async () => {
+    const host = {};
+    const state = getDashboardState(host);
+    const request = vi.fn(async (method: string) =>
+      method === "dashboard.workspace.get" ? { doc: sampleDoc, workspaceVersion: 3 } : {},
+    );
+    const client = mockClient({ request: request as never });
+    const imported = {
+      schemaVersion: 1,
+      workspaceVersion: 0,
+      tabs: [
+        {
+          slug: "main",
+          title: "Main",
+          hidden: false,
+          createdBy: "user",
+          widgets: [
+            {
+              id: "cw",
+              kind: "custom:charts",
+              grid: { x: 0, y: 0, w: 4, h: 2 },
+              collapsed: false,
+              hidden: false,
+            },
+          ],
+        },
+      ],
+      widgetsRegistry: { charts: { status: "approved", createdBy: "agent:x", approvedBy: "user" } },
+      prefs: { tabOrder: ["main"] },
+    };
+    const ok = await importWorkspace(state, client, JSON.stringify(imported));
+    expect(ok).toBe(true);
+    const replaceCall = request.mock.calls.find(
+      (call) => call[0] === "dashboard.workspace.replace",
+    );
+    expect(replaceCall).toBeDefined();
+    const sentDoc = (replaceCall![1] as { doc: { widgetsRegistry: Record<string, unknown> } }).doc;
+    // NEVER auto-approve an imported custom widget.
+    expect(sentDoc.widgetsRegistry.charts).toEqual({ status: "pending", createdBy: "agent:x" });
+    expect(state.actionError).toBeNull();
+  });
+
+  it("surfaces a validation failure from the gateway as an action error", async () => {
+    const host = {};
+    const state = getDashboardState(host);
+    const request = vi.fn(async (method: string) => {
+      if (method === "dashboard.workspace.replace") {
+        throw new Error("tabs[0].slug is invalid");
+      }
+      return {};
+    });
+    const client = mockClient({ request: request as never });
+    const ok = await importWorkspace(state, client, JSON.stringify({ tabs: [{ slug: "BAD" }] }));
+    expect(ok).toBe(false);
+    expect(state.actionError).toContain("slug is invalid");
+  });
+
+  it("rejects malformed JSON with an action error", async () => {
+    const host = {};
+    const state = getDashboardState(host);
+    const client = mockClient();
+    const ok = await importWorkspace(state, client, "{not json");
+    expect(ok).toBe(false);
+    expect(state.actionError).toMatch(/valid JSON/);
   });
 });

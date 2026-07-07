@@ -712,6 +712,12 @@ export const hi: TranslationMap = {
     header: {
       subtitle: "इस वर्कस्पेस के लिए विजेट और टैब व्यवस्थित करें।",
     },
+    distribution: {
+      export: "निर्यात करें",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "अपना पहला वर्कस्पेस टैब बनाएं",
       primary: "टैब बनाने के लिए अपने एजेंट से पूछें।",

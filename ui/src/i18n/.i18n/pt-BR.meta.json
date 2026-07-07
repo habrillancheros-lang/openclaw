@@ -1,11 +1,16 @@
 {
-  "fallbackKeys": [],
-  "generatedAt": "2026-07-06T17:42:13.674Z",
+  "fallbackKeys": [
+    "dashboard.distribution.export",
+    "dashboard.distribution.exportTitle",
+    "dashboard.distribution.import",
+    "dashboard.distribution.importTitle"
+  ],
+  "generatedAt": "2026-07-07T23:42:49.694Z",
   "locale": "pt-BR",
   "model": "claude-opus-4-8",
   "provider": "anthropic",
-  "sourceHash": "01aa34c3e5e294afdbb2a240519fc7b0e9169661342e28a315deb8139eafeab9",
-  "totalKeys": 1685,
+  "sourceHash": "f1f1d3546b39f0c430cd8e27f25aea6814e2ec72c9935a83cb5ea6550445b04b",
+  "totalKeys": 1689,
   "translatedKeys": 1685,
   "workflow": 1
 }

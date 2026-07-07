@@ -713,6 +713,12 @@ export const pt_BR: TranslationMap = {
     header: {
       subtitle: "Organize widgets e abas para este espaço de trabalho.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Crie sua primeira aba de espaço de trabalho",
       primary: "Peça ao seu agente para criar uma aba.",

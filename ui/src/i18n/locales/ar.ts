@@ -712,6 +712,12 @@ export const ar: TranslationMap = {
     header: {
       subtitle: "رتّب الأدوات وعلامات التبويب لهذه مساحة العمل.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "أنشئ علامة تبويب مساحة العمل الأولى الخاصة بك",
       primary: "اطلب من وكيلك إنشاء علامة تبويب.",

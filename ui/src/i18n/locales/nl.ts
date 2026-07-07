@@ -715,6 +715,12 @@ export const nl: TranslationMap = {
     header: {
       subtitle: "Orden widgets en tabbladen voor deze werkruimte.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Bouw je eerste werkruimtetabblad",
       primary: "Vraag je agent om een tabblad te bouwen.",

@@ -714,6 +714,12 @@ export const vi: TranslationMap = {
     header: {
       subtitle: "Sắp xếp các tiện ích và thẻ cho không gian làm việc này.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Xây dựng thẻ không gian làm việc đầu tiên của bạn",
       primary: "Yêu cầu tác nhân của bạn xây dựng một thẻ.",

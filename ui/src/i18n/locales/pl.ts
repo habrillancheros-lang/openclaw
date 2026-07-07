@@ -714,6 +714,12 @@ export const pl: TranslationMap = {
     header: {
       subtitle: "Układ widżetów i kart dla tego obszaru roboczego.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Zbuduj swoją pierwszą kartę obszaru roboczego",
       primary: "Poproś agenta o zbudowanie karty.",

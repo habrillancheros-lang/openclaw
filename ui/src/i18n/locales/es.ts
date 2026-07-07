@@ -715,6 +715,12 @@ export const es: TranslationMap = {
     header: {
       subtitle: "Organiza los widgets y pestañas de este espacio de trabajo.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Crea tu primera pestaña de espacio de trabajo",
       primary: "Pide a tu agente que cree una pestaña.",

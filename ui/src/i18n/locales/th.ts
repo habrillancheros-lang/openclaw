@@ -710,6 +710,12 @@ export const th: TranslationMap = {
     header: {
       subtitle: "จัดเรียงวิดเจ็ตและแท็บสำหรับพื้นที่ทำงานนี้",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "สร้างแท็บพื้นที่ทำงานแรกของคุณ",
       primary: "ขอให้เอเจนต์สร้างแท็บ",

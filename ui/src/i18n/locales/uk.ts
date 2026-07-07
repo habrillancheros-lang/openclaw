@@ -716,6 +716,12 @@ export const uk: TranslationMap = {
     header: {
       subtitle: "Упорядкуйте віджети та вкладки для цього робочого простору.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Створіть свою першу вкладку робочого простору",
       primary: "Попросіть свого агента створити вкладку.",

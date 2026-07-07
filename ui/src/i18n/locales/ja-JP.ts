@@ -718,6 +718,12 @@ export const ja_JP: TranslationMap = {
     header: {
       subtitle: "このワークスペースのウィジェットとタブを配置します。",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "最初のワークスペースタブを作成する",
       primary: "エージェントにタブの作成を依頼する",

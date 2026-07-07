@@ -7,6 +7,14 @@
 
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import {
+  parseWorkspaceImport,
+  sanitizeImportedWorkspace,
+  serializeWorkspaceExport,
+  workspaceDocFromPayload,
+  workspaceExportFilename,
+  type WorkspaceExportOptions,
+} from "./distribution.ts";
+import {
   DASHBOARD_GRID_COLUMNS,
   dashboardAgentProvenance,
   type DashboardBinding,
@@ -669,6 +677,58 @@ export async function approveWidget(
   } catch (err) {
     state.actionError = formatError(err);
     notify(state);
+  }
+}
+
+// --- Workspace export / import (distribution, #101155) -----------------------
+
+export type WorkspaceExportFile = { filename: string; json: string };
+
+/**
+ * Fetch the strict workspace doc and serialize it (optionally a chosen tab subset)
+ * for download. Reads the canonical `workspace.json` from the gateway so the export
+ * round-trips through `validateWorkspaceDoc` on re-import (the UI read model is
+ * lossy). Throws when disconnected; the caller surfaces the failure.
+ */
+export async function exportWorkspace(
+  client: GatewayBrowserClient | null,
+  options: WorkspaceExportOptions = {},
+): Promise<WorkspaceExportFile> {
+  if (!client) {
+    throw new Error("Not connected.");
+  }
+  const payload = await client.request("dashboard.workspace.get", {});
+  const doc = workspaceDocFromPayload(payload);
+  return { filename: workspaceExportFilename(), json: serializeWorkspaceExport(doc, options) };
+}
+
+/**
+ * Import a workspace JSON file: parse, coerce every custom widget to `pending` (so
+ * the L5 approval gate runs — an import NEVER auto-approves), then apply via the
+ * existing `dashboard.workspace.replace`, which RE-VALIDATES the doc server-side.
+ * A parse or validation failure surfaces as an `actionError` toast; returns whether
+ * the import applied.
+ */
+export async function importWorkspace(
+  state: DashboardUiState,
+  client: GatewayBrowserClient | null,
+  text: string,
+): Promise<boolean> {
+  if (!client) {
+    return false;
+  }
+  state.actionError = null;
+  notify(state);
+  try {
+    const doc = sanitizeImportedWorkspace(parseWorkspaceImport(text));
+    await client.request("dashboard.workspace.replace", { doc });
+    // Refresh immediately rather than wait for the plugin.dashboard.changed echo.
+    await loadWorkspace(state, client, { silent: true });
+    return true;
+  } catch (err) {
+    state.actionError = formatError(err);
+    notify(state);
+    return false;
   }
 }
 

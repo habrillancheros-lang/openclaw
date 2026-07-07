@@ -709,6 +709,12 @@ export const zh_CN: TranslationMap = {
     header: {
       subtitle: "整理此工作区的小组件和标签页。",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "构建您的第一个工作区标签页",
       primary: "让您的代理构建一个标签页。",

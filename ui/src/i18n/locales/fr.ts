@@ -719,6 +719,12 @@ export const fr: TranslationMap = {
     header: {
       subtitle: "Organisez les widgets et les onglets de cet espace de travail.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Créez votre premier onglet d'espace de travail",
       primary: "Demandez à votre agent de créer un onglet.",

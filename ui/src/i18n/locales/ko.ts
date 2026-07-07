@@ -711,6 +711,12 @@ export const ko: TranslationMap = {
     header: {
       subtitle: "이 워크스페이스의 위젯과 탭을 배치하세요.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "첫 번째 워크스페이스 탭 만들기",
       primary: "에이전트에게 탭을 만들도록 요청하세요.",

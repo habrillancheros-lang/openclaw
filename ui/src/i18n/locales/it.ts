@@ -718,6 +718,12 @@ export const it: TranslationMap = {
     header: {
       subtitle: "Organizza widget e schede per questa area di lavoro.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "Crea la prima scheda dell'area di lavoro",
       primary: "Chiedi al tuo agente di creare una scheda.",

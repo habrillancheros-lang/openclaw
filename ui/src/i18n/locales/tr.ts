@@ -717,6 +717,12 @@ export const tr: TranslationMap = {
     header: {
       subtitle: "Bu çalışma alanı için widget'ları ve sekmeleri düzenleyin.",
     },
+    distribution: {
+      export: "Export",
+      exportTitle: "Download this workspace as a JSON file",
+      import: "Import",
+      importTitle: "Import a workspace from a JSON file",
+    },
     onboarding: {
       title: "İlk çalışma alanı sekmenizi oluşturun",
       primary: "Ajanınıza bir sekme oluşturmasını isteyin.",
