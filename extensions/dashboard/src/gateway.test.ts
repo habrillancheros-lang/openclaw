@@ -123,7 +123,7 @@ describe("dashboard gateway methods", () => {
       const [event, payload] = broadcast.mock.calls[0]!;
       expect(event).toBe("plugin.dashboard.presence");
       // Payload keys are EXACTLY operator/tabSlug/at — no doc/widgets/state leak.
-      expect(Object.keys(payload as object).sort()).toEqual(["at", "operator", "tabSlug"]);
+      expect(Object.keys(payload as object).toSorted()).toEqual(["at", "operator", "tabSlug"]);
       expect(payload).toMatchObject({ operator: "device:device-a", tabSlug: "ops" });
       expect(typeof (payload as { at: unknown }).at).toBe("number");
     });
@@ -189,7 +189,8 @@ describe("dashboard gateway methods", () => {
 
       // Operator A sees the private tab.
       const asA = await callMethodAs(methods.get("dashboard.workspace.get")!, "device-a", {});
-      const slugsForA = (asA.response?.[1]?.doc.tabs as Array<{ slug: string }>).map((t) => t.slug);
+      const docForA = asA.response?.[1]?.doc as { tabs: Array<{ slug: string }> };
+      const slugsForA = docForA.tabs.map((t) => t.slug);
       expect(slugsForA).toContain("secrets");
       expect(slugsForA).toContain("team");
 
@@ -207,9 +208,8 @@ describe("dashboard gateway methods", () => {
 
       // An unidentified operator (no device) is fail-closed out of the private tab.
       const anon = await callMethod(methods.get("dashboard.workspace.get")!, {});
-      expect(
-        (anon.response?.[1]?.doc.tabs as Array<{ slug: string }>).map((t) => t.slug),
-      ).not.toContain("secrets");
+      const docForAnon = anon.response?.[1]?.doc as { tabs: Array<{ slug: string }> };
+      expect(docForAnon.tabs.map((t) => t.slug)).not.toContain("secrets");
     });
   });
 

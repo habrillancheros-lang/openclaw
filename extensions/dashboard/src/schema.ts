@@ -58,7 +58,7 @@ export const CURRENT_WORKSPACE_SCHEMA_VERSION = 1;
 
 const TAB_SLUG_PATTERN = /^[a-z0-9-]{1,40}$/;
 const ACTOR_PATTERN = /^(user|system|agent:[A-Za-z0-9._-]{1,64})$/;
-const TAB_VISIBILITY_VALUES: readonly DashboardTabVisibility[] = ["shared", "private"];
+const TAB_VISIBILITY_VALUES = new Set<DashboardTabVisibility>(["shared", "private"]);
 /** Bounded opaque operator-identity string (e.g. `device:<id>`). */
 const TAB_OWNER_PATTERN = /^[A-Za-z0-9:._-]{1,128}$/;
 const WIDGET_ID_PATTERN = /^[A-Za-z0-9_-]{1,48}$/;
@@ -270,10 +270,7 @@ function validateVisibility(value: unknown, path: string): DashboardTabVisibilit
   if (value === undefined) {
     return undefined;
   }
-  if (
-    typeof value !== "string" ||
-    !TAB_VISIBILITY_VALUES.includes(value as DashboardTabVisibility)
-  ) {
+  if (typeof value !== "string" || !TAB_VISIBILITY_VALUES.has(value as DashboardTabVisibility)) {
     throw new Error(`${path}.visibility must be "shared" or "private"`);
   }
   return value as DashboardTabVisibility;

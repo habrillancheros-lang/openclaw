@@ -113,7 +113,7 @@ export function presenceForTab(
   prunePresence(state, now);
   return [...state.entries.entries()]
     .filter(([operator, entry]) => entry.tabSlug === tabSlug && operator !== state.self)
-    .sort((a, b) => b[1].at - a[1].at)
+    .toSorted((a, b) => b[1].at - a[1].at)
     .map(([operator]) => operator);
 }
 
