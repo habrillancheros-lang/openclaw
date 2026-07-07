@@ -2478,8 +2478,8 @@ export function startHeartbeatRunner(opts: {
       return;
     }
     // Pre-activate heartbeat plugin channels so the hot path can skip
-    // bootstrap for explicitly configured external targets. Startup covers
-    // the initial config; this call covers hot reload and config updates.
+    // bootstrap for explicitly configured external targets. Covers both the
+    // initial startup config and hot-reload/config-update paths.
     preactivateHeartbeatChannelPlugins({ cfg });
     const now = Date.now();
     const prevAgents = state.agents;
