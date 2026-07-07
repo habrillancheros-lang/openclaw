@@ -68,12 +68,19 @@ describe("dashboard gateway methods", () => {
       "dashboard.widget.approve",
       "dashboard.workspace.replace",
       "dashboard.workspace.undo",
+      "dashboard.workspace.history.list",
+      "dashboard.workspace.history.get",
       "dashboard.data.read",
     ]);
-    expect(methods.get("dashboard.workspace.get")?.opts).toEqual({ scope: "operator.read" });
-    expect(methods.get("dashboard.data.read")?.opts).toEqual({ scope: "operator.read" });
+    const readMethods = new Set([
+      "dashboard.workspace.get",
+      "dashboard.data.read",
+      "dashboard.workspace.history.list",
+      "dashboard.workspace.history.get",
+    ]);
     for (const [name, method] of methods) {
-      if (name === "dashboard.workspace.get" || name === "dashboard.data.read") {
+      if (readMethods.has(name)) {
+        expect(method.opts).toEqual({ scope: "operator.read" });
         continue;
       }
       expect(method.opts).toEqual({ scope: "operator.write" });
@@ -224,6 +231,68 @@ describe("dashboard gateway methods", () => {
         undo.response?.[1]?.doc.tabs.some((tab: { slug: string }) => tab.slug === "main"),
       ).toBe(true);
       expect(broadcast).toHaveBeenCalledTimes(8);
+    });
+  });
+
+  it("serves undo-ring history as read-only metadata and full snapshots", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const { api, methods } = createApi();
+      registerDashboardGatewayMethods({ api, store: new DashboardStore({ stateDir }) });
+      const broadcast = vi.fn();
+
+      // Seed (v1) then three tab creates (v2..v4); each write snapshots the prior doc.
+      await callMethod(methods.get("dashboard.workspace.get")!, {}, broadcast);
+      await callMethod(methods.get("dashboard.tab.create")!, { title: "One" }, broadcast);
+      await callMethod(methods.get("dashboard.tab.create")!, { title: "Two" }, broadcast);
+      await callMethod(methods.get("dashboard.tab.create")!, { title: "Three" }, broadcast);
+
+      const historyBroadcast = vi.fn();
+      const list = await callMethod(
+        methods.get("dashboard.workspace.history.list")!,
+        {},
+        historyBroadcast,
+      );
+      expect(list.response?.[0]).toBe(true);
+      const entries = list.response?.[1]?.entries as Array<{
+        version: number;
+        savedAt: string;
+        bytes: number;
+        doc?: unknown;
+      }>;
+      // Newest-first, snapshot metadata only — never a doc body.
+      expect(entries.map((entry) => entry.version)).toEqual([3, 2, 1]);
+      for (const entry of entries) {
+        expect(entry.bytes).toBeGreaterThan(0);
+        expect(typeof entry.savedAt).toBe("string");
+        expect(entry).not.toHaveProperty("doc");
+      }
+
+      const snapshot = await callMethod(
+        methods.get("dashboard.workspace.history.get")!,
+        { version: 2 },
+        historyBroadcast,
+      );
+      expect(snapshot.response?.[0]).toBe(true);
+      expect(snapshot.response?.[1]?.doc.workspaceVersion).toBe(2);
+
+      const missing = await callMethod(
+        methods.get("dashboard.workspace.history.get")!,
+        { version: 999 },
+        historyBroadcast,
+      );
+      expect(missing.response?.[0]).toBe(false);
+      expect(missing.response?.[2]?.message).toContain("no dashboard history snapshot");
+
+      const badParam = await callMethod(
+        methods.get("dashboard.workspace.history.get")!,
+        { version: -1 },
+        historyBroadcast,
+      );
+      expect(badParam.response?.[0]).toBe(false);
+      expect(badParam.response?.[2]?.message).toContain("non-negative integer");
+
+      // Read-only: no history call ever broadcasts a change.
+      expect(historyBroadcast).not.toHaveBeenCalled();
     });
   });
 });

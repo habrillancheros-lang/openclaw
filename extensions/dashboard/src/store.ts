@@ -8,6 +8,14 @@ import { migrateWorkspaceDoc, validateWorkspaceDoc, type WorkspaceDoc } from "./
 export type DashboardMutationOptions = { actor: string };
 export type DashboardMutationResult = { doc: WorkspaceDoc; changed: boolean };
 
+/**
+ * Read-only metadata for one undo-ring snapshot (M2 time-travel). `version` is the
+ * snapshot's own `workspaceVersion` (the state it represents), NOT the ring
+ * filename (which is that version + 1, the mutation that superseded it). Bodies
+ * are never included here — callers fetch a full snapshot via `getHistorySnapshot`.
+ */
+export type DashboardHistoryEntry = { version: number; savedAt: string; bytes: number };
+
 const MAX_WORKSPACE_BYTES = 256 * 1024;
 const UNDO_RING_SIZE = 20;
 
@@ -105,6 +113,59 @@ export class DashboardStore {
       await fs.rm(snapshotPath, { force: true });
       return snapshot;
     });
+  }
+
+  /**
+   * List undo-ring snapshots newest-first as metadata only (M2 history.list). Reads
+   * the ring but never mutates it, so it needs no exclusive lock. `bytes` is the
+   * on-disk serialized size; `savedAt` is the file mtime (when the snapshot was
+   * written). Snapshots that fail validation are skipped rather than failing the
+   * whole listing.
+   */
+  async listHistory(): Promise<DashboardHistoryEntry[]> {
+    const files = await this.listUndoFiles();
+    const entries = await Promise.all(
+      files.map(async (fileName): Promise<DashboardHistoryEntry | undefined> => {
+        const filePath = path.join(this.undoDir, fileName);
+        try {
+          const [content, stat] = await Promise.all([
+            fs.readFile(filePath, "utf8"),
+            fs.stat(filePath),
+          ]);
+          const doc = validateWorkspaceDoc(JSON.parse(content) as unknown);
+          return {
+            version: doc.workspaceVersion,
+            savedAt: stat.mtime.toISOString(),
+            bytes: Buffer.byteLength(content, "utf8"),
+          };
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    return entries
+      .filter((entry): entry is DashboardHistoryEntry => entry !== undefined)
+      .toSorted((a, b) => b.version - a.version);
+  }
+
+  /**
+   * Return the full snapshot doc for a ring `version` (M2 history.get), or throw if
+   * it is no longer in the ring. Read-only; matches on the snapshot's own
+   * `workspaceVersion` so callers never depend on the ring filename offset.
+   */
+  async getHistorySnapshot(version: number): Promise<WorkspaceDoc> {
+    const files = await this.listUndoFiles();
+    for (const fileName of files) {
+      const raw = await readJsonFile(path.join(this.undoDir, fileName));
+      if (raw === undefined) {
+        continue;
+      }
+      const doc = validateWorkspaceDoc(raw);
+      if (doc.workspaceVersion === version) {
+        return doc;
+      }
+    }
+    throw new Error(`no dashboard history snapshot for version ${version}`);
   }
 
   private async runExclusive<T>(run: () => Promise<T>): Promise<T> {

@@ -77,6 +77,60 @@ describe("DashboardStore", () => {
     });
   });
 
+  it("lists undo-ring history newest-first as metadata only", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const store = new DashboardStore({ stateDir });
+      await store.read();
+      for (let index = 1; index <= 3; index += 1) {
+        await store.mutate(
+          (draft) => {
+            draft.tabs[0]!.title = `Overview ${index}`;
+          },
+          { actor: "user" },
+        );
+      }
+
+      const history = await store.listHistory();
+
+      // Snapshots represent the pre-mutation versions 1..3, newest-first.
+      expect(history.map((entry) => entry.version)).toEqual([3, 2, 1]);
+      for (const entry of history) {
+        expect(entry.bytes).toBeGreaterThan(0);
+        expect(new Date(entry.savedAt).toISOString()).toBe(entry.savedAt);
+        // Metadata only — never a document body.
+        expect(Object.keys(entry).toSorted()).toEqual(["bytes", "savedAt", "version"]);
+      }
+    });
+  });
+
+  it("returns the exact snapshot doc for a history version", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const store = new DashboardStore({ stateDir });
+      await store.read();
+      await store.mutate(
+        (draft) => {
+          draft.tabs[0]!.title = "Renamed";
+        },
+        { actor: "user" },
+      );
+
+      // Version 1 is the seeded doc, snapshotted when version 2 was written.
+      const snapshot = await store.getHistorySnapshot(1);
+      expect(snapshot.workspaceVersion).toBe(1);
+      expect(snapshot.tabs[0]?.title).toBe("Overview");
+
+      await expect(store.getHistorySnapshot(999)).rejects.toThrow("no dashboard history snapshot");
+    });
+  });
+
+  it("returns an empty history before any mutation", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const store = new DashboardStore({ stateDir });
+      await store.read();
+      expect(await store.listHistory()).toEqual([]);
+    });
+  });
+
   it("rejects oversized mutations without changing the document on disk", async () => {
     await withTempStateDir(async (stateDir) => {
       const store = new DashboardStore({ stateDir });

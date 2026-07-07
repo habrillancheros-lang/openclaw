@@ -88,6 +88,14 @@ function readOptionalActor(record: Record<string, unknown>): DashboardActor {
   return actor;
 }
 
+function readVersion(record: Record<string, unknown>, key = "version"): number {
+  const value = record[key];
+  if (!Number.isInteger(value) || (value as number) < 0) {
+    throw new Error(`${key} must be a non-negative integer`);
+  }
+  return value as number;
+}
+
 function readSlug(record: Record<string, unknown>, key = "slug"): string {
   const slug = readRequiredString(record, key, key);
   if (!TAB_SLUG_PATTERN.test(slug)) {
@@ -722,6 +730,32 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
       }
     },
     { scope: WRITE_SCOPE },
+  );
+
+  api.registerGatewayMethod(
+    "dashboard.workspace.history.list",
+    async ({ respond }) => {
+      try {
+        respond(true, { entries: await store.listHistory() });
+      } catch (error) {
+        respondError(respond, error);
+      }
+    },
+    { scope: READ_SCOPE },
+  );
+
+  api.registerGatewayMethod(
+    "dashboard.workspace.history.get",
+    async ({ params: requestParams, respond }) => {
+      try {
+        const params = readParams(requestParams, ["version"]);
+        const doc = await store.getHistorySnapshot(readVersion(params));
+        respond(true, { doc });
+      } catch (error) {
+        respondError(respond, error);
+      }
+    },
+    { scope: READ_SCOPE },
   );
 
   api.registerGatewayMethod(
