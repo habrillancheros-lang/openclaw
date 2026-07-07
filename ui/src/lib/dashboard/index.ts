@@ -13,6 +13,7 @@ import {
   type DashboardChangedEvent,
   type DashboardGridRect,
   type DashboardTab,
+  type DashboardTabLayout,
   type DashboardWidget,
   type DashboardWidgetRegistryEntry,
   type DashboardWidgetStatus,
@@ -193,6 +194,7 @@ function normalizeTab(value: unknown): DashboardTab | null {
     title: readString(value.title, slug),
     hidden: value.hidden === true,
     widgets,
+    ...(value.layout === "full" || value.layout === "grid" ? { layout: value.layout } : {}),
     ...(typeof value.icon === "string" ? { icon: value.icon } : {}),
     ...(typeof value.createdBy === "string" ? { createdBy: value.createdBy } : {}),
   };
@@ -641,6 +643,44 @@ export function moveWidgetToTab(
       };
     },
   });
+}
+
+/**
+ * Set a tab's content layout ("grid" | "full") → `dashboard.tab.update` (WRITE).
+ * Optimistically flips the tab layout so the full-bleed toggle feels instant, then
+ * reverts to the pre-mutation snapshot on failure (surfacing `actionError`). The
+ * revert is guarded like the widget mutations so a concurrent refetch isn't stomped.
+ */
+export async function setTabLayout(
+  state: DashboardUiState,
+  client: GatewayBrowserClient | null,
+  params: { slug: string; layout: DashboardTabLayout },
+): Promise<void> {
+  if (!client || !state.workspace) {
+    return;
+  }
+  const previous = state.workspace;
+  const optimistic: DashboardWorkspace = {
+    ...previous,
+    tabs: previous.tabs.map((tab) =>
+      tab.slug === params.slug ? { ...tab, layout: params.layout } : tab,
+    ),
+  };
+  state.workspace = optimistic;
+  state.actionError = null;
+  notify(state);
+  try {
+    await client.request("dashboard.tab.update", {
+      slug: params.slug,
+      patch: { layout: params.layout },
+    });
+  } catch (err) {
+    if (state.workspace === optimistic) {
+      state.workspace = previous;
+    }
+    state.actionError = formatError(err);
+    notify(state);
+  }
 }
 
 /**

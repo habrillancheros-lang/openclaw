@@ -713,6 +713,8 @@ export const vi: TranslationMap = {
     },
     header: {
       subtitle: "Sắp xếp các tiện ích và thẻ cho không gian làm việc này.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Xây dựng thẻ không gian làm việc đầu tiên của bạn",

@@ -715,6 +715,8 @@ export const uk: TranslationMap = {
     },
     header: {
       subtitle: "Упорядкуйте віджети та вкладки для цього робочого простору.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Створіть свою першу вкладку робочого простору",

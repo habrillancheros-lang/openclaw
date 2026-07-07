@@ -708,6 +708,8 @@ export const zh_TW: TranslationMap = {
     },
     header: {
       subtitle: "排列此工作區的小工具和分頁。",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "建立您的第一個工作區分頁",

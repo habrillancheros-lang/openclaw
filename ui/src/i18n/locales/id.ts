@@ -712,6 +712,8 @@ export const id: TranslationMap = {
     },
     header: {
       subtitle: "Atur widget dan tab untuk ruang kerja ini.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Buat tab ruang kerja pertama Anda",

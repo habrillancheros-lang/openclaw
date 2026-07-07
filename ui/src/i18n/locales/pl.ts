@@ -713,6 +713,8 @@ export const pl: TranslationMap = {
     },
     header: {
       subtitle: "Układ widżetów i kart dla tego obszaru roboczego.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Zbuduj swoją pierwszą kartę obszaru roboczego",

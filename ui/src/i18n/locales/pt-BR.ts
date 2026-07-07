@@ -712,6 +712,8 @@ export const pt_BR: TranslationMap = {
     },
     header: {
       subtitle: "Organize widgets e abas para este espaço de trabalho.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Crie sua primeira aba de espaço de trabalho",

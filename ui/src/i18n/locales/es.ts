@@ -714,6 +714,8 @@ export const es: TranslationMap = {
     },
     header: {
       subtitle: "Organiza los widgets y pestañas de este espacio de trabajo.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Crea tu primera pestaña de espacio de trabajo",

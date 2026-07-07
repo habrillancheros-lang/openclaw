@@ -717,6 +717,8 @@ export const de: TranslationMap = {
     },
     header: {
       subtitle: "Widgets und Tabs für diesen Arbeitsbereich anordnen.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Erstellen Sie Ihren ersten Arbeitsbereich-Tab",

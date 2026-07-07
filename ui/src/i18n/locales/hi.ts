@@ -711,6 +711,8 @@ export const hi: TranslationMap = {
     },
     header: {
       subtitle: "इस वर्कस्पेस के लिए विजेट और टैब व्यवस्थित करें।",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "अपना पहला वर्कस्पेस टैब बनाएं",

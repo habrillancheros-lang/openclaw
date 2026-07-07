@@ -717,6 +717,8 @@ export const ja_JP: TranslationMap = {
     },
     header: {
       subtitle: "このワークスペースのウィジェットとタブを配置します。",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "最初のワークスペースタブを作成する",

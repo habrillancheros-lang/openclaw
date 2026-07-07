@@ -10,6 +10,7 @@ import {
   type CustomWidgetHostContext,
 } from "../../components/dashboard-custom-widget.ts";
 import {
+  renderWidgetBody,
   renderWidgetCell,
   type DashboardCustomWidgetContext,
   type DashboardWidgetCellCallbacks,
@@ -45,6 +46,7 @@ import {
   resolveActiveSlug,
   registerActiveDrag,
   resolveBinding,
+  setTabLayout,
   setWidgetCollapsed,
   startBindingPolling,
   subscribeToDashboardEvents,
@@ -534,6 +536,9 @@ function renderGrid(
       </div>
     `;
   }
+  if (tab.layout === "full") {
+    return renderFullBleed(props, state, viewState, workspace, tab);
+  }
   const callbacks = makeCallbacks(props, state, viewState, tab);
   const builtinContext: BuiltinWidgetContext = { embed: props.embed ?? DEFAULT_EMBED_CONTEXT };
   const rows = gridRowCount(tab.widgets);
@@ -554,6 +559,37 @@ function renderGrid(
         });
       })}
       ${renderDragGhost(viewState, tab)}
+    </div>
+  `;
+}
+
+/**
+ * Full-bleed layout (#101148): render the tab's FIRST widget filling the whole
+ * content area with no grid chrome (no placement styles, no drag/resize handles).
+ * The widget body reuses the same builtin/custom render path (and per-cell error
+ * boundary) as the grid, so bindings, the sandboxed iframe host, and the approval
+ * gate all behave identically — only the surrounding layout differs.
+ */
+function renderFullBleed(
+  props: DashboardProps,
+  state: DashboardUiState,
+  viewState: DashboardViewState,
+  workspace: DashboardWorkspace,
+  tab: DashboardTab,
+): TemplateResult {
+  const widget = tab.widgets[0]!;
+  const callbacks = makeCallbacks(props, state, viewState, tab);
+  const builtinContext: BuiltinWidgetContext = { embed: props.embed ?? DEFAULT_EMBED_CONTEXT };
+  const custom = buildCustomContext(props, state, viewState, workspace, widget);
+  return html`
+    <div class="dashboard-fullbleed" data-test-id="dashboard-fullbleed" data-widget-id=${widget.id}>
+      ${renderWidgetBody(
+        widget,
+        viewState.bindingResults.get(widget.id) ?? null,
+        builtinContext,
+        callbacks,
+        custom ?? undefined,
+      )}
     </div>
   `;
 }
@@ -925,7 +961,7 @@ function renderBody(
     </div>`;
   }
   return html`
-    ${renderWorkspacesHeader(tab)}
+    ${renderWorkspacesHeader(props, state, tab)}
     ${renderOnboardingBanner(viewState, () => props.onRequestUpdate?.())}
     ${renderTabStrip(state, workspace)} ${renderGrid(props, state, viewState, workspace, tab)}
   `;
@@ -934,13 +970,43 @@ function renderBody(
 /**
  * Page-header treatment for the Workspaces view (#7): the active workspace tab as
  * the title with a subtitle line, matching the app's .page-title / .page-sub
- * idiom used by the other top-level pages.
+ * idiom used by the other top-level pages. The tab-level actions (full-bleed
+ * toggle, #101148) live on the right, writing the tab `layout` via tab.update.
  */
-function renderWorkspacesHeader(tab: DashboardTab): TemplateResult {
+function renderWorkspacesHeader(
+  props: DashboardProps,
+  state: DashboardUiState,
+  tab: DashboardTab,
+): TemplateResult {
+  const isFull = tab.layout === "full";
+  const toggleLayout = () =>
+    void setTabLayout(state, props.client, {
+      slug: tab.slug,
+      layout: isFull ? "grid" : "full",
+    });
   return html`
     <div class="dashboard-page-header" data-test-id="dashboard-page-header">
-      <div class="page-title">${tab.title}</div>
-      <div class="page-sub">${t("dashboard.header.subtitle")}</div>
+      <div class="dashboard-page-header__titles">
+        <div class="page-title">${tab.title}</div>
+        <div class="page-sub">${t("dashboard.header.subtitle")}</div>
+      </div>
+      <div class="dashboard-page-header__actions">
+        <button
+          class="btn btn--small ${isFull ? "btn--primary" : ""}"
+          type="button"
+          data-test-id="dashboard-fullbleed-toggle"
+          aria-pressed=${isFull ? "true" : "false"}
+          title=${isFull
+            ? t("dashboard.header.fullBleedExit")
+            : t("dashboard.header.fullBleedEnter")}
+          @click=${toggleLayout}
+        >
+          <span class="dashboard-page-header__action-icon" aria-hidden="true"
+            >${isFull ? icons.minimize : icons.maximize}</span
+          >
+          ${isFull ? t("dashboard.header.fullBleedExit") : t("dashboard.header.fullBleedEnter")}
+        </button>
+      </div>
     </div>
   `;
 }

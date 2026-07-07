@@ -46,11 +46,16 @@ export type DashboardWidget = {
   props?: Record<string, unknown>;
 };
 
+/** Tab content layout: the default 12-col grid, or a single full-bleed widget. */
+export type DashboardTabLayout = "grid" | "full";
+
 export type DashboardTab = {
   slug: string;
   title: string;
   icon?: string;
   hidden: boolean;
+  /** Absent means the default grid layout (00 §full-bleed tab). */
+  layout?: DashboardTabLayout;
   createdBy?: DashboardCreatedBy;
   widgets: DashboardWidget[];
 };

@@ -74,6 +74,28 @@ describe("dashboard workspace schema", () => {
     }, "widgets must contain at most 24 entries");
   });
 
+  it("accepts a full-bleed tab layout", () => {
+    const doc = validDoc();
+    doc.tabs[0]!.layout = "full";
+    expect(validateWorkspaceDoc(doc).tabs[0]!.layout).toBe("full");
+  });
+
+  it("accepts an explicit grid tab layout", () => {
+    const doc = validDoc();
+    doc.tabs[0]!.layout = "grid";
+    expect(validateWorkspaceDoc(doc).tabs[0]!.layout).toBe("grid");
+  });
+
+  it("defaults layout to undefined when omitted", () => {
+    expect(validateWorkspaceDoc(validDoc()).tabs[0]!.layout).toBeUndefined();
+  });
+
+  it("rejects an invalid tab layout value", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.layout = "fullscreen" as never;
+    }, 'layout must be "grid" or "full"');
+  });
+
   it("rejects invalid createdBy provenance", () => {
     expectInvalid((doc) => {
       doc.tabs[0]!.createdBy = "robot" as never;

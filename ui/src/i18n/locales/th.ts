@@ -709,6 +709,8 @@ export const th: TranslationMap = {
     },
     header: {
       subtitle: "จัดเรียงวิดเจ็ตและแท็บสำหรับพื้นที่ทำงานนี้",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "สร้างแท็บพื้นที่ทำงานแรกของคุณ",

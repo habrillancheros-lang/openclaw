@@ -713,6 +713,8 @@ export const fa: TranslationMap = {
     },
     header: {
       subtitle: "ویجت‌ها و تب‌های این فضای کاری را مرتب کنید.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "اولین تب فضای کاری خود را بسازید",

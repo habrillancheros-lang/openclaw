@@ -17,6 +17,7 @@ import {
   type DashboardBinding,
   type DashboardGrid,
   type DashboardTab,
+  type DashboardTabLayout,
   type DashboardWidget,
   type DashboardWidgetRegistryEntry,
   type JsonValue,
@@ -183,6 +184,17 @@ function readSlug(record: Record<string, unknown>, key = "slug"): string {
     throw new Error(`${key} is invalid`);
   }
   return slug;
+}
+
+function readOptionalTabLayout(record: Record<string, unknown>): DashboardTabLayout | undefined {
+  if (!Object.hasOwn(record, "layout")) {
+    return undefined;
+  }
+  const value = record.layout;
+  if (value !== "grid" && value !== "full") {
+    throw new Error('layout must be "grid" or "full"');
+  }
+  return value;
 }
 
 function readWidgetId(record: Record<string, unknown>, key = "id"): string {
@@ -694,15 +706,21 @@ export function createDashboardTools(params: DashboardToolParams): AnyAgentTool[
           title: Type.Optional(Type.String({ description: "New title." })),
           icon: Type.Optional(Type.String({ description: "New icon." })),
           hidden: Type.Optional(Type.Boolean({ description: "Hide or show the tab." })),
+          layout: Type.Optional(
+            Type.Union([Type.Literal("grid"), Type.Literal("full")], {
+              description: 'Content layout: "grid" (default) or "full" (single full-bleed widget).',
+            }),
+          ),
         },
         { additionalProperties: false },
       ),
       execute: async (_toolCallId, rawParams) => {
-        const record = readRecord(rawParams, ["slug", "title", "icon", "hidden"]);
+        const record = readRecord(rawParams, ["slug", "title", "icon", "hidden", "layout"]);
         const slug = readSlug(record);
         const title = readOptionalString(record, "title");
         const icon = readOptionalString(record, "icon");
         const hidden = readOptionalBoolean(record, "hidden");
+        const layout = readOptionalTabLayout(record);
         return await runMutation({
           ...mutationBase,
           changedTabSlug: slug,
@@ -711,6 +729,7 @@ export function createDashboardTools(params: DashboardToolParams): AnyAgentTool[
               ...(title !== undefined ? { title } : {}),
               ...(icon !== undefined ? { icon } : {}),
               ...(hidden !== undefined ? { hidden } : {}),
+              ...(layout !== undefined ? { layout } : {}),
             });
           },
         });

@@ -128,6 +128,62 @@ describe("renderDashboard", () => {
   });
 });
 
+describe("full-bleed tab layout (#101148)", () => {
+  afterEach(() => {
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("renders a single widget with no grid chrome when layout is full", () => {
+    const host = {};
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = {
+      ...doc,
+      tabs: doc.tabs.map((tab) => (tab.slug === "main" ? { ...tab, layout: "full" } : tab)),
+    };
+    state.activeSlug = "main";
+    const container = renderView(host);
+    // Full-bleed container present; the grid (and its drag/resize chrome) is not.
+    expect(container.querySelector('[data-test-id="dashboard-fullbleed"]')).not.toBeNull();
+    expect(container.querySelector('[data-test-id="dashboard-grid"]')).toBeNull();
+    expect(container.querySelector(".dashboard-widget__resize")).toBeNull();
+    // The first widget's body still renders through the normal render path.
+    expect(container.querySelector('[data-test-id="dashboard-fullbleed"]')?.textContent).toContain(
+      "hello",
+    );
+  });
+
+  it("toggles the tab layout via dashboard.tab.update from the header button", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const request = vi.fn(async () => ({}));
+    const client = {
+      request,
+      addEventListener: vi.fn(() => () => {}),
+    } as unknown as GatewayBrowserClient;
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = doc;
+    state.activeSlug = "main";
+    try {
+      render(renderDashboard({ host, client, connected: true }), host);
+      const toggle = host.querySelector<HTMLButtonElement>(
+        '[data-test-id="dashboard-fullbleed-toggle"]',
+      );
+      expect(toggle).not.toBeNull();
+      expect(toggle!.getAttribute("aria-pressed")).toBe("false");
+      toggle!.click();
+      expect(request).toHaveBeenCalledWith("dashboard.tab.update", {
+        slug: "main",
+        patch: { layout: "full" },
+      });
+    } finally {
+      stopDashboard(host);
+      host.remove();
+    }
+  });
+});
+
 describe("drag ghost (#4)", () => {
   afterEach(() => {
     window.history.replaceState({}, "", "/");

@@ -24,11 +24,14 @@ export type DashboardWidget = {
   bindings?: Record<string, DashboardBinding>;
   props?: JsonValue;
 };
+export type DashboardTabLayout = "grid" | "full";
 export type DashboardTab = {
   slug: string;
   title: string;
   icon?: string;
   hidden: boolean;
+  /** Content layout: the default 12-col grid, or a single full-bleed widget. */
+  layout?: DashboardTabLayout;
   createdBy: DashboardActor;
   widgets: DashboardWidget[];
 };
@@ -255,9 +258,23 @@ function validateWidget(value: unknown, path: string): DashboardWidget {
   };
 }
 
+function validateTabLayout(value: unknown, path: string): DashboardTabLayout | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value !== "grid" && value !== "full") {
+    throw new Error(`${path}.layout must be "grid" or "full"`);
+  }
+  return value;
+}
+
 function validateTab(value: unknown, path: string): DashboardTab {
   const record = assertRecord(value, path);
-  assertKnownKeys(record, ["slug", "title", "icon", "hidden", "createdBy", "widgets"], path);
+  assertKnownKeys(
+    record,
+    ["slug", "title", "icon", "hidden", "layout", "createdBy", "widgets"],
+    path,
+  );
   const slug = requireString(record, "slug", path);
   if (!TAB_SLUG_PATTERN.test(slug)) {
     throw new Error(`${path}.slug is invalid`);
@@ -270,6 +287,7 @@ function validateTab(value: unknown, path: string): DashboardTab {
   if (icon !== undefined && icon.length > 40) {
     throw new Error(`${path}.icon must be 40 characters or fewer`);
   }
+  const layout = validateTabLayout(record.layout, path);
   const widgets = requireArray(record.widgets, `${path}.widgets`);
   if (widgets.length > 24) {
     throw new Error(`${path}.widgets must contain at most 24 entries`);
@@ -279,6 +297,7 @@ function validateTab(value: unknown, path: string): DashboardTab {
     title,
     ...(icon !== undefined ? { icon } : {}),
     hidden: requireBoolean(record, "hidden", path),
+    ...(layout !== undefined ? { layout } : {}),
     createdBy: validateActor(record.createdBy, `${path}.createdBy`),
     widgets: widgets.map((widget, index) => validateWidget(widget, `${path}.widgets[${index}]`)),
   };

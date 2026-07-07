@@ -717,6 +717,8 @@ export const it: TranslationMap = {
     },
     header: {
       subtitle: "Organizza widget e schede per questa area di lavoro.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Crea la prima scheda dell'area di lavoro",

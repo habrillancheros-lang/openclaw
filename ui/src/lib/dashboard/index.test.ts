@@ -17,6 +17,7 @@ import {
   removeWidgetFromTab,
   resolveActiveSlug,
   resolveBinding,
+  setTabLayout,
   setWidgetCollapsed,
   updateWidgetTitle,
   startBindingPolling,
@@ -76,6 +77,19 @@ describe("normalizeWorkspace", () => {
     expect(ws.tabs).toHaveLength(1);
     expect(ws.tabs[0].slug).toBe("ok");
     expect(ws.tabs[0].widgets).toHaveLength(0);
+  });
+
+  it("preserves a valid tab layout and drops an invalid one", () => {
+    const ws = normalizeWorkspace({
+      tabs: [
+        { slug: "a", widgets: [], layout: "full" },
+        { slug: "b", widgets: [], layout: "grid" },
+        { slug: "c", widgets: [], layout: "fullscreen" },
+      ],
+    });
+    expect(ws.tabs[0].layout).toBe("full");
+    expect(ws.tabs[1].layout).toBe("grid");
+    expect(ws.tabs[2].layout).toBeUndefined();
   });
 
   it("clamps out-of-range grid coordinates", () => {
@@ -157,6 +171,34 @@ describe("optimistic mutations", () => {
       id: "w1",
       patch: { collapsed: true },
     });
+  });
+
+  it("sets the tab layout optimistically and persists it via dashboard.tab.update", async () => {
+    const host = {};
+    const state = getDashboardState(host);
+    state.workspace = normalizeWorkspace(sampleDoc);
+    const request = vi.fn(async () => ({}));
+    const client = mockClient({ request: request as never });
+    await setTabLayout(state, client, { slug: "main", layout: "full" });
+    expect(state.workspace?.tabs.find((tab) => tab.slug === "main")?.layout).toBe("full");
+    expect(request).toHaveBeenCalledWith("dashboard.tab.update", {
+      slug: "main",
+      patch: { layout: "full" },
+    });
+  });
+
+  it("reverts an optimistic tab-layout change when the RPC fails", async () => {
+    const host = {};
+    const state = getDashboardState(host);
+    state.workspace = normalizeWorkspace(sampleDoc);
+    const client = mockClient({
+      request: vi.fn(async () => {
+        throw new Error("nope");
+      }) as never,
+    });
+    await setTabLayout(state, client, { slug: "main", layout: "full" });
+    expect(state.workspace?.tabs.find((tab) => tab.slug === "main")?.layout).toBeUndefined();
+    expect(state.actionError).toBe("nope");
   });
 
   it("sends every widget mutation in the gateway's { tab, id, ... } param contract", async () => {

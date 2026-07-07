@@ -711,6 +711,8 @@ export const ar: TranslationMap = {
     },
     header: {
       subtitle: "رتّب الأدوات وعلامات التبويب لهذه مساحة العمل.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "أنشئ علامة تبويب مساحة العمل الأولى الخاصة بك",

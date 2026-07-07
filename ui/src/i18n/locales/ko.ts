@@ -710,6 +710,8 @@ export const ko: TranslationMap = {
     },
     header: {
       subtitle: "이 워크스페이스의 위젯과 탭을 배치하세요.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "첫 번째 워크스페이스 탭 만들기",

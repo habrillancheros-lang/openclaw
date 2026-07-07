@@ -113,6 +113,37 @@ describe("dashboard gateway methods", () => {
     });
   });
 
+  it("persists a full-bleed tab layout via dashboard.tab.update", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const { api, methods } = createApi();
+      registerDashboardGatewayMethods({ api, store: new DashboardStore({ stateDir }) });
+      const broadcast = vi.fn();
+
+      await callMethod(
+        methods.get("dashboard.tab.create")!,
+        { slug: "ops", title: "Ops" },
+        broadcast,
+      );
+      const updated = await callMethod(
+        methods.get("dashboard.tab.update")!,
+        { slug: "ops", patch: { layout: "full" } },
+        broadcast,
+      );
+      expect(updated.response?.[0]).toBe(true);
+      expect(
+        updated.response?.[1]?.doc.tabs.find((tab: { slug: string }) => tab.slug === "ops"),
+      ).toMatchObject({ layout: "full" });
+
+      const invalid = await callMethod(
+        methods.get("dashboard.tab.update")!,
+        { slug: "ops", patch: { layout: "fullscreen" } },
+        broadcast,
+      );
+      expect(invalid.response?.[0]).toBe(false);
+      expect(invalid.response?.[2]?.message).toContain('layout must be "grid" or "full"');
+    });
+  });
+
   it("rejects unknown params and bad shapes without broadcasting", async () => {
     await withTempStateDir(async (stateDir) => {
       const { api, methods } = createApi();

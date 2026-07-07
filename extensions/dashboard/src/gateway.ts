@@ -259,8 +259,10 @@ function readRequiredBoolean(record: Record<string, unknown>, key: string): bool
   return value;
 }
 
-function readTabPatch(value: unknown): Partial<Pick<DashboardTab, "title" | "icon" | "hidden">> {
-  const patch = readParams(value, ["title", "icon", "hidden"]);
+function readTabPatch(
+  value: unknown,
+): Partial<Pick<DashboardTab, "title" | "icon" | "hidden" | "layout">> {
+  const patch = readParams(value, ["title", "icon", "hidden", "layout"]);
   const title = readOptionalString(patch, "title");
   if (title !== undefined && (title.length < 1 || title.length > 80)) {
     throw new Error("patch.title must be 1-80 characters");
@@ -270,11 +272,24 @@ function readTabPatch(value: unknown): Partial<Pick<DashboardTab, "title" | "ico
     throw new Error("patch.icon must be 40 characters or fewer");
   }
   const hidden = readBooleanPatch(patch, "hidden");
+  const layout = readTabLayoutPatch(patch);
   return {
     ...(title !== undefined ? { title } : {}),
     ...(icon !== undefined ? { icon } : {}),
     ...(hidden !== undefined ? { hidden } : {}),
+    ...(layout !== undefined ? { layout } : {}),
   };
+}
+
+function readTabLayoutPatch(record: Record<string, unknown>): DashboardTab["layout"] | undefined {
+  if (!Object.hasOwn(record, "layout")) {
+    return undefined;
+  }
+  const value = record.layout;
+  if (value !== "grid" && value !== "full") {
+    throw new Error('layout must be "grid" or "full"');
+  }
+  return value;
 }
 
 function readWidgetPatch(value: unknown): Partial<DashboardWidget> {

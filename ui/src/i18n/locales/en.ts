@@ -710,6 +710,8 @@ export const en: TranslationMap = {
     },
     header: {
       subtitle: "Arrange widgets and tabs for this workspace.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Build your first workspace tab",

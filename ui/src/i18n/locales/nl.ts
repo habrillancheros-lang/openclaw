@@ -714,6 +714,8 @@ export const nl: TranslationMap = {
     },
     header: {
       subtitle: "Orden widgets en tabbladen voor deze werkruimte.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Bouw je eerste werkruimtetabblad",

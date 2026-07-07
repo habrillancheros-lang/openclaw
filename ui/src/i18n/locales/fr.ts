@@ -718,6 +718,8 @@ export const fr: TranslationMap = {
     },
     header: {
       subtitle: "Organisez les widgets et les onglets de cet espace de travail.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Créez votre premier onglet d'espace de travail",

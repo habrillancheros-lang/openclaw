@@ -716,6 +716,8 @@ export const tr: TranslationMap = {
     },
     header: {
       subtitle: "Bu çalışma alanı için widget'ları ve sekmeleri düzenleyin.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "İlk çalışma alanı sekmenizi oluşturun",

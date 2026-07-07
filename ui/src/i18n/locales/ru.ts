@@ -716,6 +716,8 @@ export const ru: TranslationMap = {
     },
     header: {
       subtitle: "Расположите виджеты и вкладки для этого рабочего пространства.",
+      fullBleedEnter: "Full-bleed",
+      fullBleedExit: "Exit full-bleed",
     },
     onboarding: {
       title: "Создайте свою первую вкладку рабочего пространства",
