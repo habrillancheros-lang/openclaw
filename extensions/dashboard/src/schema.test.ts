@@ -79,4 +79,106 @@ describe("dashboard workspace schema", () => {
       doc.tabs[0]!.createdBy = "robot" as never;
     }, "createdBy");
   });
+
+  it("accepts stream bindings on allowlisted event channels", () => {
+    const doc = validDoc();
+    doc.tabs[0]!.widgets[0]!.bindings = {
+      live: { source: "stream", event: "presence", pointer: "/online" },
+    };
+    expect(() => validateWorkspaceDoc(doc)).not.toThrow();
+  });
+
+  it("rejects stream bindings on non-allowlisted event channels", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        live: { source: "stream", event: "evil.channel" } as never,
+      };
+    }, "bindings.live.event is not allowlisted");
+  });
+
+  it("accepts computed bindings for every whitelisted op", () => {
+    for (const op of ["sum", "avg", "min", "max", "last", "count"]) {
+      const doc = validDoc();
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op, inputs: ["a", "b"] } as never,
+        a: { source: "static", value: 1 },
+        b: { source: "static", value: 2 },
+      };
+      expect(() => validateWorkspaceDoc(doc)).not.toThrow();
+    }
+    for (const [op, arg] of [
+      ["pick", "/nested/value"],
+      ["format", "{0} of {1}"],
+    ]) {
+      const doc = validDoc();
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        derived: { source: "computed", op, inputs: ["a"], arg } as never,
+        a: { source: "static", value: 1 },
+      };
+      expect(() => validateWorkspaceDoc(doc)).not.toThrow();
+    }
+  });
+
+  it("rejects unknown computed ops", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op: "eval", inputs: ["a"] } as never,
+        a: { source: "static", value: 1 },
+      };
+    }, "bindings.total.op is not a valid computed op");
+  });
+
+  it("rejects malformed computed inputs (empty + non-string)", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op: "sum", inputs: [] } as never,
+      };
+    }, "bindings.total.inputs must contain 1 to 32 entries");
+
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op: "sum", inputs: [{ nope: true }] } as never,
+        a: { source: "static", value: 1 },
+      };
+    }, "bindings.total.inputs[0] is invalid");
+  });
+
+  it("requires arg for pick/format and forbids it elsewhere", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        derived: { source: "computed", op: "pick", inputs: ["a"] } as never,
+        a: { source: "static", value: 1 },
+      };
+    }, "bindings.derived.arg is required for the pick op");
+
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op: "sum", inputs: ["a"], arg: "x" } as never,
+        a: { source: "static", value: 1 },
+      };
+    }, "bindings.total.arg is not allowed for the sum op");
+  });
+
+  it("rejects computed inputs that reference unknown or computed siblings (cycle policy)", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op: "sum", inputs: ["missing"] } as never,
+      };
+    }, "references unknown binding: missing");
+
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op: "sum", inputs: ["mid"] } as never,
+        mid: { source: "computed", op: "sum", inputs: ["a"] } as never,
+        a: { source: "static", value: 1 },
+      };
+    }, "may not reference another computed binding: mid");
+
+    // Direct self-reference is the degenerate cycle — also rejected.
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        total: { source: "computed", op: "sum", inputs: ["total"] } as never,
+      };
+    }, "may not reference another computed binding: total");
+  });
 });

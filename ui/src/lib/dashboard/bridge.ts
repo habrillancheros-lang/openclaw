@@ -55,6 +55,42 @@ export function isRpcMethodAllowed(method: string): boolean {
   return RPC_METHOD_ALLOWLIST_SET.has(method);
 }
 
+/**
+ * Browser-safe mirror of the server's `STREAM_EVENT_ALLOWLIST` (binding-contract.ts).
+ * KEEP IN SYNC — the `rpc-allowlist-sync.test.ts` guard asserts equality. A `stream`
+ * binding may only subscribe to one of these gateway broadcast channels; the client
+ * re-checks the id here (defense-in-depth) so it never listens on an arbitrary
+ * channel even if a malformed doc slipped past the write-time schema.
+ */
+export const STREAM_EVENT_ALLOWLIST: readonly string[] = [
+  "presence",
+  "sessions.changed",
+  "plugin.dashboard.changed",
+];
+
+const STREAM_EVENT_ALLOWLIST_SET = new Set(STREAM_EVENT_ALLOWLIST);
+
+/** True when a stream binding's event channel is allowlisted (resolve-time re-check). */
+export function isStreamEventAllowed(event: string): boolean {
+  return STREAM_EVENT_ALLOWLIST_SET.has(event);
+}
+
+/**
+ * Browser-safe mirror of the server's `COMPUTED_OPS` (binding-contract.ts). KEEP IN
+ * SYNC — the `rpc-allowlist-sync.test.ts` guard asserts equality. The client resolves
+ * a `computed` binding with a fixed switch over exactly these ops — never eval.
+ */
+export const COMPUTED_OPS: readonly string[] = [
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "last",
+  "count",
+  "pick",
+  "format",
+];
+
 /** child→parent message types. */
 export type WidgetInboundType =
   | "dashboard:ready"

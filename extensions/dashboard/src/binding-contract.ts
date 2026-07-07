@@ -22,6 +22,34 @@ export const DATA_READ_RPC_ALLOWLIST = [
   "cron.runs",
 ] as const;
 
+// Allowlisted gateway broadcast channels a `stream` binding may subscribe to.
+// A stream binding NEVER opens a new network connection — it names one of these
+// events, already multiplexed over the Control UI's single gateway WebSocket, and
+// the client pushes each payload to the widget. Frozen so a stream binding can
+// never listen on an arbitrary/attacker-chosen channel (no SSRF, no new sockets).
+export const STREAM_EVENT_ALLOWLIST = [
+  "presence",
+  "sessions.changed",
+  "plugin.dashboard.changed",
+] as const;
+
+// Whitelisted `computed` operations. A computed binding derives its value from the
+// already-resolved values of sibling bindings using EXACTLY one of these ops — a
+// fixed switch, never an expression language or eval. `pick`/`format` carry a
+// single string argument; every other op reduces the numeric inputs.
+export const COMPUTED_OPS = [
+  "sum",
+  "avg",
+  "min",
+  "max",
+  "last",
+  "count",
+  "pick",
+  "format",
+] as const;
+
+export type ComputedOp = (typeof COMPUTED_OPS)[number];
+
 export type DashboardBindingErrorCode =
   | "binding_denied"
   | "binding_not_found"

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import {
+  type ComputedOp,
   DashboardBindingResolutionError,
   normalizeDashboardDataLogicalPath,
 } from "./binding-contract.js";
@@ -64,6 +65,39 @@ function readBinding(value: unknown): DashboardBinding {
       source: "file",
       path: value.path,
       ...(value.pointer !== undefined ? { pointer: value.pointer } : {}),
+    };
+  }
+  if (value.source === "stream") {
+    if (typeof value.event !== "string" || !value.event.trim()) {
+      throw new DashboardBindingResolutionError(
+        "binding_invalid",
+        "stream binding event is required",
+      );
+    }
+    return {
+      source: "stream",
+      event: value.event,
+      ...(typeof value.pointer === "string" ? { pointer: value.pointer } : {}),
+    };
+  }
+  if (value.source === "computed") {
+    if (typeof value.op !== "string") {
+      throw new DashboardBindingResolutionError(
+        "binding_invalid",
+        "computed binding op is required",
+      );
+    }
+    if (!Array.isArray(value.inputs)) {
+      throw new DashboardBindingResolutionError(
+        "binding_invalid",
+        "computed binding inputs are required",
+      );
+    }
+    return {
+      source: "computed",
+      op: value.op as ComputedOp,
+      inputs: value.inputs as string[],
+      ...(typeof value.arg === "string" ? { arg: value.arg } : {}),
     };
   }
   throw new DashboardBindingResolutionError("binding_invalid", "binding source is invalid");
@@ -146,6 +180,15 @@ export async function resolveBinding(
     throw new DashboardBindingResolutionError(
       "binding_client_resolved",
       "rpc dashboard bindings are resolved by the Control UI gateway client",
+    );
+  }
+  if (binding.source === "stream" || binding.source === "computed") {
+    // Neither resolves server-side: `stream` is a client subscription over the
+    // gateway WebSocket, `computed` derives from sibling values already resolved
+    // in the Control UI. Same client-resolution marker the rpc path uses.
+    throw new DashboardBindingResolutionError(
+      "binding_client_resolved",
+      `${binding.source} dashboard bindings are resolved by the Control UI client`,
     );
   }
   return await resolveFileBinding(binding, options);

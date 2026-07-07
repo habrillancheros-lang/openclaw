@@ -1,4 +1,10 @@
-import { DATA_READ_RPC_ALLOWLIST, normalizeDashboardDataLogicalPath } from "./binding-contract.js";
+import {
+  COMPUTED_OPS,
+  type ComputedOp,
+  DATA_READ_RPC_ALLOWLIST,
+  normalizeDashboardDataLogicalPath,
+  STREAM_EVENT_ALLOWLIST,
+} from "./binding-contract.js";
 
 export type JsonValue =
   | null
@@ -13,7 +19,29 @@ export type DashboardGrid = { x: number; y: number; w: number; h: number };
 export type DashboardRpcBinding = { source: "rpc"; method: string };
 export type DashboardFileBinding = { source: "file"; path: string; pointer?: string };
 export type DashboardStaticBinding = { source: "static"; value: JsonValue };
-export type DashboardBinding = DashboardRpcBinding | DashboardFileBinding | DashboardStaticBinding;
+/**
+ * `stream` binding: PUSH updates from an allowlisted gateway broadcast channel.
+ * Never opens a new socket — it names one of `STREAM_EVENT_ALLOWLIST`, already
+ * multiplexed over the Control UI's gateway WebSocket, and is resolved client-side.
+ */
+export type DashboardStreamBinding = { source: "stream"; event: string; pointer?: string };
+/**
+ * `computed` binding: value DERIVED client-side from the already-resolved values of
+ * SIBLING bindings (`inputs`, by id) via a fixed whitelisted `op` — never eval, never
+ * an expression language. `pick`/`format` carry the single string `arg`.
+ */
+export type DashboardComputedBinding = {
+  source: "computed";
+  op: ComputedOp;
+  inputs: string[];
+  arg?: string;
+};
+export type DashboardBinding =
+  | DashboardRpcBinding
+  | DashboardFileBinding
+  | DashboardStaticBinding
+  | DashboardStreamBinding
+  | DashboardComputedBinding;
 export type DashboardWidget = {
   id: string;
   kind: string;
@@ -55,7 +83,9 @@ const BUILTIN_KIND_PATTERN =
   /^builtin:(stat-card|markdown|table|iframe-embed|sessions|usage|cron|instances|activity)$/;
 const CUSTOM_KIND_PATTERN = /^custom:[A-Za-z0-9._-]{1,64}$/;
 const CUSTOM_WIDGET_NAME_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const BINDING_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const MAX_STATIC_BINDING_BYTES = 8 * 1024;
+const MAX_COMPUTED_INPUTS = 32;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -203,6 +233,48 @@ function validateBinding(value: unknown, path: string): DashboardBinding {
     }
     return { source, value: jsonValue };
   }
+  if (source === "stream") {
+    assertKnownKeys(record, ["source", "event", "pointer"], path);
+    const event = requireString(record, "event", path);
+    if (!STREAM_EVENT_ALLOWLIST.includes(event as (typeof STREAM_EVENT_ALLOWLIST)[number])) {
+      throw new Error(`${path}.event is not allowlisted`);
+    }
+    const pointer = optionalString(record, "pointer", path);
+    if (pointer !== undefined && !pointer.startsWith("/")) {
+      throw new Error(`${path}.pointer must be a JSON pointer`);
+    }
+    return { source, event, ...(pointer !== undefined ? { pointer } : {}) };
+  }
+  if (source === "computed") {
+    assertKnownKeys(record, ["source", "op", "inputs", "arg"], path);
+    const op = requireString(record, "op", path);
+    if (!COMPUTED_OPS.includes(op as ComputedOp)) {
+      throw new Error(`${path}.op is not a valid computed op`);
+    }
+    const rawInputs = requireArray(record.inputs, `${path}.inputs`);
+    if (rawInputs.length < 1 || rawInputs.length > MAX_COMPUTED_INPUTS) {
+      throw new Error(`${path}.inputs must contain 1 to ${MAX_COMPUTED_INPUTS} entries`);
+    }
+    const inputs = rawInputs.map((entry, index) => {
+      if (typeof entry !== "string" || !BINDING_ID_PATTERN.test(entry)) {
+        throw new Error(`${path}.inputs[${index}] is invalid`);
+      }
+      return entry;
+    });
+    // `pick`/`format` require the single string `arg`; every other op forbids it.
+    const needsArg = op === "pick" || op === "format";
+    const arg = optionalString(record, "arg", path);
+    if (needsArg && (arg === undefined || arg.length === 0)) {
+      throw new Error(`${path}.arg is required for the ${op} op`);
+    }
+    if (!needsArg && arg !== undefined) {
+      throw new Error(`${path}.arg is not allowed for the ${op} op`);
+    }
+    if (op === "pick" && arg !== undefined && !arg.startsWith("/")) {
+      throw new Error(`${path}.arg must be a JSON pointer for the pick op`);
+    }
+    return { source, op: op as ComputedOp, inputs, ...(arg !== undefined ? { arg } : {}) };
+  }
   throw new Error(`${path}.source is invalid`);
 }
 
@@ -210,10 +282,30 @@ function validateBindingRecord(value: unknown, path: string): Record<string, Das
   const record = assertRecord(value, path);
   const bindings: Record<string, DashboardBinding> = {};
   for (const [key, entry] of Object.entries(record)) {
-    if (!/^[A-Za-z0-9._-]{1,64}$/.test(key)) {
+    if (!BINDING_ID_PATTERN.test(key)) {
       throw new Error(`${path}.${key} binding id is invalid`);
     }
     bindings[key] = validateBinding(entry, `${path}.${key}`);
+  }
+  // Cross-binding pass for `computed`: every input must name an existing SIBLING
+  // binding that is NOT itself `computed`. Forbidding computed→computed makes a
+  // reference cycle structurally impossible (a computed depends only on leaf
+  // bindings), so no graph walk is needed — this is the cycle policy.
+  for (const [key, binding] of Object.entries(bindings)) {
+    if (binding.source !== "computed") {
+      continue;
+    }
+    for (const input of binding.inputs) {
+      const target = bindings[input];
+      if (!target) {
+        throw new Error(`${path}.${key}.inputs references unknown binding: ${input}`);
+      }
+      if (target.source === "computed") {
+        throw new Error(
+          `${path}.${key}.inputs may not reference another computed binding: ${input}`,
+        );
+      }
+    }
   }
   return bindings;
 }
