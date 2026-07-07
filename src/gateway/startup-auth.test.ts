@@ -6,6 +6,7 @@ import { KNOWN_WEAK_GATEWAY_TOKEN_PLACEHOLDERS } from "./known-weak-gateway-secr
 import {
   assertGatewayAuthNotKnownWeak,
   ensureGatewayStartupAuth,
+  mergeGatewayAuthConfig,
   mergeGatewayTailscaleConfig,
 } from "./startup-auth.js";
 
@@ -72,6 +73,22 @@ describe("mergeGatewayTailscaleConfig", () => {
         { serviceName: "svc:openclaw" },
       ),
     ).toEqual({ mode: "serve", serviceName: "svc:openclaw", resetOnExit: false });
+  });
+});
+
+describe("mergeGatewayAuthConfig", () => {
+  it("preserves explicit tailscale shared-secret overrides", () => {
+    expect(
+      mergeGatewayAuthConfig(
+        { mode: "token", token: "old", allowTailscale: true },
+        { requireTailscaleSharedSecret: true },
+      ),
+    ).toEqual({
+      mode: "token",
+      token: "old",
+      allowTailscale: true,
+      requireTailscaleSharedSecret: true,
+    });
   });
 });
 

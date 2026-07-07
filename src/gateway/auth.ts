@@ -259,7 +259,7 @@ export function assertGatewayAuthConfigured(
   rawAuthConfig?: GatewayAuthConfig | null,
 ): void {
   if (auth.mode === "token" && !auth.token) {
-    if (auth.allowTailscale) {
+    if (auth.allowTailscale && auth.requireTailscaleSharedSecret !== true) {
       return;
     }
     throw new Error(
@@ -432,6 +432,36 @@ function authorizePasswordAuth(params: {
   return { ok: true, method: "password" };
 }
 
+function authorizeSharedSecretAuth(params: {
+  auth: ResolvedGatewayAuth;
+  connectAuth?: ConnectAuth | null;
+  limiter?: AuthRateLimiter;
+  ip?: string;
+  rateLimitScope: string;
+}): GatewayAuthResult {
+  const { auth, connectAuth, limiter, ip, rateLimitScope } = params;
+  if (auth.mode === "token") {
+    return authorizeTokenAuth({
+      authToken: auth.token,
+      connectToken: connectAuth?.token,
+      limiter,
+      ip,
+      rateLimitScope,
+    });
+  }
+  if (auth.mode === "password") {
+    return authorizePasswordAuth({
+      authPassword: auth.password,
+      connectPassword: connectAuth?.password,
+      limiter,
+      ip,
+      rateLimitScope,
+    });
+  }
+  limiter?.recordFailure(ip, rateLimitScope);
+  return { ok: false, reason: "tailscale_shared_secret_auth_unavailable" };
+}
+
 function rejectIfRateLimited(params: {
   limiter?: AuthRateLimiter;
   ip?: string;
@@ -539,12 +569,33 @@ async function authorizeGatewayConnectCore(
     return rateLimitResult;
   }
 
-  if (
-    allowTailscaleHeaderAuth &&
-    auth.allowTailscale &&
-    !localDirect &&
-    !hasExplicitSharedSecretAuth(connectAuth)
-  ) {
+  const canUseTailscaleHeaderAuth = allowTailscaleHeaderAuth && auth.allowTailscale && !localDirect;
+
+  if (canUseTailscaleHeaderAuth && auth.requireTailscaleSharedSecret === true) {
+    const tailscaleCheck = await resolveVerifiedTailscaleUser({
+      req,
+      tailscaleWhois,
+    });
+    if (!tailscaleCheck.ok) {
+      return tailscaleCheck;
+    }
+    const sharedSecretResult = authorizeSharedSecretAuth({
+      auth,
+      connectAuth,
+      limiter,
+      ip,
+      rateLimitScope,
+    });
+    if (!sharedSecretResult.ok) {
+      return sharedSecretResult;
+    }
+    return {
+      ...sharedSecretResult,
+      user: tailscaleCheck.user.login,
+    };
+  }
+
+  if (canUseTailscaleHeaderAuth && !hasExplicitSharedSecretAuth(connectAuth)) {
     const tailscaleCheck = await resolveVerifiedTailscaleUser({
       req,
       tailscaleWhois,
@@ -559,28 +610,7 @@ async function authorizeGatewayConnectCore(
     }
   }
 
-  if (auth.mode === "token") {
-    return authorizeTokenAuth({
-      authToken: auth.token,
-      connectToken: connectAuth?.token,
-      limiter,
-      ip,
-      rateLimitScope,
-    });
-  }
-
-  if (auth.mode === "password") {
-    return authorizePasswordAuth({
-      authPassword: auth.password,
-      connectPassword: connectAuth?.password,
-      limiter,
-      ip,
-      rateLimitScope,
-    });
-  }
-
-  limiter?.recordFailure(ip, rateLimitScope);
-  return { ok: false, reason: "unauthorized" };
+  return authorizeSharedSecretAuth({ auth, connectAuth, limiter, ip, rateLimitScope });
 }
 
 /** Authorize an HTTP gateway request with Tailscale forwarded-header auth disabled. */
