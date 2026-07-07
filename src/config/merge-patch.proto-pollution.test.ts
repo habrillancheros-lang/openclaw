@@ -1,6 +1,6 @@
 // Verifies config merge patches reject prototype pollution inputs.
 import { describe, it, expect } from "vitest";
-import { applyMergePatch } from "./merge-patch.js";
+import { allowConfigMergePatchBlockedObjectKey, applyMergePatch } from "./merge-patch.js";
 
 describe("applyMergePatch prototype pollution guard", () => {
   it("ignores __proto__ keys in patch", () => {
@@ -39,5 +39,62 @@ describe("applyMergePatch prototype pollution guard", () => {
     expect(Object.hasOwn(result.nested, "__proto__")).toBe(false);
     expect(result.nested.polluted).toBeUndefined();
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("allows constructor only as a browser profile record key", () => {
+    const result = applyMergePatch(
+      { browser: { profiles: {} } },
+      {
+        browser: {
+          profiles: {
+            constructor: {
+              cdpPort: 18801,
+              color: "#0066CC",
+              constructor: { polluted: true },
+              prototype: { polluted: true },
+            },
+          },
+        },
+      },
+      { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
+    ) as {
+      browser?: { profiles?: Record<string, Record<string, unknown>> };
+    };
+
+    const profiles = result.browser?.profiles ?? {};
+    expect(Object.hasOwn(profiles, "constructor")).toBe(true);
+    const constructorProfile = profiles["constructor"];
+    expect(constructorProfile?.cdpPort).toBe(18801);
+    expect(Object.hasOwn(constructorProfile ?? {}, "constructor")).toBe(false);
+    expect(Object.hasOwn(constructorProfile ?? {}, "prototype")).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("deletes constructor browser profile record keys without allowing other paths", () => {
+    const result = applyMergePatch(
+      {
+        browser: {
+          profiles: {
+            constructor: { cdpPort: 18801, color: "#0066CC" },
+          },
+        },
+      },
+      {
+        constructor: { polluted: true },
+        browser: {
+          constructor: { polluted: true },
+          profiles: {
+            constructor: null,
+          },
+        },
+      },
+      { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
+    ) as {
+      browser?: { profiles?: Record<string, unknown> };
+    };
+
+    expect(Object.hasOwn(result, "constructor")).toBe(false);
+    expect(Object.hasOwn(result.browser ?? {}, "constructor")).toBe(false);
+    expect(Object.hasOwn(result.browser?.profiles ?? {}, "constructor")).toBe(false);
   });
 });

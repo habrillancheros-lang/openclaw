@@ -403,6 +403,58 @@ describe("gateway config methods", () => {
     }
   });
 
+  it("persists and deletes a browser profile named constructor through config.patch", async () => {
+    const original = await getCurrentConfigObject();
+
+    try {
+      const create = await rpcReq<{ ok?: boolean }>(requireWs(), "config.patch", {
+        raw: JSON.stringify({
+          browser: {
+            profiles: {
+              constructor: {
+                cdpPort: 18991,
+                color: "#0066CC",
+                constructor: { polluted: true },
+                prototype: { polluted: true },
+              },
+            },
+          },
+        }),
+        baseHash: original.hash,
+      });
+      expect(create.ok).toBe(true);
+
+      const afterCreate = await getCurrentConfigObject();
+      const browser = requireConfigObject(afterCreate.config.browser, "browser");
+      const profiles = requireConfigObject(browser.profiles, "browser.profiles");
+      expect(Object.hasOwn(profiles, "constructor")).toBe(true);
+      const profile = requireConfigObject(profiles.constructor, "browser.profiles.constructor");
+      expect(profile.cdpPort).toBe(18991);
+      expect(Object.hasOwn(profile, "constructor")).toBe(false);
+      expect(Object.hasOwn(profile, "prototype")).toBe(false);
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+      const remove = await rpcReq<{ ok?: boolean }>(requireWs(), "config.patch", {
+        raw: JSON.stringify({
+          browser: {
+            profiles: {
+              constructor: null,
+            },
+          },
+        }),
+        baseHash: afterCreate.hash,
+      });
+      expect(remove.ok).toBe(true);
+
+      const afterRemove = await getCurrentConfigObject();
+      const afterBrowser = requireConfigObject(afterRemove.config.browser, "browser");
+      const afterProfiles = requireConfigObject(afterBrowser.profiles, "browser.profiles");
+      expect(Object.hasOwn(afterProfiles, "constructor")).toBe(false);
+    } finally {
+      await restoreConfigFileForTest(original);
+    }
+  });
+
   it("does not reject config.set for unresolved auth-profile refs outside submitted config", async () => {
     const missingEnvVar = `OPENCLAW_MISSING_AUTH_PROFILE_REF_${Date.now()}`;
     await writeUnresolvedAuthProfileTokenRef(missingEnvVar);

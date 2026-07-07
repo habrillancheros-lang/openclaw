@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   collectChangedPaths,
+  createMergePatch,
   formatConfigValidationFailure,
   applyUnsetPathsForWrite,
   restoreEnvRefsFromMap,
@@ -12,6 +13,31 @@ import {
 import type { OpenClawConfig } from "./types.js";
 
 describe("config io write prepare", () => {
+  it("treats constructor as an own config key when creating merge patches", () => {
+    const patch = createMergePatch(
+      {
+        browser: {
+          profiles: {
+            constructor: { cdpPort: 18801, color: "#0066CC" },
+          },
+        },
+      },
+      {
+        browser: {
+          profiles: {},
+        },
+      },
+    );
+
+    expect(patch).toEqual({
+      browser: {
+        profiles: {
+          constructor: null,
+        },
+      },
+    });
+  });
+
   it("persists caller changes onto resolved config without leaking runtime defaults", () => {
     const persisted = resolvePersistCandidateForWrite({
       runtimeConfig: {

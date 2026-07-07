@@ -4,10 +4,17 @@ import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 
 type PlainObject = Record<string, unknown>;
 
+export type MergePatchBlockedObjectKeyContext = {
+  key: string;
+  path: string;
+  parentPath?: string;
+};
+
 type MergePatchOptions = {
   mergeObjectArraysById?: boolean;
   replaceArrayPaths?: ReadonlySet<string>;
   path?: string;
+  allowBlockedObjectKey?: (context: MergePatchBlockedObjectKeyContext) => boolean;
 };
 
 function isObjectWithStringId(value: unknown): value is Record<string, unknown> & { id: string } {
@@ -23,6 +30,29 @@ function formatMergePatchPath(parentPath: string | undefined, key: string): stri
 
 function formatMergePatchArrayEntryPath(arrayPath: string): string {
   return `${arrayPath}[]`;
+}
+
+export function allowConfigMergePatchBlockedObjectKey(
+  context: MergePatchBlockedObjectKeyContext,
+): boolean {
+  return context.parentPath === "browser.profiles" && context.key === "constructor";
+}
+
+function shouldSkipMergePatchKey(
+  key: string,
+  path: string,
+  options: MergePatchOptions,
+): boolean {
+  if (!isBlockedObjectKey(key)) {
+    return false;
+  }
+  return (
+    options.allowBlockedObjectKey?.({
+      key,
+      path,
+      parentPath: options.path,
+    }) !== true
+  );
 }
 
 /**
@@ -78,7 +108,8 @@ function mergeObjectArraysById(
  * Applies an RFC 7396-style object merge patch with OpenClaw config safeguards.
  *
  * Non-object patches replace the base, `null` deletes keys, blocked prototype
- * keys are ignored, and id-keyed arrays may merge when the caller opts in.
+ * keys are ignored unless the caller allows a specific config record-key
+ * context, and id-keyed arrays may merge when the caller opts in.
  */
 export function applyMergePatch(
   base: unknown,
@@ -92,10 +123,10 @@ export function applyMergePatch(
   const result: PlainObject = isPlainObject(base) ? { ...base } : {};
 
   for (const [key, value] of Object.entries(patch)) {
-    if (isBlockedObjectKey(key)) {
+    const path = formatMergePatchPath(options.path, key);
+    if (shouldSkipMergePatchKey(key, path, options)) {
       continue;
     }
-    const path = formatMergePatchPath(options.path, key);
     if (value === null) {
       delete result[key];
       continue;

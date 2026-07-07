@@ -95,7 +95,7 @@ import {
   asRuntimeConfig,
   materializeRuntimeConfig,
 } from "./materialize.js";
-import { applyMergePatch } from "./merge-patch.js";
+import { allowConfigMergePatchBlockedObjectKey, applyMergePatch } from "./merge-patch.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import { assertConfigWriteAllowedInCurrentMode } from "./nix-mode-write-guard.js";
 import { resolveConfigPath, resolveIncludeRoots, resolveStateDir } from "./paths.js";
@@ -2941,7 +2941,11 @@ export async function writeConfigFile(
   const hadBothSnapshots = Boolean(runtimeConfigSnapshot && runtimeConfigSourceSnapshot);
   if (hadBothSnapshots) {
     const runtimePatch = createMergePatch(runtimeConfigSnapshot!, cfg);
-    nextCfg = coerceConfig(applyMergePatch(runtimeConfigSourceSnapshot!, runtimePatch));
+    nextCfg = coerceConfig(
+      applyMergePatch(runtimeConfigSourceSnapshot!, runtimePatch, {
+        allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey,
+      }),
+    );
   }
   const baseSnapshotRead = options.baseSnapshot
     ? {

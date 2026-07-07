@@ -4,7 +4,7 @@ import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catal
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
 import { isRecord } from "../utils.js";
-import { applyMergePatch } from "./merge-patch.js";
+import { allowConfigMergePatchBlockedObjectKey, applyMergePatch } from "./merge-patch.js";
 import { normalizeAgentModelMapForConfig, normalizeAgentModelRefForConfig } from "./model-input.js";
 import type { OpenClawConfig } from "./types.js";
 
@@ -37,8 +37,8 @@ export function createMergePatch(base: unknown, target: unknown): unknown {
   const patch: Record<string, unknown> = {};
   const keys = new Set([...Object.keys(base), ...Object.keys(target)]);
   for (const key of keys) {
-    const hasBase = key in base;
-    const hasTarget = key in target;
+    const hasBase = Object.hasOwn(base, key);
+    const hasTarget = Object.hasOwn(target, key);
     if (!hasTarget) {
       patch[key] = null;
       continue;
@@ -913,7 +913,9 @@ export function resolvePersistCandidateForWrite(params: {
     sourceConfig: params.sourceConfig,
     nextConfig: params.nextConfig,
     rootAuthoredConfig,
-    persistedCandidate: applyMergePatch(projectedSource, patch),
+    persistedCandidate: applyMergePatch(projectedSource, patch, {
+      allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey,
+    }),
   });
   const persisted = injectExplicitlySetPaths({
     valueSource: params.explicitSetValueSource ?? params.nextConfig,
