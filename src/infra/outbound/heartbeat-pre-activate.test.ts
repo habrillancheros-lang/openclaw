@@ -265,6 +265,31 @@ describe("preactivateHeartbeatChannelPlugins", () => {
     expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
+  it("pre-activates a per-agent external target that inherits to from defaults", () => {
+    // Per-agent overrides only target; to is inherited from defaults.
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: {
+            heartbeat: { target: "default-plugin", to: "room:default" },
+          },
+          list: [
+            {
+              id: "inherits-to-agent",
+              heartbeat: { target: "agent-plugin" },
+            },
+          ],
+        },
+      } as any,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(2);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "agent-plugin",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
+  });
+
   it("skips a per-agent external target when it has no recipient", () => {
     preactivateHeartbeatChannelPlugins({
       cfg: {

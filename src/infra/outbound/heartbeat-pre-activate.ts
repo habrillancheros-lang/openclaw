@@ -60,12 +60,13 @@ export function preactivateHeartbeatChannelPlugins(params: {
     if (!hb) {
       continue;
     }
-    // Effective target: per-agent override wins, defaults fall back.
+    // Effective target and recipient: per-agent override wins, defaults fall back.
     const effectiveTarget = hb.target ?? defaults?.target;
+    const effectiveTo = hb.to ?? defaults?.to;
     if (
       isExternalPluginTarget(effectiveTarget) &&
       resolveHeartbeatIntervalMs(cfg, undefined, hb) &&
-      hb?.to?.trim()
+      effectiveTo?.trim()
     ) {
       targets.add(effectiveTarget);
     }
