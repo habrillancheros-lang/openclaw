@@ -139,34 +139,32 @@ describe("firstSeenVersion", () => {
 
 describe("history RPC loaders", () => {
   it("loadHistoryList maps ring metadata and drops malformed entries", async () => {
-    const client = {
-      request: vi.fn(async () => ({
-        entries: [
-          { version: 3, savedAt: "2026-07-08T00:00:00.000Z", bytes: 120 },
-          { version: 0, savedAt: "", bytes: 0 },
-          { nonsense: true },
-        ],
-      })),
-    } as unknown as GatewayBrowserClient;
+    const request = vi.fn(async () => ({
+      entries: [
+        { version: 3, savedAt: "2026-07-08T00:00:00.000Z", bytes: 120 },
+        { version: 0, savedAt: "", bytes: 0 },
+        { nonsense: true },
+      ],
+    }));
+    const client = { request } as unknown as GatewayBrowserClient;
     const list = await loadHistoryList(client);
     expect(list).toEqual([{ version: 3, savedAt: "2026-07-08T00:00:00.000Z", bytes: 120 }]);
-    expect(client.request).toHaveBeenCalledWith("dashboard.workspace.history.list", {});
+    expect(request).toHaveBeenCalledWith("dashboard.workspace.history.list", {});
   });
 
   it("loadHistorySnapshot normalizes the returned doc", async () => {
-    const client = {
-      request: vi.fn(async () => ({
-        doc: {
-          schemaVersion: 1,
-          workspaceVersion: 5,
-          tabs: [{ slug: "main", title: "Main", hidden: false, widgets: [] }],
-          prefs: { tabOrder: ["main"] },
-          widgetsRegistry: {},
-        },
-      })),
-    } as unknown as GatewayBrowserClient;
+    const request = vi.fn(async () => ({
+      doc: {
+        schemaVersion: 1,
+        workspaceVersion: 5,
+        tabs: [{ slug: "main", title: "Main", hidden: false, widgets: [] }],
+        prefs: { tabOrder: ["main"] },
+        widgetsRegistry: {},
+      },
+    }));
+    const client = { request } as unknown as GatewayBrowserClient;
     const snapshot = await loadHistorySnapshot(client, 5);
     expect(snapshot?.workspaceVersion).toBe(5);
-    expect(client.request).toHaveBeenCalledWith("dashboard.workspace.history.get", { version: 5 });
+    expect(request).toHaveBeenCalledWith("dashboard.workspace.history.get", { version: 5 });
   });
 });
