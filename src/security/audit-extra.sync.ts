@@ -5,6 +5,7 @@ import {
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
 import { resolveSandboxToolPolicyForAgent } from "../agents/sandbox/tool-policy.js";
@@ -24,7 +25,6 @@ import {
   resolveNodeCommandAllowlist,
 } from "../gateway/node-command-policy.js";
 import { collectAuditModelRefs } from "./audit-model-refs.js";
-import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 
 /**
  * Synchronous security audit collector functions.
@@ -503,6 +503,7 @@ function listPotentialMultiUserSignals(cfg: OpenClawConfig): string[] {
 function collectRiskyToolExposureContexts(cfg: OpenClawConfig): {
   riskyContexts: string[];
   hasRuntimeRisk: boolean;
+  riskyControlPlaneContexts: string[];
 } {
   const contexts: Array<{
     label: string;
@@ -521,6 +522,7 @@ function collectRiskyToolExposureContexts(cfg: OpenClawConfig): {
   }
 
   const riskyContexts: string[] = [];
+  const riskyControlPlaneContexts: string[] = [];
   let hasRuntimeRisk = false;
   for (const context of contexts) {
     const sandboxMode = resolveSandboxConfigForAgent(cfg, context.agentId).mode;
@@ -536,23 +538,35 @@ function collectRiskyToolExposureContexts(cfg: OpenClawConfig): {
     const fsTools = ["read", "write", "edit", "apply_patch"].filter((tool) =>
       isToolAllowedByPolicies(tool, policies),
     );
+    const controlPlaneTools = ["cron", "gateway"].filter((tool) =>
+      isToolAllowedByPolicies(tool, policies),
+    );
     const fsWorkspaceOnly = context.tools?.fs?.workspaceOnly ?? cfg.tools?.fs?.workspaceOnly;
     const runtimeUnguarded = runtimeTools.length > 0 && sandboxMode !== "all";
     const fsUnguarded = fsTools.length > 0 && sandboxMode !== "all" && fsWorkspaceOnly !== true;
     if (!runtimeUnguarded && !fsUnguarded) {
-      continue;
+      if (controlPlaneTools.length === 0) {
+        continue;
+      }
+    }
+    if (controlPlaneTools.length > 0) {
+      riskyControlPlaneContexts.push(
+        `${context.label} (sandbox=${sandboxMode}; control=[${controlPlaneTools.join(", ")}])`,
+      );
     }
     if (runtimeUnguarded) {
       hasRuntimeRisk = true;
     }
-    riskyContexts.push(
-      `${context.label} (sandbox=${sandboxMode}; runtime=[${runtimeTools.join(", ") || "off"}]; fs=[${fsTools.join(", ") || "off"}]; fs.workspaceOnly=${
-        fsWorkspaceOnly === true ? "true" : "false"
-      })`,
-    );
+    if (runtimeUnguarded || fsUnguarded) {
+      riskyContexts.push(
+        `${context.label} (sandbox=${sandboxMode}; runtime=[${runtimeTools.join(", ") || "off"}]; fs=[${fsTools.join(", ") || "off"}]; fs.workspaceOnly=${
+          fsWorkspaceOnly === true ? "true" : "false"
+        })`,
+      );
+    }
   }
 
-  return { riskyContexts, hasRuntimeRisk };
+  return { riskyContexts, hasRuntimeRisk, riskyControlPlaneContexts };
 }
 
 // --------------------------------------------------------------------------
@@ -1192,7 +1206,8 @@ export function collectExposureMatrixFindings(cfg: OpenClawConfig): SecurityAudi
     });
   }
 
-  const { riskyContexts, hasRuntimeRisk } = collectRiskyToolExposureContexts(cfg);
+  const { riskyContexts, hasRuntimeRisk, riskyControlPlaneContexts } =
+    collectRiskyToolExposureContexts(cfg);
 
   if (riskyContexts.length > 0) {
     findings.push({
@@ -1208,6 +1223,20 @@ export function collectExposureMatrixFindings(cfg: OpenClawConfig): SecurityAudi
     });
   }
 
+  if (riskyControlPlaneContexts.length > 0) {
+    findings.push({
+      checkId: "security.exposure.open_groups_with_control_plane",
+      severity: "critical",
+      title: "Open group/DM policy with control-plane tools exposed",
+      detail:
+        `Found inbound policy="open" at:\n${openInboundPolicies.map((p) => `- ${p}`).join("\n")}\n` +
+        `Risky control-plane contexts:\n${riskyControlPlaneContexts.map((line) => `- ${line}`).join("\n")}\n` +
+        "Prompt injection in open conversations can trigger gateway reconfiguration or scheduled-run control in these contexts.",
+      remediation:
+        "For open groups or DMs, deny group:automation (or explicitly deny cron/gateway) for exposed agents and keep control-plane tools limited to trusted operator sessions.",
+    });
+  }
+
   return findings;
 }
 
@@ -1218,14 +1247,21 @@ export function collectLikelyMultiUserSetupFindings(cfg: OpenClawConfig): Securi
     return findings;
   }
 
-  const { riskyContexts, hasRuntimeRisk } = collectRiskyToolExposureContexts(cfg);
+  const { riskyContexts, hasRuntimeRisk, riskyControlPlaneContexts } =
+    collectRiskyToolExposureContexts(cfg);
   const impactLine = hasRuntimeRisk
     ? "Runtime/process tools are exposed without full sandboxing in at least one context."
-    : "No unguarded runtime/process tools were detected by this heuristic.";
+    : riskyControlPlaneContexts.length > 0
+      ? "Control-plane tools are exposed in at least one context."
+      : "No unguarded runtime/process or control-plane tools were detected by this heuristic.";
   const riskyContextsDetail =
     riskyContexts.length > 0
       ? `Potential high-impact tool exposure contexts:\n${riskyContexts.map((line) => `- ${line}`).join("\n")}`
       : "No unguarded runtime/filesystem contexts detected.";
+  const riskyControlPlaneDetail =
+    riskyControlPlaneContexts.length > 0
+      ? `Potential control-plane exposure contexts:\n${riskyControlPlaneContexts.map((line) => `- ${line}`).join("\n")}`
+      : "No exposed control-plane contexts detected.";
 
   findings.push({
     checkId: "security.trust_model.multi_user_heuristic",
@@ -1234,7 +1270,7 @@ export function collectLikelyMultiUserSetupFindings(cfg: OpenClawConfig): Securi
     detail:
       "Heuristic signals indicate this gateway may be reachable by multiple users:\n" +
       signals.map((signal) => `- ${signal}`).join("\n") +
-      `\n${impactLine}\n${riskyContextsDetail}\n` +
+      `\n${impactLine}\n${riskyContextsDetail}\n${riskyControlPlaneDetail}\n` +
       "OpenClaw's default security model is personal-assistant (one trusted operator boundary), not hostile multi-tenant isolation on one shared gateway.",
     remediation:
       'If users may be mutually untrusted, split trust boundaries (separate gateways + credentials, ideally separate OS users/hosts). If you intentionally run shared-user access, set agents.defaults.sandbox.mode="all", keep tools.fs.workspaceOnly=true, deny runtime/fs/web tools unless required, and keep personal/private identities + credentials off that runtime.',
