@@ -3750,7 +3750,7 @@ function scopedSandboxDefaultDisabledForAgent(
         candidate.kind === "backend" &&
         scopedAgentIdMatches(candidate.agentId, policyAgentId),
     );
-    if (typeof backend?.value === "string" && backend.value.toLowerCase() !== "docker") {
+    if (typeof backend?.value === "string" && !isObservableContainerSandboxBackend(backend.value)) {
       return true;
     }
   }
@@ -3862,7 +3862,10 @@ function sandboxContainerPostureUnobservableFindings(
   }
   return sandboxPostureEntries(evidence, "backend")
     .filter(evidenceFilter)
-    .filter((entry) => typeof entry.value === "string" && entry.value.toLowerCase() !== "docker")
+    .filter(
+      (entry) =>
+        typeof entry.value === "string" && !isObservableContainerSandboxBackend(entry.value),
+    )
     .flatMap((entry) =>
       enabledRules.map((rule) =>
         sandboxPostureFinding(entry, {
@@ -4028,6 +4031,11 @@ function sandboxPostureEntries(
   kind: PolicySandboxPostureEvidence["kind"],
 ): readonly PolicySandboxPostureEvidence[] {
   return (evidence.sandboxPosture ?? []).filter((entry) => entry.kind === kind);
+}
+
+function isObservableContainerSandboxBackend(value: string): boolean {
+  const backend = value.toLowerCase();
+  return backend === "docker" || backend === "podman";
 }
 
 function sandboxPostureFinding(

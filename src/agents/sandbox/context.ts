@@ -122,12 +122,16 @@ async function ensureSandboxWorkspaceLayout(params: {
 }
 
 export async function resolveSandboxDockerUser(params: {
+  backend: string;
   docker: SandboxDockerConfig;
   workspaceDir: string;
   stat?: (workspaceDir: string) => Promise<{ uid: number; gid: number }>;
 }): Promise<SandboxDockerConfig> {
   const configuredUser = params.docker.user?.trim();
   if (configuredUser) {
+    return params.docker;
+  }
+  if (params.backend.trim().toLowerCase() !== "docker") {
     return params.docker;
   }
   const stat = params.stat ?? ((workspaceDir: string) => fs.stat(workspaceDir));
@@ -205,6 +209,7 @@ export async function resolveSandboxContext(params: {
     });
 
   const docker = await resolveSandboxDockerUser({
+    backend: cfg.backend,
     docker: cfg.docker,
     workspaceDir,
   });

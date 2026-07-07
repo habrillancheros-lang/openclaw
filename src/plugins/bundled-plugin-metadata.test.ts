@@ -50,6 +50,7 @@ const EXPECTED_BUNDLED_STARTUP_PLUGIN_IDS = [
   "ollama",
   "openshell",
   "phone-control",
+  "podman",
   "policy",
   "talk-voice",
   "thread-ownership",
