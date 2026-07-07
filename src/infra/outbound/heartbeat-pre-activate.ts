@@ -2,6 +2,7 @@
 // so the heartbeat hot path can use allowBootstrap: false without dropping delivery.
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveHeartbeatIntervalMs } from "../heartbeat-summary.js";
 import {
   normalizeDeliverableOutboundChannel,
   resolveOutboundChannelPlugin,
@@ -17,34 +18,55 @@ import {
  *  can schedule is already in the active registry before the first tick runs.
  *
  *  Covers both agents.defaults.heartbeat and per-agent agents.list[].heartbeat
- *  entries to match the effective configs resolveHeartbeatAgents schedules. */
+ *  entries to match the effective configs resolveHeartbeatAgents schedules.
+ *
+ *  Skips disabled heartbeat configs (every: "0m") and explicit external targets
+ *  without a recipient (no to) because those targets will never be delivered by
+ *  the heartbeat runner. */
 export function preactivateHeartbeatChannelPlugins(params: {
   cfg: OpenClawConfig;
   heartbeat?: AgentDefaultsConfig["heartbeat"];
 }): void {
   const cfg = params.cfg;
-  const defaults = cfg.agents?.defaults?.heartbeat;
   const targets = new Set<string>();
 
-  // Collect the default heartbeat target (or a direct override passed by caller).
-  const effectiveDefault = params.heartbeat ?? defaults;
-  if (isExternalPluginTarget(effectiveDefault?.target)) {
-    targets.add(effectiveDefault.target);
+  // Direct heartbeat override (e.g. cron/manual wake) — always preactivate
+  // if the target is external and has a recipient. The caller already
+  // validated the wake is active, so no interval check is needed.
+  if (params.heartbeat) {
+    if (isExternalPluginTarget(params.heartbeat.target) && params.heartbeat.to?.trim()) {
+      targets.add(params.heartbeat.target);
+    }
+    for (const target of targets) {
+      resolveOutboundChannelPlugin({ channel: target, cfg, allowBootstrap: true });
+    }
+    return;
   }
 
-  // Collect per-agent heartbeat targets from agents.list entries. Per-agent
-  // heartbeat blocks merge over defaults (see resolveHeartbeatConfig in the
-  // runner), so we must pre-activate targets that appear in any effective
-  // heartbeat config the runner can schedule.
+  // Config-scan path (startup/reload): only preactivate enabled heartbeat
+  // configs with deliverable external-plugin recipients. Mirrors the
+  // scheduling loop in updateConfig which skips agents with interval === 0.
+  const defaults = cfg.agents?.defaults?.heartbeat;
+  if (
+    isExternalPluginTarget(defaults?.target) &&
+    resolveHeartbeatIntervalMs(cfg, undefined, defaults) &&
+    defaults?.to?.trim()
+  ) {
+    targets.add(defaults.target);
+  }
+
   for (const entry of cfg.agents?.list ?? []) {
-    const perAgentHeartbeat = entry?.heartbeat;
-    if (!perAgentHeartbeat) {
+    const hb = entry?.heartbeat;
+    if (!hb) {
       continue;
     }
     // Effective target: per-agent override wins, defaults fall back.
-    // This mirrors resolveHeartbeatConfig: { ...defaults, ...overrides }.
-    const effectiveTarget = perAgentHeartbeat.target ?? defaults?.target;
-    if (isExternalPluginTarget(effectiveTarget)) {
+    const effectiveTarget = hb.target ?? defaults?.target;
+    if (
+      isExternalPluginTarget(effectiveTarget) &&
+      resolveHeartbeatIntervalMs(cfg, undefined, hb) &&
+      hb?.to?.trim()
+    ) {
       targets.add(effectiveTarget);
     }
   }

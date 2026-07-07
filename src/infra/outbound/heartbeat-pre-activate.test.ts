@@ -222,4 +222,101 @@ describe("preactivateHeartbeatChannelPlugins", () => {
     });
     expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
+
+  it("skips the default heartbeat when every is 0m (disabled)", () => {
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: {
+            heartbeat: { target: "external-channel", to: "room:ops", every: "0m" },
+          },
+        },
+      } as any,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+  });
+
+  it("skips a per-agent heartbeat when every is 0m (disabled)", () => {
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          list: [
+            {
+              id: "disabled-agent",
+              heartbeat: { target: "external-channel", to: "room:ops", every: "0m" },
+            },
+          ],
+        },
+      } as any,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+  });
+
+  it("skips the default target when it has no recipient", () => {
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: {
+            heartbeat: { target: "external-channel" },
+          },
+        },
+      } as any,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+  });
+
+  it("skips a per-agent external target when it has no recipient", () => {
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          list: [
+            {
+              id: "agent-no-to",
+              heartbeat: { target: "external-channel" },
+            },
+          ],
+        },
+      } as any,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+  });
+
+  it("skips a heartbeat override when it has no recipient", () => {
+    preactivateHeartbeatChannelPlugins({
+      cfg: {} as any,
+      heartbeat: { target: "external-channel" },
+    });
+    expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+  });
+
+  it("pre-activates only per-agent targets that override a disabled default", () => {
+    // Per-agent overrides both target AND every, so it is independently enabled
+    // even though the default heartbeat is disabled.
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: {
+            heartbeat: { target: "external-default", to: "room:default", every: "0m" },
+          },
+          list: [
+            {
+              id: "enabled-agent",
+              heartbeat: {
+                target: "external-agent",
+                to: "room:agent",
+                every: "15m",
+              },
+            },
+          ],
+        },
+      } as any,
+    });
+    // Only the per-agent target with its own enabled interval should be resolved.
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "external-agent",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
+  });
 });
