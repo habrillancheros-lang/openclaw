@@ -94,6 +94,25 @@ describe("preactivateHeartbeatChannelPlugins", () => {
     });
   });
 
+  it("pre-activates a merged targeted wake override that inherited to from agent config", () => {
+    // Regression: targeted wakes merge the requesting heartbeat onto the
+    // configured heartbeat (mergeRequestedHeartbeat: true). A raw override
+    // like { target: "external-wake" } without `to` inherits `to` from the
+    // agent's configured heartbeat. The merged effective heartbeat must be
+    // preactivated — otherwise the no-bootstrap delivery resolver misses the
+    // external plugin and drops delivery.
+    preactivateHeartbeatChannelPlugins({
+      cfg: {} as any,
+      heartbeat: { target: "external-wake", to: "room:from-config" },
+    });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "external-wake",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
+  });
+
   it("skips non-string target values", () => {
     preactivateHeartbeatChannelPlugins({
       cfg: { agents: { defaults: {} } } as any,

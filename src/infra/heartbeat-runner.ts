@@ -2578,13 +2578,6 @@ export function startHeartbeatRunner(opts: {
     const startedAt = Date.now();
     const now = startedAt;
     const wakeConfig = readCurrentConfig();
-    // Explicit heartbeat overrides (e.g. cron/manual wakes) can name an
-    // external plugin target that was not part of the startup or hot-reload
-    // config scan. Pre-activate it now so the hot-path no-bootstrap resolver
-    // can find the plugin without a full registry scan on the wake tick.
-    if (requestedHeartbeat) {
-      preactivateHeartbeatChannelPlugins({ cfg: wakeConfig, heartbeat: requestedHeartbeat });
-    }
     let ran = false;
     // Track retryable busy skips so we can skip re-arm in finally — the wake
     // layer handles retry for this case (DEFAULT_RETRY_MS = 1 s).
@@ -2602,18 +2595,28 @@ export function startHeartbeatRunner(opts: {
           advanceStaleScheduleAfterDeferral(targetAgent, now, reason, deferral);
           return { status: "skipped", reason: deferral.reason };
         }
+        // Resolve the merged effective heartbeat for this targeted wake so
+        // preactivation sees the full override including inherited fields (to,
+        // accountId) from the agent config. Preactivation must happen before
+        // runOnce because delivery resolution skips bootstrap for explicit
+        // external-plugin targets.
+        const effectiveHeartbeat = resolveHeartbeatForWake({
+          cfg: wakeConfig,
+          agentId: targetAgent.agentId,
+          configuredHeartbeat: targetAgent.heartbeat,
+          requestedHeartbeat,
+          source: params.source,
+          mergeRequestedHeartbeat: true,
+        });
+        // External plugin targets from explicit heartbeat overrides (e.g.
+        // cron/manual wakes) may not be in the active registry. Pre-activate
+        // before the no-bootstrap hot path resolves delivery.
+        preactivateHeartbeatChannelPlugins({ cfg: wakeConfig, heartbeat: effectiveHeartbeat });
         try {
           const res = await runOnce({
             cfg: wakeConfig,
             agentId: targetAgent.agentId,
-            heartbeat: resolveHeartbeatForWake({
-              cfg: wakeConfig,
-              agentId: targetAgent.agentId,
-              configuredHeartbeat: targetAgent.heartbeat,
-              requestedHeartbeat,
-              source: params.source,
-              mergeRequestedHeartbeat: true,
-            }),
+            heartbeat: effectiveHeartbeat,
             source: params.source,
             intent,
             reason,
