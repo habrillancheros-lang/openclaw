@@ -227,6 +227,8 @@ export const ExecApprovalRequestParamsSchema = Type.Object(
   {
     id: Type.Optional(NonEmptyString),
     command: Type.Optional(NonEmptyString),
+    title: Type.Optional(NonEmptyString),
+    toolCallId: Type.Optional(NonEmptyString),
     commandArgv: Type.Optional(Type.Array(Type.String())),
     systemRunPlan: Type.Optional(
       Type.Object(
