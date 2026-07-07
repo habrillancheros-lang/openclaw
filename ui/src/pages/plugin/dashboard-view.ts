@@ -18,6 +18,13 @@ import {
 import { icons } from "../../components/icons.ts";
 import { t } from "../../i18n/index.ts";
 import {
+  fetchGalleryIndex,
+  fetchWidgetBundle,
+  installGalleryWidget,
+  type GalleryBundle,
+  type GalleryEntry,
+} from "../../lib/dashboard/gallery.ts";
+import {
   beginDrag,
   collides,
   DASHBOARD_GRID_GAP,
@@ -57,6 +64,7 @@ import {
 } from "../../lib/dashboard/index.ts";
 import type {
   DashboardBinding,
+  DashboardGridRect,
   DashboardTab,
   DashboardWidget,
   DashboardWorkspace,
@@ -65,6 +73,10 @@ import type {
 import type { BuiltinWidgetContext } from "../../lib/dashboard/widgets/index.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import { pluginTabRefFromSearch } from "./route.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export type DashboardProps = {
   host: object;
@@ -106,7 +118,42 @@ type DashboardViewState = {
   dialog: DashboardDialogState | null;
   /** First-visit onboarding banner dismissed this session (#5); mirrors localStorage. */
   onboardingDismissed: boolean;
+  /** Widget-gallery browse/install surface state (#101149), or null when closed. */
+  gallery: DashboardGalleryState | null;
 };
+
+/**
+ * Widget-gallery dialog state (#101149). The registry URL is operator-entered
+ * (persisted in localStorage; never a hardcoded remote). `entries` holds the
+ * browsed index; `selected` is a client-fetched bundle awaiting the operator's
+ * install confirmation (which surfaces the requested capabilities first).
+ */
+type DashboardGalleryState = {
+  indexUrl: string;
+  entries: GalleryEntry[] | null;
+  selected: GalleryBundle | null;
+  busy: boolean;
+  error: string | null;
+};
+
+/** localStorage key remembering the operator's last registry index URL (#101149). */
+const GALLERY_URL_KEY = "openclaw:control-ui:dashboard-gallery-url:v1";
+
+function readGalleryUrl(): string {
+  try {
+    return getSafeLocalStorage()?.getItem(GALLERY_URL_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function persistGalleryUrl(url: string): void {
+  try {
+    getSafeLocalStorage()?.setItem(GALLERY_URL_KEY, url);
+  } catch {
+    // Best effort — remembering the URL is a convenience, not a product failure.
+  }
+}
 
 /** localStorage flag so the first-visit onboarding banner (#5) stays dismissed across reloads. */
 const ONBOARDING_DISMISS_KEY = "openclaw:control-ui:dashboard-onboarding-dismissed:v1";
@@ -222,6 +269,7 @@ function getViewState(host: object): DashboardViewState {
       dataVersion: 0,
       dialog: null,
       onboardingDismissed: isOnboardingDismissed(),
+      gallery: null,
     };
     dashboardViewStates.set(host, state);
   }
@@ -875,6 +923,242 @@ function renderDialog(
   `;
 }
 
+/** Grid rect for a freshly-installed widget: a default cell below existing rows. */
+function installPlacementGrid(
+  tab: DashboardTab | undefined,
+  bundle: GalleryBundle,
+): DashboardGridRect {
+  const preferred = isRecord(bundle.manifest.preferredSize) ? bundle.manifest.preferredSize : {};
+  const w = Math.min(12, Math.max(1, Number(preferred.w) || 6));
+  const h = Math.max(1, Number(preferred.h) || 4);
+  const y = (tab?.widgets ?? []).reduce((max, widget) => {
+    const bottom = widget.grid.y + widget.grid.h;
+    return bottom > max ? bottom : max;
+  }, 0);
+  return { x: 0, y, w, h };
+}
+
+/**
+ * Widget-gallery dialog (#101149): browse an operator-entered registry index, then
+ * install a bundle. SECURITY — the browse/fetch happens CLIENT-SIDE (the operator's
+ * browser); the gateway only receives already-fetched bytes and writes a `pending`
+ * widget behind the approval gate. The requested capabilities are surfaced BEFORE
+ * the operator installs (and therefore before they approve).
+ */
+function renderGalleryDialog(
+  props: DashboardProps,
+  state: DashboardUiState,
+  viewState: DashboardViewState,
+): TemplateResult | typeof nothing {
+  const gallery = viewState.gallery;
+  if (!gallery) {
+    return nothing;
+  }
+  const requestUpdate = () => props.onRequestUpdate?.();
+  const close = () => {
+    viewState.gallery = null;
+    requestUpdate();
+  };
+  const onUrlInput = (event: Event) => {
+    gallery.indexUrl = (event.currentTarget as HTMLInputElement).value;
+  };
+  const browse = async () => {
+    const url = gallery.indexUrl.trim();
+    if (!url) {
+      return;
+    }
+    gallery.busy = true;
+    gallery.error = null;
+    gallery.selected = null;
+    requestUpdate();
+    try {
+      const entries = await fetchGalleryIndex(url);
+      gallery.entries = entries;
+      persistGalleryUrl(url);
+    } catch (err) {
+      gallery.error = formatGalleryError(err);
+    } finally {
+      gallery.busy = false;
+      requestUpdate();
+    }
+  };
+  const preview = async (entry: GalleryEntry) => {
+    gallery.busy = true;
+    gallery.error = null;
+    requestUpdate();
+    try {
+      gallery.selected = await fetchWidgetBundle(entry.manifestUrl);
+    } catch (err) {
+      gallery.error = formatGalleryError(err);
+    } finally {
+      gallery.busy = false;
+      requestUpdate();
+    }
+  };
+  const install = async () => {
+    const bundle = gallery.selected;
+    if (!bundle) {
+      return;
+    }
+    gallery.busy = true;
+    gallery.error = null;
+    requestUpdate();
+    try {
+      // Client-fetched bytes → gateway writes a `pending` registry entry (never
+      // approved). Placing the widget on the active tab surfaces the existing L5
+      // approval card, so the operator still approves before it mounts.
+      await installGalleryWidget(props.client, bundle);
+      const activeTab = state.workspace ? findTab(state.workspace, state.activeSlug) : undefined;
+      if (props.client && activeTab) {
+        await props.client.request("dashboard.widget.add", {
+          tab: activeTab.slug,
+          widget: {
+            kind: `custom:${bundle.name}`,
+            title: bundle.title,
+            grid: installPlacementGrid(activeTab, bundle),
+          },
+        });
+      }
+      await loadWorkspace(state, props.client, { silent: true });
+      viewState.gallery = null;
+      requestUpdate();
+    } catch (err) {
+      gallery.error = formatGalleryError(err);
+      gallery.busy = false;
+      requestUpdate();
+    }
+  };
+  return html`
+    <openclaw-modal-dialog label=${t("dashboard.gallery.title")} @modal-cancel=${close}>
+      <div class="dashboard-gallery" data-test-id="dashboard-gallery">
+        <div class="exec-approval-header">
+          <div class="exec-approval-title">${t("dashboard.gallery.title")}</div>
+          <div class="exec-approval-sub">${t("dashboard.gallery.subtitle")}</div>
+        </div>
+        <div class="dashboard-gallery__browse">
+          <input
+            class="dashboard-dialog__input"
+            type="url"
+            inputmode="url"
+            data-test-id="dashboard-gallery-url"
+            placeholder=${t("dashboard.gallery.urlPlaceholder")}
+            aria-label=${t("dashboard.gallery.urlLabel")}
+            .value=${gallery.indexUrl}
+            @input=${onUrlInput}
+          />
+          <button
+            class="btn btn--small btn--primary"
+            type="button"
+            data-test-id="dashboard-gallery-browse"
+            ?disabled=${gallery.busy}
+            @click=${() => void browse()}
+          >
+            ${t("dashboard.gallery.browse")}
+          </button>
+        </div>
+        ${gallery.error
+          ? html`<div class="callout danger" role="alert" data-test-id="dashboard-gallery-error">
+              ${gallery.error}
+            </div>`
+          : nothing}
+        ${gallery.selected
+          ? renderGalleryDetail(
+              gallery.selected,
+              () => {
+                gallery.selected = null;
+                requestUpdate();
+              },
+              () => void install(),
+              gallery.busy,
+            )
+          : renderGalleryList(gallery, (entry) => void preview(entry))}
+      </div>
+    </openclaw-modal-dialog>
+  `;
+}
+
+/** Browse results: one row per registry entry. */
+function renderGalleryList(
+  gallery: DashboardGalleryState,
+  onSelect: (entry: GalleryEntry) => void,
+): TemplateResult | typeof nothing {
+  if (gallery.entries === null) {
+    return nothing;
+  }
+  if (gallery.entries.length === 0) {
+    return html`<div class="dashboard-gallery__empty">${t("dashboard.gallery.empty")}</div>`;
+  }
+  return html`
+    <ul class="dashboard-gallery__list" data-test-id="dashboard-gallery-list">
+      ${gallery.entries.map(
+        (entry) => html`
+          <li class="dashboard-gallery__item">
+            <div class="dashboard-gallery__item-body">
+              <div class="dashboard-gallery__item-name">${entry.name}</div>
+              ${entry.description
+                ? html`<div class="dashboard-gallery__item-desc">${entry.description}</div>`
+                : nothing}
+            </div>
+            <button
+              class="btn btn--small"
+              type="button"
+              data-test-id="dashboard-gallery-select"
+              ?disabled=${gallery.busy}
+              @click=${() => onSelect(entry)}
+            >
+              ${t("dashboard.gallery.view")}
+            </button>
+          </li>
+        `,
+      )}
+    </ul>
+  `;
+}
+
+/** Selected-bundle detail: surfaces the REQUESTED CAPABILITIES before installing. */
+function renderGalleryDetail(
+  bundle: GalleryBundle,
+  onBack: () => void,
+  onInstall: () => void,
+  busy: boolean,
+): TemplateResult {
+  return html`
+    <div class="dashboard-gallery__detail" data-test-id="dashboard-gallery-detail">
+      <div class="dashboard-gallery__item-name">${bundle.title}</div>
+      <div class="dashboard-gallery__caps">
+        <div class="dashboard-gallery__caps-label">${t("dashboard.gallery.capabilities")}</div>
+        ${bundle.capabilities.length === 0
+          ? html`<span class="dashboard-gallery__cap"
+              >${t("dashboard.gallery.noCapabilities")}</span
+            >`
+          : bundle.capabilities.map(
+              (cap) =>
+                html`<span class="dashboard-gallery__cap" data-test-id="dashboard-gallery-cap"
+                  >${cap}</span
+                >`,
+            )}
+      </div>
+      <div class="dashboard-gallery__pending-note">${t("dashboard.gallery.pendingNote")}</div>
+      <div class="exec-approval-actions">
+        <button
+          class="btn btn--primary"
+          type="button"
+          data-test-id="dashboard-gallery-install"
+          ?disabled=${busy}
+          @click=${onInstall}
+        >
+          ${t("dashboard.gallery.install")}
+        </button>
+        <button class="btn" type="button" @click=${onBack}>${t("common.back")}</button>
+      </div>
+    </div>
+  `;
+}
+
+function formatGalleryError(err: unknown): string {
+  return err instanceof Error && err.message.trim() ? err.message.trim() : "Widget gallery error.";
+}
+
 export function renderDashboard(props: DashboardProps): TemplateResult {
   const state = getDashboardState(props.host);
   const viewState = getViewState(props.host);
@@ -908,6 +1192,7 @@ export function renderDashboard(props: DashboardProps): TemplateResult {
         ? html`<div class="callout danger dashboard__toast" role="alert">${state.actionError}</div>`
         : nothing}
       ${renderBody(props, state, viewState)} ${renderDialog(props, state, viewState)}
+      ${renderGalleryDialog(props, state, viewState)}
     </section>
   `;
 }
@@ -961,7 +1246,7 @@ function renderBody(
     </div>`;
   }
   return html`
-    ${renderWorkspacesHeader(props, state, tab)}
+    ${renderWorkspacesHeader(props, state, viewState, tab)}
     ${renderOnboardingBanner(viewState, () => props.onRequestUpdate?.())}
     ${renderTabStrip(state, workspace)} ${renderGrid(props, state, viewState, workspace, tab)}
   `;
@@ -976,14 +1261,26 @@ function renderBody(
 function renderWorkspacesHeader(
   props: DashboardProps,
   state: DashboardUiState,
+  viewState: DashboardViewState,
   tab: DashboardTab,
 ): TemplateResult {
+  const requestUpdate = () => props.onRequestUpdate?.();
   const isFull = tab.layout === "full";
   const toggleLayout = () =>
     void setTabLayout(state, props.client, {
       slug: tab.slug,
       layout: isFull ? "grid" : "full",
     });
+  const openGallery = () => {
+    viewState.gallery = {
+      indexUrl: readGalleryUrl(),
+      entries: null,
+      selected: null,
+      busy: false,
+      error: null,
+    };
+    requestUpdate();
+  };
   return html`
     <div class="dashboard-page-header" data-test-id="dashboard-page-header">
       <div class="dashboard-page-header__titles">
@@ -991,6 +1288,16 @@ function renderWorkspacesHeader(
         <div class="page-sub">${t("dashboard.header.subtitle")}</div>
       </div>
       <div class="dashboard-page-header__actions">
+        <button
+          class="btn btn--small"
+          type="button"
+          data-test-id="dashboard-gallery-open"
+          title=${t("dashboard.gallery.open")}
+          @click=${openGallery}
+        >
+          <span class="dashboard-page-header__action-icon" aria-hidden="true">${icons.puzzle}</span>
+          ${t("dashboard.gallery.open")}
+        </button>
         <button
           class="btn btn--small ${isFull ? "btn--primary" : ""}"
           type="button"

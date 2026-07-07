@@ -66,6 +66,7 @@ describe("dashboard gateway methods", () => {
       "dashboard.widget.remove",
       "dashboard.widget.setLayout",
       "dashboard.widget.approve",
+      "dashboard.widget.install",
       "dashboard.workspace.replace",
       "dashboard.workspace.undo",
       "dashboard.data.read",

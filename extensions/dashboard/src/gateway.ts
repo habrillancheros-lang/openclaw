@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveBinding, type ResolveBindingOptions } from "./data-read.js";
+import { installWidgetBundle } from "./install.js";
 import {
   isDashboardActor,
   validateWorkspaceDoc,
@@ -699,6 +700,39 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
                 };
               },
               { actor },
+            ),
+        );
+      } catch (error) {
+        respondError(opts.respond, error);
+      }
+    },
+    { scope: WRITE_SCOPE },
+  );
+
+  api.registerGatewayMethod(
+    "dashboard.widget.install",
+    async (opts) => {
+      try {
+        // SECURITY: this method takes the ALREADY-FETCHED bundle from the operator's
+        // browser ({ name, manifest, files }) — it never receives or fetches a URL,
+        // so there is no server-side network egress (no SSRF). installWidgetBundle
+        // validates size + manifest + file paths, writes the files, and registers
+        // the widget as `pending` (never approved).
+        const params = readParams(opts.params, ["name", "manifest", "files", "actor"]);
+        const name = readRequiredString(params, "name", "name");
+        if (!CUSTOM_WIDGET_NAME_PATTERN.test(name)) {
+          throw new Error("name is invalid");
+        }
+        const actor = readOptionalActor(params);
+        await respondWrite(
+          opts,
+          actor,
+          undefined,
+          async () =>
+            await installWidgetBundle(
+              store,
+              { name, manifest: params.manifest, files: params.files },
+              { actor, stateDir: store.stateDir },
             ),
         );
       } catch (error) {

@@ -184,6 +184,132 @@ describe("full-bleed tab layout (#101148)", () => {
   });
 });
 
+describe("widget gallery (#101149)", () => {
+  const flush = () =>
+    new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+  afterEach(() => {
+    window.history.replaceState({}, "", "/");
+    vi.unstubAllGlobals();
+  });
+
+  function galleryClient(request: ReturnType<typeof vi.fn>): GatewayBrowserClient {
+    return {
+      request,
+      addEventListener: vi.fn(() => () => {}),
+    } as unknown as GatewayBrowserClient;
+  }
+
+  it("opens the gallery and browses a registry index (client fetch)", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const request = vi.fn(async () => ({}));
+    const client = galleryClient(request);
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = doc;
+    state.activeSlug = "main";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify([{ name: "weather", description: "Now", manifestUrl: "./w.json" }]),
+      })),
+    );
+    try {
+      render(renderDashboard({ host, client, connected: true }), host);
+      host.querySelector<HTMLButtonElement>('[data-test-id="dashboard-gallery-open"]')!.click();
+      render(renderDashboard({ host, client, connected: true }), host);
+      const urlInput = host.querySelector<HTMLInputElement>(
+        '[data-test-id="dashboard-gallery-url"]',
+      );
+      expect(urlInput).not.toBeNull();
+      urlInput!.value = "https://reg.example.com/index.json";
+      urlInput!.dispatchEvent(new Event("input"));
+      host.querySelector<HTMLButtonElement>('[data-test-id="dashboard-gallery-browse"]')!.click();
+      await flush();
+      render(renderDashboard({ host, client, connected: true }), host);
+      expect(host.querySelector('[data-test-id="dashboard-gallery-list"]')).not.toBeNull();
+      expect(host.querySelector('[data-test-id="dashboard-gallery-select"]')).not.toBeNull();
+      // Browsing is a CLIENT fetch — the gateway is never asked to fetch a URL.
+      expect(request.mock.calls.every(([method]) => method !== "dashboard.widget.install")).toBe(
+        true,
+      );
+    } finally {
+      stopDashboard(host);
+      host.remove();
+    }
+  });
+
+  it("surfaces capabilities then installs a pending widget (never approves)", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const request = vi.fn(async () => ({}));
+    const client = galleryClient(request);
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = doc;
+    state.activeSlug = "main";
+    const bundle = JSON.stringify({
+      manifest: {
+        schemaVersion: 1,
+        name: "weather",
+        title: "Weather",
+        entrypoint: "index.html",
+        bindings: [],
+        capabilities: ["data:read", "prompt:send"],
+      },
+      files: { "index.html": "<title>Weather</title>" },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          url.endsWith("w.json")
+            ? bundle
+            : JSON.stringify([{ name: "weather", manifestUrl: "./w.json" }]),
+      })),
+    );
+    try {
+      render(renderDashboard({ host, client, connected: true }), host);
+      host.querySelector<HTMLButtonElement>('[data-test-id="dashboard-gallery-open"]')!.click();
+      render(renderDashboard({ host, client, connected: true }), host);
+      const urlInput = host.querySelector<HTMLInputElement>(
+        '[data-test-id="dashboard-gallery-url"]',
+      );
+      urlInput!.value = "https://reg.example.com/index.json";
+      urlInput!.dispatchEvent(new Event("input"));
+      host.querySelector<HTMLButtonElement>('[data-test-id="dashboard-gallery-browse"]')!.click();
+      await flush();
+      render(renderDashboard({ host, client, connected: true }), host);
+      host.querySelector<HTMLButtonElement>('[data-test-id="dashboard-gallery-select"]')!.click();
+      await flush();
+      render(renderDashboard({ host, client, connected: true }), host);
+      // Capabilities are surfaced BEFORE install.
+      const caps = [...host.querySelectorAll('[data-test-id="dashboard-gallery-cap"]')].map(
+        (el) => el.textContent,
+      );
+      expect(caps).toEqual(["data:read", "prompt:send"]);
+      host.querySelector<HTMLButtonElement>('[data-test-id="dashboard-gallery-install"]')!.click();
+      await flush();
+      await flush();
+      const installCall = request.mock.calls.find(([m]) => m === "dashboard.widget.install");
+      expect(installCall?.[1]).toMatchObject({ name: "weather" });
+      // Install NEVER approves.
+      expect(request.mock.calls.some(([m]) => m === "dashboard.widget.approve")).toBe(false);
+    } finally {
+      stopDashboard(host);
+      host.remove();
+    }
+  });
+});
+
 describe("drag ghost (#4)", () => {
   afterEach(() => {
     window.history.replaceState({}, "", "/");

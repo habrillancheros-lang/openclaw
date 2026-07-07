@@ -55,6 +55,11 @@ export type WidgetServeRequest = {
 };
 
 /** Copy of the canvas logical-path normalizer (documents.ts:79). */
+export function normalizeWidgetLogicalPath(value: string): string {
+  return normalizeLogicalPath(value);
+}
+
+/** Copy of the canvas logical-path normalizer (documents.ts:79). */
 function normalizeLogicalPath(value: string): string {
   const normalized = value.replaceAll("\\", "/").replace(/^\/+/, "");
   const parts = normalized.split("/").filter(Boolean);
@@ -131,6 +136,15 @@ export function parseWidgetRequestPath(
 function extensionContentType(logicalPath: string): string | null {
   const extension = path.extname(logicalPath).toLowerCase();
   return CONTENT_TYPES[extension] ?? null;
+}
+
+/**
+ * True when `logicalPath` has an extension this route is willing to serve. The
+ * install path uses this so a widget bundle can only ship file types the static
+ * route would actually serve (no `.mjs`/`.wasm`/`.map`/extensionless).
+ */
+export function isServableWidgetFile(logicalPath: string): boolean {
+  return extensionContentType(logicalPath) !== null;
 }
 
 function notFound(res: ServerResponse): true {

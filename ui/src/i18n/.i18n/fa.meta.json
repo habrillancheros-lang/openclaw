@@ -1,14 +1,26 @@
 {
   "fallbackKeys": [
+    "dashboard.gallery.browse",
+    "dashboard.gallery.capabilities",
+    "dashboard.gallery.empty",
+    "dashboard.gallery.install",
+    "dashboard.gallery.noCapabilities",
+    "dashboard.gallery.open",
+    "dashboard.gallery.pendingNote",
+    "dashboard.gallery.subtitle",
+    "dashboard.gallery.title",
+    "dashboard.gallery.urlLabel",
+    "dashboard.gallery.urlPlaceholder",
+    "dashboard.gallery.view",
     "dashboard.header.fullBleedEnter",
     "dashboard.header.fullBleedExit"
   ],
-  "generatedAt": "2026-07-07T22:59:28.225Z",
+  "generatedAt": "2026-07-07T23:08:14.184Z",
   "locale": "fa",
   "model": "claude-opus-4-8",
   "provider": "anthropic",
-  "sourceHash": "2b5b13f8cb8b26aca7b4938315f5751ceb37e1f498572c7624f243ecd1426ff9",
-  "totalKeys": 1687,
+  "sourceHash": "190657f2bce963f1af919338758b3f3174f8f4f2c9d639075b14716fa5f3efe3",
+  "totalKeys": 1699,
   "translatedKeys": 1685,
   "workflow": 1
 }
