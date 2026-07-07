@@ -29,10 +29,18 @@ import {
   type DashboardDragState,
 } from "../../lib/dashboard/grid.ts";
 import {
+  computeWorkspaceDiff,
+  groupDiffByActor,
+  loadHistoryList,
+  loadHistorySnapshot,
+  type DashboardHistoryEntry,
+} from "../../lib/dashboard/history.ts";
+import {
   approveWidget,
   clearActiveDrag,
   customWidgetName,
   customWidgetStatus,
+  dashboardAgentProvenance,
   findTab,
   getDashboardState,
   hiddenTabs,
@@ -48,6 +56,7 @@ import {
   setWidgetCollapsed,
   startBindingPolling,
   subscribeToDashboardEvents,
+  undoWorkspace,
   updateWidgetTitle,
   visibleTabs,
   type DashboardBindingResult,
@@ -61,6 +70,7 @@ import type {
   WidgetManifestView,
 } from "../../lib/dashboard/types.ts";
 import type { BuiltinWidgetContext } from "../../lib/dashboard/widgets/index.ts";
+import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import { pluginTabRefFromSearch } from "./route.ts";
 
@@ -104,7 +114,38 @@ type DashboardViewState = {
   dialog: DashboardDialogState | null;
   /** First-visit onboarding banner dismissed this session (#5); mirrors localStorage. */
   onboardingDismissed: boolean;
+  /** Workspace time-travel panel state (M2). */
+  history: DashboardHistoryViewState;
 };
+
+/**
+ * Time-travel panel state (M2). Read-only: `entries` is the ring metadata and
+ * `snapshots` caches loaded snapshot bodies by version (shared with the blame
+ * line's first-seen lookup). Restore reuses the existing undo write path.
+ */
+type DashboardHistoryViewState = {
+  open: boolean;
+  loading: boolean;
+  error: string | null;
+  entries: DashboardHistoryEntry[];
+  snapshots: Map<number, DashboardWorkspace>;
+  selectedVersion: number | null;
+  confirmRestore: boolean;
+  restoring: boolean;
+};
+
+function initialHistoryViewState(): DashboardHistoryViewState {
+  return {
+    open: false,
+    loading: false,
+    error: null,
+    entries: [],
+    snapshots: new Map(),
+    selectedVersion: null,
+    confirmRestore: false,
+    restoring: false,
+  };
+}
 
 /** localStorage flag so the first-visit onboarding banner (#5) stays dismissed across reloads. */
 const ONBOARDING_DISMISS_KEY = "openclaw:control-ui:dashboard-onboarding-dismissed:v1";
@@ -220,6 +261,7 @@ function getViewState(host: object): DashboardViewState {
       dataVersion: 0,
       dialog: null,
       onboardingDismissed: isOnboardingDismissed(),
+      history: initialHistoryViewState(),
     };
     dashboardViewStates.set(host, state);
   }
@@ -234,6 +276,82 @@ export function dashboardDataVersion(host: object): number {
 /** Advance the data-refresh counter so the next render re-resolves bindings. */
 export function bumpDashboardDataVersion(host: object): void {
   getViewState(host).dataVersion += 1;
+}
+
+/** Fetch (or refetch) the ring metadata and auto-select the newest snapshot (M2). */
+async function refreshHistoryList(
+  props: DashboardProps,
+  viewState: DashboardViewState,
+): Promise<void> {
+  const requestUpdate = () => props.onRequestUpdate?.();
+  const history = viewState.history;
+  history.loading = true;
+  history.error = null;
+  requestUpdate();
+  try {
+    const entries = await loadHistoryList(props.client);
+    history.entries = entries;
+    if (entries.length > 0 && history.selectedVersion === null) {
+      history.selectedVersion = entries[0]!.version;
+    }
+    history.error = null;
+  } catch (err) {
+    history.error = err instanceof Error ? err.message : String(err);
+  } finally {
+    history.loading = false;
+    requestUpdate();
+  }
+  if (history.selectedVersion !== null) {
+    await ensureHistorySnapshot(props, viewState, history.selectedVersion);
+  }
+}
+
+/** Lazily load one snapshot body into the per-host cache (M2). */
+async function ensureHistorySnapshot(
+  props: DashboardProps,
+  viewState: DashboardViewState,
+  version: number,
+): Promise<void> {
+  const history = viewState.history;
+  if (history.snapshots.has(version)) {
+    return;
+  }
+  try {
+    const workspace = await loadHistorySnapshot(props.client, version);
+    if (workspace) {
+      history.snapshots.set(version, workspace);
+      props.onRequestUpdate?.();
+    }
+  } catch (err) {
+    history.error = err instanceof Error ? err.message : String(err);
+    props.onRequestUpdate?.();
+  }
+}
+
+/** Open the time-travel panel and load the ring (M2). */
+function openHistory(props: DashboardProps, viewState: DashboardViewState): void {
+  viewState.history.open = true;
+  viewState.history.confirmRestore = false;
+  void refreshHistoryList(props, viewState);
+  props.onRequestUpdate?.();
+}
+
+/** Close the time-travel panel; loaded snapshots stay cached for the blame line (M2). */
+function closeHistory(props: DashboardProps, viewState: DashboardViewState): void {
+  viewState.history.open = false;
+  viewState.history.confirmRestore = false;
+  props.onRequestUpdate?.();
+}
+
+/** Select a history version, loading its body on demand (M2). */
+function selectHistoryVersion(
+  props: DashboardProps,
+  viewState: DashboardViewState,
+  version: number,
+): void {
+  viewState.history.selectedVersion = version;
+  void ensureHistorySnapshot(props, viewState, version);
+  props.onRequestUpdate?.();
 }
 
 /** The workspace tab slug requested via the `?ws=` deep-link query param. */
@@ -872,8 +990,267 @@ export function renderDashboard(props: DashboardProps): TemplateResult {
         ? html`<div class="callout danger dashboard__toast" role="alert">${state.actionError}</div>`
         : nothing}
       ${renderBody(props, state, viewState)} ${renderDialog(props, state, viewState)}
+      ${renderHistoryPanel(props, state, viewState)}
     </section>
   `;
+}
+
+/**
+ * Read-only time-travel panel (M2): the version list on the left, a selected
+ * snapshot's preview + diff-vs-current + restore on the right. A modal keeps it
+ * lightweight — no new route. Restore reuses the existing single-step undo, so it
+ * is offered only for the newest snapshot (the one undo would revert to).
+ */
+function renderHistoryPanel(
+  props: DashboardProps,
+  state: DashboardUiState,
+  viewState: DashboardViewState,
+): TemplateResult | typeof nothing {
+  const history = viewState.history;
+  if (!history.open) {
+    return nothing;
+  }
+  const title = t("dashboard.history.title");
+  const selected =
+    history.selectedVersion !== null ? history.snapshots.get(history.selectedVersion) : undefined;
+  const newestVersion = history.entries[0]?.version ?? null;
+  return html`
+    <openclaw-modal-dialog label=${title} @modal-cancel=${() => closeHistory(props, viewState)}>
+      <div class="dashboard-history" data-test-id="dashboard-history">
+        <div class="dashboard-history__header">
+          <div class="exec-approval-title">${title}</div>
+          <div class="card-sub">${t("dashboard.history.subtitle")}</div>
+        </div>
+        ${history.error
+          ? html`<div class="callout danger" role="alert">${history.error}</div>`
+          : nothing}
+        <div class="dashboard-history__body">
+          ${renderHistoryList(props, viewState, newestVersion)}
+          <div class="dashboard-history__detail">
+            ${history.selectedVersion === null
+              ? html`<div class="card-sub">${t("dashboard.history.emptyDetail")}</div>`
+              : renderHistoryDetail(props, state, viewState, history.selectedVersion, selected)}
+          </div>
+        </div>
+        <div class="exec-approval-actions">
+          <button class="btn" type="button" @click=${() => closeHistory(props, viewState)}>
+            ${t("common.close")}
+          </button>
+        </div>
+      </div>
+    </openclaw-modal-dialog>
+  `;
+}
+
+function renderHistoryList(
+  props: DashboardProps,
+  viewState: DashboardViewState,
+  newestVersion: number | null,
+): TemplateResult {
+  const history = viewState.history;
+  if (history.loading && history.entries.length === 0) {
+    return html`<div class="dashboard-history__list">
+      <div class="card-sub">${t("common.loading")}</div>
+    </div>`;
+  }
+  if (history.entries.length === 0) {
+    return html`<div class="dashboard-history__list">
+      <div class="card-sub">${t("dashboard.history.empty")}</div>
+    </div>`;
+  }
+  return html`
+    <ul class="dashboard-history__list" role="listbox" aria-label=${t("dashboard.history.title")}>
+      ${history.entries.map((entry) => {
+        const active = entry.version === history.selectedVersion;
+        return html`
+          <li>
+            <button
+              class="dashboard-history__item ${active ? "dashboard-history__item--active" : ""}"
+              type="button"
+              role="option"
+              aria-selected=${active ? "true" : "false"}
+              data-test-id="dashboard-history-item"
+              @click=${() => selectHistoryVersion(props, viewState, entry.version)}
+            >
+              <span class="dashboard-history__version"
+                >${t("dashboard.history.version", { version: String(entry.version) })}</span
+              >
+              <span class="dashboard-history__time">${formatRelativeTimestamp(entry.savedAt)}</span>
+              ${entry.version === newestVersion
+                ? html`<span class="dashboard-history__latest"
+                    >${t("dashboard.history.latest")}</span
+                  >`
+                : nothing}
+            </button>
+          </li>
+        `;
+      })}
+    </ul>
+  `;
+}
+
+function renderHistoryDetail(
+  props: DashboardProps,
+  state: DashboardUiState,
+  viewState: DashboardViewState,
+  version: number,
+  snapshot: DashboardWorkspace | undefined,
+): TemplateResult {
+  const history = viewState.history;
+  const current = state.workspace;
+  const isNewest = version === (history.entries[0]?.version ?? null);
+  if (!snapshot) {
+    return html`<div class="card-sub" data-test-id="dashboard-history-loading">
+      ${t("common.loading")}
+    </div>`;
+  }
+  return html`
+    <div class="dashboard-history__preview-wrap">
+      <div class="dashboard-history__section-title">${t("dashboard.history.previewTitle")}</div>
+      ${renderHistoryPreview(snapshot, state.activeSlug)}
+    </div>
+    <div class="dashboard-history__diff">
+      <div class="dashboard-history__section-title">${t("dashboard.history.diffTitle")}</div>
+      ${current ? renderHistoryDiff(snapshot, current) : nothing}
+    </div>
+    <div class="dashboard-history__restore">
+      ${isNewest
+        ? history.confirmRestore
+          ? html`
+              <span class="dashboard-history__confirm"
+                >${t("dashboard.history.restoreConfirm")}</span
+              >
+              <button
+                class="btn btn--small btn--primary"
+                type="button"
+                ?disabled=${history.restoring}
+                data-test-id="dashboard-history-restore-confirm"
+                @click=${async () => {
+                  history.restoring = true;
+                  props.onRequestUpdate?.();
+                  await undoWorkspace(state, props.client);
+                  history.restoring = false;
+                  history.confirmRestore = false;
+                  closeHistory(props, viewState);
+                }}
+              >
+                ${t("dashboard.history.restore")}
+              </button>
+              <button
+                class="btn btn--small"
+                type="button"
+                @click=${() => {
+                  history.confirmRestore = false;
+                  props.onRequestUpdate?.();
+                }}
+              >
+                ${t("common.cancel")}
+              </button>
+            `
+          : html`<button
+              class="btn btn--small"
+              type="button"
+              data-test-id="dashboard-history-restore"
+              @click=${() => {
+                history.confirmRestore = true;
+                props.onRequestUpdate?.();
+              }}
+            >
+              ${t("dashboard.history.restore")}
+            </button>`
+        : html`<span class="card-sub">${t("dashboard.history.restoreOnlyNewest")}</span>`}
+    </div>
+  `;
+}
+
+/**
+ * Static read-only preview of a snapshot's active tab: reuses the grid placement
+ * math but strips every interaction (no drag/resize handles, menus, or live
+ * bindings) so a past state renders without any write affordance.
+ */
+function renderHistoryPreview(
+  snapshot: DashboardWorkspace,
+  activeSlug: string | null,
+): TemplateResult {
+  const tab =
+    (activeSlug ? snapshot.tabs.find((entry) => entry.slug === activeSlug) : undefined) ??
+    visibleTabs(snapshot)[0] ??
+    snapshot.tabs[0];
+  if (!tab || tab.widgets.length === 0) {
+    return html`<div class="dashboard-history__preview dashboard-history__preview--empty">
+      ${t("dashboard.history.previewEmpty")}
+    </div>`;
+  }
+  const rows = gridRowCount(tab.widgets);
+  const minHeight = rows * DASHBOARD_ROW_HEIGHT + Math.max(0, rows - 1) * DASHBOARD_GRID_GAP;
+  return html`
+    <div
+      class="dashboard-history__preview dashboard-grid dashboard-grid--readonly"
+      style="min-height: ${minHeight}px"
+      data-test-id="dashboard-history-preview"
+      aria-hidden="true"
+    >
+      ${tab.widgets.map((widget) => {
+        const agent = dashboardAgentProvenance(widget.createdBy);
+        return html`
+          <div class="dashboard-history__cell" style=${gridPlacementStyle(widget.grid)}>
+            <span class="dashboard-history__cell-title">${widget.title || widget.kind}</span>
+            ${agent
+              ? html`<span class="dashboard-widget__provenance"
+                  >${t("dashboard.widget.provenanceChip")}</span
+                >`
+              : nothing}
+          </div>
+        `;
+      })}
+    </div>
+  `;
+}
+
+/** Compact changelist (added/removed/moved/retitled) grouped by author (M2). */
+function renderHistoryDiff(
+  snapshot: DashboardWorkspace,
+  current: DashboardWorkspace,
+): TemplateResult {
+  const diff = computeWorkspaceDiff(snapshot, current);
+  if (diff.length === 0) {
+    return html`<div class="card-sub" data-test-id="dashboard-history-diff-empty">
+      ${t("dashboard.history.diffEmpty")}
+    </div>`;
+  }
+  const groups = groupDiffByActor(diff);
+  return html`
+    <div class="dashboard-history__diff-groups" data-test-id="dashboard-history-diff">
+      ${groups.map(
+        (group) => html`
+          <div class="dashboard-history__diff-group">
+            <div class="dashboard-history__diff-actor">
+              ${group.actor ?? t("dashboard.history.actorUnknown")}
+            </div>
+            <ul class="dashboard-history__diff-list">
+              ${group.entries.map(
+                (entry) => html`
+                  <li class="dashboard-history__diff-item">
+                    <span class="dashboard-history__diff-kind"
+                      >${historyDiffKindLabel(entry.kind)}</span
+                    >
+                    <span class="dashboard-history__diff-label">${entry.label}</span>
+                    ${entry.detail
+                      ? html`<span class="dashboard-history__diff-detail">${entry.detail}</span>`
+                      : nothing}
+                  </li>
+                `,
+              )}
+            </ul>
+          </div>
+        `,
+      )}
+    </div>
+  `;
+}
+
+function historyDiffKindLabel(kind: string): string {
+  return t(`dashboard.history.kind.${kind}`);
 }
 
 function renderBody(
@@ -925,7 +1302,7 @@ function renderBody(
     </div>`;
   }
   return html`
-    ${renderWorkspacesHeader(tab)}
+    ${renderWorkspacesHeader(props, viewState, tab)}
     ${renderOnboardingBanner(viewState, () => props.onRequestUpdate?.())}
     ${renderTabStrip(state, workspace)} ${renderGrid(props, state, viewState, workspace, tab)}
   `;
@@ -934,13 +1311,27 @@ function renderBody(
 /**
  * Page-header treatment for the Workspaces view (#7): the active workspace tab as
  * the title with a subtitle line, matching the app's .page-title / .page-sub
- * idiom used by the other top-level pages.
+ * idiom used by the other top-level pages. Carries the M2 time-travel toggle.
  */
-function renderWorkspacesHeader(tab: DashboardTab): TemplateResult {
+function renderWorkspacesHeader(
+  props: DashboardProps,
+  viewState: DashboardViewState,
+  tab: DashboardTab,
+): TemplateResult {
   return html`
     <div class="dashboard-page-header" data-test-id="dashboard-page-header">
-      <div class="page-title">${tab.title}</div>
-      <div class="page-sub">${t("dashboard.header.subtitle")}</div>
+      <div class="dashboard-page-header__titles">
+        <div class="page-title">${tab.title}</div>
+        <div class="page-sub">${t("dashboard.header.subtitle")}</div>
+      </div>
+      <button
+        class="btn btn--small dashboard-history__toggle"
+        type="button"
+        data-test-id="dashboard-history-toggle"
+        @click=${() => openHistory(props, viewState)}
+      >
+        ${icons.clock} ${t("dashboard.history.open")}
+      </button>
     </div>
   `;
 }

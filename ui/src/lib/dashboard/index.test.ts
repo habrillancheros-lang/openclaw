@@ -23,6 +23,7 @@ import {
   stopBindingPolling,
   stopDashboard,
   subscribeToDashboardEvents,
+  undoWorkspace,
   visibleTabs,
 } from "./index.ts";
 
@@ -139,6 +140,33 @@ describe("loadWorkspace", () => {
     await loadWorkspace(state, client);
     expect(state.error).toBe("boom");
     expect(state.loaded).toBe(false);
+  });
+});
+
+describe("undoWorkspace (M2 restore)", () => {
+  it("calls the existing undo write path then reloads", async () => {
+    const host = {};
+    const state = getDashboardState(host);
+    const request = vi.fn(async (method: string) =>
+      method === "dashboard.workspace.undo" ? {} : { workspace: sampleDoc },
+    );
+    const client = mockClient({ request: request as never });
+    await undoWorkspace(state, client);
+    expect(request).toHaveBeenCalledWith("dashboard.workspace.undo", {});
+    expect(request).toHaveBeenCalledWith("dashboard.workspace.get", {});
+    expect(state.actionError).toBeNull();
+  });
+
+  it("surfaces an error when undo rejects", async () => {
+    const host = {};
+    const state = getDashboardState(host);
+    const client = mockClient({
+      request: vi.fn(async () => {
+        throw new Error("nothing to undo");
+      }) as never,
+    });
+    await undoWorkspace(state, client);
+    expect(state.actionError).toBe("nothing to undo");
   });
 });
 

@@ -21,8 +21,23 @@
 /* #7: page-header treatment for the Workspaces view (title = active tab). */
 .dashboard-page-header {
   display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dashboard-page-header__titles {
+  display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+}
+
+.dashboard-history__toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* --- Tab strip ----------------------------------------------------------- */
@@ -907,5 +922,184 @@ select.dashboard-dialog__input {
 @media (prefers-reduced-motion: reduce) {
   .dashboard-skeleton__card {
     animation: none;
+  }
+}
+
+/* --- Time-travel history panel (M2) -------------------------------------- */
+
+.dashboard-history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: min(78vw, 820px);
+  max-width: 820px;
+}
+
+.dashboard-history__header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dashboard-history__body {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.dashboard-history__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.dashboard-history__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dashboard-history__item:hover {
+  background: var(--bg-hover);
+}
+
+.dashboard-history__item--active {
+  border-color: var(--accent, var(--text));
+  background: var(--bg-hover);
+}
+
+.dashboard-history__version {
+  font-weight: 600;
+}
+
+.dashboard-history__time,
+.dashboard-history__latest {
+  font-size: 12px;
+  color: var(--text-muted, var(--text));
+}
+
+.dashboard-history__latest {
+  color: var(--accent, var(--text));
+}
+
+.dashboard-history__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.dashboard-history__section-title {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, var(--text));
+  margin-bottom: 6px;
+}
+
+.dashboard-history__preview {
+  position: relative;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  padding: 8px;
+  opacity: 0.85;
+}
+
+.dashboard-history__preview--empty {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted, var(--text));
+}
+
+.dashboard-history__cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-subtle, var(--bg));
+}
+
+.dashboard-history__cell-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.dashboard-history__diff-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dashboard-history__diff-actor {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.dashboard-history__diff-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dashboard-history__diff-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.dashboard-history__diff-kind {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted, var(--text));
+}
+
+.dashboard-history__diff-detail {
+  color: var(--text-muted, var(--text));
+}
+
+.dashboard-history__restore {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dashboard-history__confirm {
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .dashboard-history__body {
+    grid-template-columns: 1fr;
   }
 }

@@ -670,6 +670,31 @@ export async function approveWidget(
   }
 }
 
+/**
+ * Restore the most recent workspace snapshot via the EXISTING undo write path
+ * (M2 time-travel reuses `dashboard.workspace.undo`; no new write RPC). The
+ * resulting `plugin.dashboard.changed` broadcast refetches, but we also reload
+ * eagerly so the caller sees the reverted doc without waiting for the echo. A
+ * failure surfaces `actionError` for the toast.
+ */
+export async function undoWorkspace(
+  state: DashboardUiState,
+  client: GatewayBrowserClient | null,
+): Promise<void> {
+  if (!client) {
+    return;
+  }
+  state.actionError = null;
+  notify(state);
+  try {
+    await client.request("dashboard.workspace.undo", {});
+    await loadWorkspace(state, client, { silent: true });
+  } catch (err) {
+    state.actionError = formatError(err);
+    notify(state);
+  }
+}
+
 // --- Minimal builtin binding resolution (spec-30 scope; L4 extends) ----------
 
 export type DashboardBindingResult = { value: unknown } | { error: string };
