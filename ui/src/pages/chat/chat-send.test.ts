@@ -276,6 +276,7 @@ describe("refreshChat", () => {
     expect(buildChatSessionListOptions({ sessionsShowArchived: true })).toMatchObject({
       activeMinutes: 0,
       limit: 50,
+      includeDerivedTitles: true,
       showArchived: false,
     });
   });

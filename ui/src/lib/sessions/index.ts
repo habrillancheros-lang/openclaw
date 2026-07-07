@@ -59,6 +59,7 @@ export type SessionListOptions = {
   includeGlobal?: boolean;
   includeUnknown?: boolean;
   configuredAgentsOnly?: boolean;
+  includeDerivedTitles?: boolean;
   showArchived?: boolean;
   append?: boolean;
 };
@@ -259,6 +260,9 @@ function buildSessionListParams(options: SessionListOptions = {}): Record<string
   }
   if (options.configuredAgentsOnly !== undefined) {
     params.configuredAgentsOnly = options.configuredAgentsOnly;
+  }
+  if (options.includeDerivedTitles !== undefined) {
+    params.includeDerivedTitles = options.includeDerivedTitles;
   }
   if (options.showArchived === true) {
     params.archived = true;
@@ -755,7 +759,14 @@ export function createSessionCapability(gateway: SessionGateway): SessionCapabil
         }
         return null;
       }
-      await refresh({ agentId: options.agentId, force: true });
+      const patchRefreshOptions: SessionListOptions = { ...lastListOptions };
+      delete patchRefreshOptions.append;
+      delete patchRefreshOptions.offset;
+      await refresh({
+        ...patchRefreshOptions,
+        agentId: options.agentId ?? patchRefreshOptions.agentId,
+        force: true,
+      });
       if (hasModelPatch) {
         setModelOverride(key, patchParams.model);
       }

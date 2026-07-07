@@ -69,6 +69,7 @@ type SidebarRecentSession = {
   label: string;
   meta: string;
   href: string;
+  accessibleLabel: string;
   active: boolean;
   hasActiveRun: boolean;
   kind?: string;
@@ -122,6 +123,24 @@ function shouldHandleNavigationClick(event: MouseEvent): boolean {
     !event.shiftKey &&
     !event.altKey
   );
+}
+
+function formatRecentSessionAccessibleLabel(session: {
+  label: string;
+  meta: string;
+  active: boolean;
+  hasActiveRun: boolean;
+  unread: boolean;
+}): string {
+  return [
+    session.label,
+    session.meta,
+    session.active ? t("common.active") : "",
+    session.hasActiveRun ? t("sessionsView.activeRun") : "",
+    session.unread ? t("sessionsView.unread") : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export class AppSidebar extends LitElement {
@@ -321,18 +340,32 @@ export class AppSidebar extends LitElement {
       hello: context?.gateway.snapshot.hello,
       compareSessions: this.compareSidebarSessionRows,
     });
-    const toSidebarSession = (row: SessionsListResult["sessions"][number]) => ({
-      key: row.key,
-      label: resolveSessionDisplayName(row.key, row),
-      meta: row.updatedAt ? formatRelativeTimestamp(row.updatedAt) : "",
-      href: `${pathForRoute("chat", context?.basePath ?? "")}${searchForSession(row.key)}`,
-      active: row.key === navigation.activeRowKey,
-      hasActiveRun: Boolean(row.hasActiveRun),
-      kind: row.kind,
-      pinned: row.pinned === true,
-      category: normalizeOptionalString(row.category),
-      unread: row.unread === true,
-    });
+    const toSidebarSession = (row: SessionsListResult["sessions"][number]) => {
+      const label = resolveSessionDisplayName(row.key, row);
+      const meta = row.updatedAt ? formatRelativeTimestamp(row.updatedAt) : "";
+      const active = row.key === navigation.activeRowKey;
+      const hasActiveRun = Boolean(row.hasActiveRun);
+      const unread = row.unread === true;
+      return {
+        key: row.key,
+        label,
+        meta,
+        href: `${pathForRoute("chat", context?.basePath ?? "")}${searchForSession(row.key)}`,
+        accessibleLabel: formatRecentSessionAccessibleLabel({
+          label,
+          meta,
+          active,
+          hasActiveRun,
+          unread,
+        }),
+        active,
+        hasActiveRun,
+        kind: row.kind,
+        pinned: row.pinned === true,
+        category: normalizeOptionalString(row.category),
+        unread,
+      };
+    };
     const recentSessions = navigation.recentSessions.map(toSidebarSession);
     const newSessionDisabled =
       !this.connected || this.sessionsLoading || Boolean(navigation.selectedSession?.hasActiveRun);
@@ -1222,6 +1255,8 @@ export class AppSidebar extends LitElement {
       <div
         class=${rowClass}
         data-session-key=${session.key}
+        role="listitem"
+        aria-label=${session.accessibleLabel}
         draggable="true"
         @dragstart=${(event: DragEvent) => {
           if (event.dataTransfer) {
@@ -1243,7 +1278,9 @@ export class AppSidebar extends LitElement {
           href=${session.href}
           class="sidebar-recent-session__link"
           draggable="false"
-          title=${`${session.label} · ${session.key}`}
+          title=${`${session.accessibleLabel} · ${session.key}`}
+          aria-label=${session.accessibleLabel}
+          aria-current=${session.active ? "page" : nothing}
           @click=${(event: MouseEvent) => {
             if (!shouldHandleNavigationClick(event)) {
               return;
@@ -1429,7 +1466,7 @@ export class AppSidebar extends LitElement {
                               `
                             : nothing}
                         </div>
-                        <div class="sidebar-recent-sessions__list">
+                        <div class="sidebar-recent-sessions__list" role="list">
                           ${section.rows.map((session) => this.renderRecentSession(session))}
                         </div>
                       </div>
@@ -1460,7 +1497,7 @@ export class AppSidebar extends LitElement {
                           ${icons.listFilter}
                         </button>
                       </div>
-                      <div class="sidebar-recent-sessions__list">
+                      <div class="sidebar-recent-sessions__list" role="list">
                         ${recentSessions.length === 0
                           ? this.renderChatFallback()
                           : section.rows.map((session) => this.renderRecentSession(session))}

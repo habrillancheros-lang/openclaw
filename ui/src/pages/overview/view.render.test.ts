@@ -100,7 +100,7 @@ describe("overview view rendering", () => {
       sessionsResult: {
         ts: 0,
         path: "",
-        count: 3,
+        count: 4,
         defaults: { modelProvider: "openai", model: "gpt-5", contextTokens: null },
         sessions: [
           {
@@ -126,6 +126,15 @@ describe("overview view rendering", () => {
             model: "gpt-5",
             updatedAt: null,
           },
+          {
+            key: "agent:main:planning",
+            kind: "direct",
+            label: "agent:main:planning",
+            displayName: "agent:main:planning",
+            derivedTitle: "Quarterly planning",
+            model: "gpt-5",
+            updatedAt: null,
+          },
         ],
       },
     });
@@ -136,7 +145,12 @@ describe("overview view rendering", () => {
     const recentNames = [...container.querySelectorAll(".ov-recent__key")].map(
       (node) => node.textContent?.trim() ?? "",
     );
-    expect(recentNames).toEqual(["Ops Room", "Telegram Session", "Main Project"]);
+    expect(recentNames).toEqual([
+      "Ops Room",
+      "Telegram Session",
+      "Main Project",
+      "Quarterly planning",
+    ]);
     expect(recentNames).not.toContain("telegram:123:456");
   });
 
