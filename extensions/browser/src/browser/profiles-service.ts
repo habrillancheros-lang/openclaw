@@ -75,13 +75,13 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
 
     const state = ctx.state();
     const resolvedProfiles = state.resolved.profiles;
-    if (name in resolvedProfiles) {
+    if (Object.hasOwn(resolvedProfiles, name)) {
       throw new BrowserConflictError(`profile "${name}" already exists`);
     }
 
     const cfg = getRuntimeConfig();
     const rawProfiles = cfg.browser?.profiles ?? {};
-    if (name in rawProfiles) {
+    if (Object.hasOwn(rawProfiles, name)) {
       throw new BrowserConflictError(`profile "${name}" already exists`);
     }
 
@@ -159,7 +159,7 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
         `cannot delete the default profile "${name}"; change browser.defaultProfile first`,
       );
     }
-    if (!(name in profiles)) {
+    if (!Object.hasOwn(profiles, name)) {
       throw new BrowserProfileNotFoundError(`profile "${name}" not found`);
     }
 

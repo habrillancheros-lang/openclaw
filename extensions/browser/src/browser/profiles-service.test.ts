@@ -118,6 +118,20 @@ describe("BrowserProfilesService", () => {
     expect(writeConfigFile).toHaveBeenCalled();
   });
 
+  it("allows profile names that only exist on Object.prototype", async () => {
+    const resolved = resolveBrowserConfig({});
+    const { ctx, state } = createCtx(resolved);
+    vi.mocked(getRuntimeConfig).mockReturnValue({ browser: { profiles: {} } });
+
+    const service = createBrowserProfilesService(ctx);
+    const result = await service.createProfile({ name: "constructor" });
+
+    expect(result.profile).toBe("constructor");
+    expect(Object.hasOwn(state.resolved.profiles, "constructor")).toBe(true);
+    const profiles = writtenBrowserConfig().profiles as Record<string, { cdpPort?: number }>;
+    expect(Object.hasOwn(profiles, "constructor")).toBe(true);
+  });
+
   it("falls back to derived CDP range when resolved CDP range is missing", async () => {
     const base = resolveBrowserConfig({});
     const baseWithoutRange = { ...base } as {
@@ -433,6 +447,27 @@ describe("BrowserProfilesService", () => {
     const browser = writtenBrowserConfig();
     expect(browser.defaultProfile).toBeUndefined();
     expect(browser.profiles).not.toHaveProperty("work");
+    expect(ctx.forProfile).not.toHaveBeenCalled();
+    expect(movePathToTrash).not.toHaveBeenCalled();
+  });
+
+  it("does not delete profiles that only exist on Object.prototype", async () => {
+    const resolved = resolveBrowserConfig({});
+    const { ctx } = createCtx(resolved);
+
+    vi.mocked(getRuntimeConfig).mockReturnValue({
+      browser: {
+        defaultProfile: "openclaw",
+        profiles: {},
+      },
+    });
+
+    const service = createBrowserProfilesService(ctx);
+
+    await expect(service.deleteProfile("constructor")).rejects.toThrow(
+      /profile "constructor" not found/,
+    );
+    expect(writeConfigFile).not.toHaveBeenCalled();
     expect(ctx.forProfile).not.toHaveBeenCalled();
     expect(movePathToTrash).not.toHaveBeenCalled();
   });

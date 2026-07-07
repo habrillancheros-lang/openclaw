@@ -103,7 +103,10 @@ export async function createBrowserProfileConfig(params: {
       const latestRootResolved = resolveBrowserConfig(draft.browser, draft);
       const latestProfileSource = useRebasedPortRange ? latestRootResolved : latestResolved;
       const latestProfiles = draft.browser?.profiles ?? {};
-      if (params.name in latestProfiles || params.name in latestProfileSource.profiles) {
+      if (
+        Object.hasOwn(latestProfiles, params.name) ||
+        Object.hasOwn(latestProfileSource.profiles, params.name)
+      ) {
         throw new BrowserConflictError(`profile "${params.name}" already exists`);
       }
 
