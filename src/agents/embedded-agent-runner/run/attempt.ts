@@ -1431,7 +1431,7 @@ export async function runEmbeddedAttempt(
             skillsSnapshot: skillsSnapshotForRun,
             skillUsagePaths,
             conversationCapabilityProfile: runtimeCapabilityProfile,
-            onYield: (message) => {
+            onYield: (message: string) => {
               yieldDetected = true;
               yieldMessage = message;
               queueYieldInterruptForSession?.();
@@ -1745,7 +1745,7 @@ export async function runEmbeddedAttempt(
         agentId: sessionAgentId,
       }),
       onToolOutcome: params.onToolOutcome,
-      onYield: (message) => {
+      onYield: (message: string) => {
         yieldDetected = true;
         yieldMessage = message;
         queueYieldInterruptForSession?.();
