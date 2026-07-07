@@ -407,6 +407,7 @@ async function sendDiscordText(params: DiscordTextSendParams) {
 
 type DiscordMediaSendParams = DiscordTextSendParams & {
   mediaUrl: string;
+  mediaUrls?: string[];
   filename?: string;
   mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
@@ -420,6 +421,7 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
     channelId,
     text,
     mediaUrl,
+    mediaUrls: extraUrls,
     filename,
     mediaAccess,
     mediaLocalRoots,
@@ -437,21 +439,28 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
     maxChars,
     onResult,
   } = params;
-  const media = await loadWebMedia(
-    mediaUrl,
-    buildOutboundMediaLoadOptions({ maxBytes, mediaAccess, mediaLocalRoots, mediaReadFile }),
-  );
-  const requestedFileName = filename?.trim();
-  const resolvedFileName =
-    requestedFileName ||
-    media.fileName ||
-    (media.contentType ? `upload${extensionForMime(media.contentType) ?? ""}` : "") ||
-    "upload";
+  const allUrls = extraUrls?.length ? [mediaUrl, ...extraUrls] : [mediaUrl];
+  const files: Array<{ name: string; data: Blob | Uint8Array | ArrayBuffer }> = [];
+  for (const url of allUrls) {
+    const media = await loadWebMedia(
+      url,
+      buildOutboundMediaLoadOptions({ maxBytes, mediaAccess, mediaLocalRoots, mediaReadFile }),
+    );
+    const requestedFileName = filename?.trim();
+    const resolvedFileName =
+      requestedFileName ||
+      media.fileName ||
+      (media.contentType ? `upload${extensionForMime(media.contentType) ?? ""}` : "") ||
+      "upload";
+    files.push({
+      data: toDiscordFileBlob(media.buffer),
+      name: resolvedFileName,
+    });
+  }
   const chunks = text
     ? buildDiscordTextChunks(text, { maxLinesPerMessage, chunkMode, maxChars })
     : [];
   const caption = chunks[0] ?? "";
-  const fileData = toDiscordFileBlob(media.buffer);
   const captionComponents = resolveDiscordSendComponents({
     components,
     text: caption,
@@ -469,12 +478,7 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
     allowedMentions,
     flags,
     replyTo: resolveDiscordReplyMessageId(reply, true),
-    files: [
-      {
-        data: fileData,
-        name: resolvedFileName,
-      },
-    ],
+    files,
   });
   let res: { id: string; channel_id: string };
   try {
