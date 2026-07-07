@@ -448,15 +448,24 @@ function isActiveMemoryPluginAvailable(cfg: OpenClawConfig): boolean {
   return pluginConfig?.enabled !== false;
 }
 
-function activeMemoryAllowsConversationRecall(cfg: OpenClawConfig): boolean {
+function resolveActiveMemoryConversationRecallSupport(cfg: OpenClawConfig): {
+  memorySlot: string;
+  memorySearchAllowed: boolean;
+} {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const memorySlot = plugins.slots.memory ?? "none";
   const entry = cfg.plugins?.entries?.["active-memory"];
   const config = isRecord(entry?.config) ? entry.config : undefined;
   if (!Array.isArray(config?.toolsAllow)) {
-    return true;
+    return { memorySlot, memorySearchAllowed: true };
   }
-  return config.toolsAllow.some(
-    (toolName) => typeof toolName === "string" && toolName.trim().toLowerCase() === "memory_search",
-  );
+  return {
+    memorySlot,
+    memorySearchAllowed: config.toolsAllow.some(
+      (toolName) =>
+        typeof toolName === "string" && toolName.trim().toLowerCase() === "memory_search",
+    ),
+  };
 }
 
 function noteRememberAcrossConversationsHealth(params: {
@@ -466,7 +475,8 @@ function noteRememberAcrossConversationsHealth(params: {
 }): { defaultAgentEnabled: boolean } {
   const agentIds = listRememberAcrossConversationAgentIds(params.cfg, params.defaultAgentId);
   const activeMemoryAvailable = isActiveMemoryPluginAvailable(params.cfg);
-  const memorySearchAllowed = activeMemoryAllowsConversationRecall(params.cfg);
+  const conversationRecallSupport = resolveActiveMemoryConversationRecallSupport(params.cfg);
+  const memoryCoreSlot = defaultSlotIdForKey("memory");
   for (const agentId of agentIds) {
     if (!activeMemoryAvailable) {
       params.noteFn(
@@ -474,7 +484,12 @@ function noteRememberAcrossConversationsHealth(params: {
         "Memory search",
       );
     }
-    if (activeMemoryAvailable && !memorySearchAllowed) {
+    if (activeMemoryAvailable && conversationRecallSupport.memorySlot !== memoryCoreSlot) {
+      params.noteFn(
+        `Remember across conversations is enabled for agent "${agentId}", but it requires the ${memoryCoreSlot} memory slot. plugins.slots.memory currently selects "${conversationRecallSupport.memorySlot}". Keep ${memoryCoreSlot} selected or turn off Remember across conversations; advanced Active Memory can still use the selected plugin's own recall tools.`,
+        "Memory search",
+      );
+    } else if (activeMemoryAvailable && !conversationRecallSupport.memorySearchAllowed) {
       params.noteFn(
         `Remember across conversations is enabled for agent "${agentId}", but Active Memory does not allow memory_search. Add memory_search to the plugin toolsAllow list or turn off Remember across conversations.`,
         "Memory search",

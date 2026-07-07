@@ -31,6 +31,14 @@ Companion plugins such as `memory-wiki` can run alongside `memory-lancedb`,
 but only one plugin owns the active memory slot at a time.
 </Note>
 
+<Note>
+The agent setting `memorySearch.rememberAcrossConversations` requires the
+default `memory-core` slot because Memory Core enforces its private transcript
+boundary. With `memory-lancedb` selected, use LanceDB's `autoRecall` or its
+`memory_recall` tool through [advanced Active Memory](/concepts/active-memory#lancedb-memory).
+`openclaw doctor` warns when the product setting and this slot are combined.
+</Note>
+
 ## Quick start
 
 ```json5

@@ -79,7 +79,9 @@ conversation is also excluded because its history is already loaded.
 
 This setting does not change session keys, DM scope, routing, delivery, or
 `tools.sessions.visibility`. Shared workspace memory in `MEMORY.md` and
-`memory/*.md` also keeps its existing behavior. See
+`memory/*.md` also keeps its existing behavior. It requires the default
+`memory-core` plugin slot; context engines such as Lossless Claw remain
+independent and can run alongside it. See
 [Active Memory](/concepts/active-memory#remember-across-conversations) for setup
 and runtime details.
 

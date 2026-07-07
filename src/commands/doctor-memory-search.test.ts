@@ -523,6 +523,74 @@ describe("noteMemorySearchHealth", () => {
     expect(note).not.toHaveBeenCalled();
   });
 
+  it("does not treat Lossless Claw's context-engine slot as a memory-slot conflict", async () => {
+    const qmdCfg = {
+      memory: { backend: "qmd", qmd: { command: "qmd" } },
+      agents: { list: [{ id: "personal", memorySearch: { rememberAcrossConversations: true } }] },
+      plugins: {
+        slots: { contextEngine: "lossless-claw" },
+        entries: {
+          "active-memory": { enabled: true },
+          "lossless-claw": { enabled: true },
+        },
+      },
+    } as OpenClawConfig;
+    resolveMemorySearchConfig.mockReturnValue({
+      provider: "auto",
+      local: {},
+      remote: {},
+      rememberAcrossConversations: true,
+      sources: ["memory", "sessions"],
+    });
+
+    await noteMemorySearchHealth(qmdCfg, { skipQmdBinaryProbe: true });
+
+    expect(note).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      memorySlot: "memory-lancedb",
+      activeMemoryConfig: undefined,
+    },
+    {
+      memorySlot: "custom-memory",
+      activeMemoryConfig: { toolsAllow: ["memory_search"] },
+    },
+  ])(
+    "warns when conversation recall uses the unsupported $memorySlot memory slot",
+    async ({ memorySlot, activeMemoryConfig }) => {
+      const qmdCfg = {
+        memory: { backend: "qmd", qmd: { command: "qmd" } },
+        agents: {
+          list: [{ id: "personal", memorySearch: { rememberAcrossConversations: true } }],
+        },
+        plugins: {
+          slots: { memory: memorySlot },
+          entries: {
+            "active-memory": {
+              enabled: true,
+              ...(activeMemoryConfig ? { config: activeMemoryConfig } : {}),
+            },
+          },
+        },
+      } as OpenClawConfig;
+      resolveMemorySearchConfig.mockReturnValue({
+        provider: "auto",
+        local: {},
+        remote: {},
+        rememberAcrossConversations: true,
+        sources: ["memory", "sessions"],
+      });
+
+      await noteMemorySearchHealth(qmdCfg, { skipQmdBinaryProbe: true });
+
+      expect(firstNoteMessage()).toBe(
+        `Remember across conversations is enabled for agent "personal", but it requires the memory-core memory slot. plugins.slots.memory currently selects "${memorySlot}". Keep memory-core selected or turn off Remember across conversations; advanced Active Memory can still use the selected plugin's own recall tools.`,
+      );
+    },
+  );
+
   it("warns when conversation recall is enabled but Active Memory is disabled", async () => {
     const qmdCfg = {
       memory: { backend: "qmd", qmd: { command: "qmd" } },

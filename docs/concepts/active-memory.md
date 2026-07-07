@@ -54,8 +54,12 @@ workspace memory (`MEMORY.md` and `memory/*.md`) keeps its existing behavior.
 
 Active Memory must remain enabled. Retrieval adds a bounded blocking step to
 eligible replies; timeout, unavailable search, and empty results all continue
-the reply without recalled transcript context. Both the builtin and QMD memory
-backends are supported.
+the reply without recalled transcript context. The selected memory slot must be
+unset (the default) or `memory-core`; both the builtin and QMD backends are
+supported inside Memory Core. Other memory plugins can still provide their own
+recall paths, but they do not receive this setting's private transcript
+authorization. `openclaw doctor` reports an unsupported slot or missing
+`memory_search` tool.
 
 ## Advanced Active Memory quick start
 
@@ -429,7 +433,7 @@ model — `/v1/models` visibility alone does not guarantee it.
 ## Memory tools
 
 `config.toolsAllow` sets the concrete tool names the blocking sub-agent may
-call. Defaults depend on the active memory provider:
+call for advanced Active Memory. Defaults depend on the selected memory slot:
 
 | `plugins.slots.memory`           | Default `toolsAllow`              |
 | -------------------------------- | --------------------------------- |
@@ -498,6 +502,12 @@ Selecting the memory slot is enough for active memory to use `memory_recall`:
 }
 ```
 
+This is the advanced Active Memory path for LanceDB's own stored memories.
+`memorySearch.rememberAcrossConversations` requires the `memory-core` slot and
+does not expose private session transcripts through `memory_recall`. Use
+LanceDB's auto-recall or the advanced configuration above when LanceDB owns the
+memory slot.
+
 ### Lossless Claw
 
 [Lossless Claw](https://github.com/martian-engineering/lossless-claw) is an
@@ -509,6 +519,10 @@ point active memory at its tools:
 ```json5
 {
   plugins: {
+    slots: {
+      memory: "memory-core",
+      contextEngine: "lossless-claw",
+    },
     entries: {
       "lossless-claw": {
         enabled: true,
@@ -517,7 +531,7 @@ point active memory at its tools:
         enabled: true,
         config: {
           agents: ["main"],
-          toolsAllow: ["lcm_grep", "lcm_describe", "lcm_expand_query"],
+          toolsAllow: ["memory_search", "lcm_grep", "lcm_describe", "lcm_expand_query"],
           promptAppend: "Use lcm_grep first for compacted conversation recall. Use lcm_describe to inspect a specific summary. Use lcm_expand_query only when the latest user message needs exact details that may have been compacted away. Return NONE if the retrieved context is not clearly useful.",
         },
       },
@@ -528,7 +542,11 @@ point active memory at its tools:
 
 Do not add `lcm_expand` to `toolsAllow` here; Lossless Claw uses it as a
 lower-level tool for delegated expansion, not meant for the top-level
-active-memory sub-agent.
+active-memory sub-agent. The context-engine and memory slots are independent:
+Lossless Claw can own `plugins.slots.contextEngine` while Memory Core retains
+`plugins.slots.memory`. Keep `memory_search` in `toolsAllow` when also using
+`rememberAcrossConversations`; an LCM-only tool list remains valid for advanced
+Active Memory but disables the product transcript-recall path.
 
 ## Advanced escape hatches
 
@@ -713,8 +731,10 @@ If active memory is not showing up where you expect:
 
 1. Confirm the plugin is enabled under `plugins.entries.active-memory.enabled`.
 2. For Remember across conversations, confirm the agent's
-   `memorySearch.rememberAcrossConversations` setting is `true`. For advanced
-   Active Memory, confirm the agent ID is listed in `config.agents`.
+   `memorySearch.rememberAcrossConversations` setting is `true`, the memory slot
+   is unset or `memory-core`, and `config.toolsAllow` includes `memory_search`
+   when explicitly configured. For advanced Active Memory, confirm the agent ID
+   is listed in `config.agents`.
 3. Confirm you are testing through an eligible interactive persistent conversation.
 4. Remember that groups and channels never use cross-conversation transcript recall.
 5. Turn on `config.logging: true` and watch the gateway logs.
@@ -726,12 +746,13 @@ per-turn char caps.
 
 ## Common issues
 
-Active memory rides on the configured memory plugin's recall pipeline, so
-most recall surprises are embedding-provider problems, not active-memory
-bugs. The default `memory-core` path uses `memory_search` and `memory_get`;
-the `memory-lancedb` slot uses `memory_recall`. If you use another memory
-plugin, confirm `config.toolsAllow` names the tools that plugin actually
-registers.
+Advanced Active Memory rides on the configured memory plugin's recall
+pipeline, so most recall surprises are embedding-provider problems, not
+active-memory bugs. The default `memory-core` path uses `memory_search` and
+`memory_get`; the `memory-lancedb` slot uses `memory_recall`. If you use another
+memory plugin, confirm `config.toolsAllow` names the tools that plugin actually
+registers. Remember across conversations is narrower: it requires Memory Core
+because that plugin owns the same-agent/private-session authorization checks.
 
 <AccordionGroup>
   <Accordion title="Embedding provider switched or stopped working">

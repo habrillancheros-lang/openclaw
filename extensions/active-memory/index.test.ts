@@ -104,6 +104,22 @@ describe("active-memory plugin", () => {
       },
     };
   };
+  const currentRuntimeConfig = () => {
+    const startupAgents = api.config.agents as Record<string, unknown> | undefined;
+    const liveAgents = configFile.agents as Record<string, unknown> | undefined;
+    return {
+      ...api.config,
+      ...configFile,
+      ...(startupAgents || liveAgents
+        ? {
+            agents: {
+              ...startupAgents,
+              ...liveAgents,
+            },
+          }
+        : {}),
+    };
+  };
   const api: any = {
     get pluginConfig() {
       return pluginConfig;
@@ -169,8 +185,8 @@ describe("active-memory plugin", () => {
           }),
       },
       config: {
-        current: () => configFile,
-        loadConfig: () => configFile,
+        current: currentRuntimeConfig,
+        loadConfig: currentRuntimeConfig,
         mutateConfigFile: vi.fn(
           async ({ mutate }: { mutate: (draft: Record<string, unknown>) => void }) => {
             const draft = structuredClone(configFile);
@@ -491,6 +507,9 @@ describe("active-memory plugin", () => {
         list: [
           {
             id: "personal",
+            workspace: "/tmp/live-personal-workspace",
+            agentDir: "/tmp/live-personal-agent",
+            model: { primary: "openai/gpt-5.5" },
             memorySearch: { rememberAcrossConversations: true },
           },
         ],
@@ -516,6 +535,66 @@ describe("active-memory plugin", () => {
       corpus: "sessions",
     });
     expect(lastEmbeddedRunParams().toolsAllow).toEqual(["memory_search"]);
+    expect(lastEmbeddedRunParams()).toMatchObject({
+      workspaceDir: "/tmp/live-personal-workspace",
+      agentDir: "/tmp/live-personal-agent",
+      provider: "openai",
+      model: "gpt-5.5",
+    });
+    expect(embeddedRunConfig()).toMatchObject({
+      agents: {
+        list: [
+          {
+            id: "personal",
+            workspace: "/tmp/live-personal-workspace",
+            agentDir: "/tmp/live-personal-agent",
+            model: { primary: "openai/gpt-5.5" },
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    });
+  });
+
+  it("keeps product recall available when Lossless Claw owns the context-engine slot", async () => {
+    syncRuntimePluginConfig({ agents: [], logging: true });
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "personal",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+      plugins: {
+        ...(configFile.plugins as Record<string, unknown>),
+        slots: {
+          contextEngine: "lossless-claw",
+        },
+      },
+    };
+    const sessionKey = "agent:personal:telegram:direct:owner";
+    hoisted.sessionStore[sessionKey] = { sessionId: "s-personal", updatedAt: 0 };
+
+    await hooks.before_prompt_build(
+      { prompt: "what do I usually order?", messages: [] },
+      {
+        agentId: "personal",
+        trigger: "user",
+        sessionKey,
+        messageProvider: "telegram",
+        channelId: "owner",
+      },
+    );
+
+    expect(lastEmbeddedRunParams().conversationRecall).toEqual({
+      anchorSessionKey: sessionKey,
+      scope: "same-agent-private",
+      corpus: "sessions",
+    });
+    expect(hasWarnLine("requires the memory-core memory slot")).toBe(false);
   });
 
   it.each([
@@ -738,6 +817,44 @@ describe("active-memory plugin", () => {
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
     expect(hasWarnLine("memory_search is unavailable")).toBe(true);
   });
+
+  it.each(["memory-lancedb", "custom-memory"])(
+    "does not expose product transcript recall through the %s memory slot",
+    async (memorySlot) => {
+      syncRuntimePluginConfig({
+        agents: [],
+        toolsAllow: ["memory_search"],
+        logging: true,
+      });
+      setMemorySlot(memorySlot);
+      configFile = {
+        ...configFile,
+        agents: {
+          list: [
+            {
+              id: "personal",
+              memorySearch: { rememberAcrossConversations: true },
+            },
+          ],
+        },
+      };
+
+      const result = await hooks.before_prompt_build(
+        { prompt: "what do I usually order?", messages: [] },
+        {
+          agentId: "personal",
+          trigger: "user",
+          sessionKey: "agent:personal:telegram:direct:owner",
+          messageProvider: "telegram",
+          channelId: "owner",
+        },
+      );
+
+      expect(result).toBeUndefined();
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      expect(hasWarnLine("requires the memory-core memory slot")).toBe(true);
+    },
+  );
 
   it("does not run product recall for an opted-in group destination", async () => {
     syncRuntimePluginConfig({ agents: [], logging: true });
@@ -1945,7 +2062,7 @@ describe("active-memory plugin", () => {
   });
 
   it("lets active memory inherit the main QMD search mode when configured", async () => {
-    api.config = {
+    const qmdConfig = {
       agents: {
         defaults: {
           model: {
@@ -1959,6 +2076,11 @@ describe("active-memory plugin", () => {
           searchMode: "query",
         },
       },
+    };
+    api.config = qmdConfig;
+    configFile = {
+      ...configFile,
+      ...qmdConfig,
     };
     api.pluginConfig = {
       agents: ["main"],
@@ -2098,6 +2220,39 @@ describe("active-memory plugin", () => {
     const runParams = lastEmbeddedRunParams();
     expect(runParams.toolsAllow).toEqual(["memory_recall"]);
     expect(runParams.prompt).toContain("Configured memory tools: memory_recall.");
+  });
+
+  it("keeps advanced LanceDB recall separate from product transcript recall", async () => {
+    setMemorySlot("memory-lancedb");
+    configFile = {
+      ...configFile,
+      agents: {
+        list: [
+          {
+            id: "main",
+            memorySearch: { rememberAcrossConversations: true },
+          },
+        ],
+      },
+    };
+
+    await hooks.before_prompt_build(
+      {
+        prompt: "What did we decide about active memory?",
+        messages: [],
+      },
+      {
+        agentId: "main",
+        trigger: "user",
+        sessionKey: "agent:main:main",
+        messageProvider: "webchat",
+      },
+    );
+
+    const runParams = lastEmbeddedRunParams();
+    expect(runParams.toolsAllow).toEqual(["memory_recall"]);
+    expect(runParams.conversationRecall).toBeUndefined();
+    expect(hasWarnLine("requires the memory-core memory slot")).toBe(true);
   });
 
   it("keeps explicit custom memory tools authoritative when the memory slot selects LanceDB", async () => {
@@ -3888,7 +4043,7 @@ describe("active-memory plugin", () => {
       expect(hoisted.closeActiveMemorySearchManager).toHaveBeenCalled();
     });
     expect(hoisted.closeActiveMemorySearchManager).toHaveBeenCalledWith({
-      cfg: configFile,
+      cfg: currentRuntimeConfig(),
       agentId: "main",
     });
   });

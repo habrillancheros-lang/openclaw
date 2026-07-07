@@ -62,6 +62,7 @@ const DEFAULT_QUERY_MODE = "recent" as const;
 const DEFAULT_QMD_SEARCH_MODE = "search" as const;
 const DEFAULT_TRANSCRIPT_DIR = "active-memory";
 const ACTIVE_MEMORY_RECALL_LANE = "active-memory";
+const MEMORY_CORE_PLUGIN_ID = "memory-core";
 const DEFAULT_CIRCUIT_BREAKER_MAX_TIMEOUTS = 3;
 const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
 const DEFAULT_ACTIVE_MEMORY_TOOLS_ALLOW = ["memory_search", "memory_get"] as const;
@@ -2928,7 +2929,7 @@ function parseModelCandidate(modelRef: string | undefined, defaultProvider = DEF
 }
 
 function getModelRef(
-  api: OpenClawPluginApi,
+  runtimeConfig: OpenClawConfig,
   agentId: string,
   config: ResolvedActiveRecallPluginConfig,
   ctx?: {
@@ -2938,8 +2939,8 @@ function getModelRef(
 ): { provider: string; model: string } | undefined {
   const currentRunModel =
     ctx?.modelProviderId && ctx?.modelId ? `${ctx.modelProviderId}/${ctx.modelId}` : undefined;
-  const configuredDefaultModel = resolveAgentEffectiveModelPrimary(api.config, agentId)
-    ? resolveDefaultModelForAgent({ cfg: api.config, agentId })
+  const configuredDefaultModel = resolveAgentEffectiveModelPrimary(runtimeConfig, agentId)
+    ? resolveDefaultModelForAgent({ cfg: runtimeConfig, agentId })
     : undefined;
   const defaultProvider = configuredDefaultModel?.provider ?? DEFAULT_PROVIDER;
   const candidates = [
@@ -2961,6 +2962,7 @@ function getModelRef(
 
 async function runRecallSubagent(params: {
   api: OpenClawPluginApi;
+  runtimeConfig: OpenClawConfig;
   config: ResolvedActiveRecallPluginConfig;
   agentId: string;
   sessionKey?: string;
@@ -2976,11 +2978,11 @@ async function runRecallSubagent(params: {
   abortSignal?: AbortSignal;
   onSessionFile?: (sessionFile: string) => void;
 }): Promise<RecallSubagentResult> {
-  const workspaceDir = resolveAgentWorkspaceDir(params.api.config, params.agentId);
-  const agentDir = resolveAgentDir(params.api.config, params.agentId);
+  const workspaceDir = resolveAgentWorkspaceDir(params.runtimeConfig, params.agentId);
+  const agentDir = resolveAgentDir(params.runtimeConfig, params.agentId);
   const modelRef =
     params.modelRef ??
-    getModelRef(params.api, params.agentId, params.config, {
+    getModelRef(params.runtimeConfig, params.agentId, params.config, {
       modelProviderId: params.currentModelProviderId,
       modelId: params.currentModelId,
     });
@@ -3044,7 +3046,10 @@ async function runRecallSubagent(params: {
   let harnessHasUsableMemoryResult = false;
   let harnessHasUnavailableMemorySearchResult = false;
   try {
-    const embeddedConfig = applyActiveMemoryRuntimeConfigSnapshot(params.api.config, params.config);
+    const embeddedConfig = applyActiveMemoryRuntimeConfigSnapshot(
+      params.runtimeConfig,
+      params.config,
+    );
     const embeddedTimeoutMs = params.config.timeoutMs + params.config.setupGraceTimeoutMs;
     const result = await params.api.runtime.agent.runEmbeddedAgent({
       sessionId: subagentSessionId,
@@ -3155,6 +3160,7 @@ async function runRecallSubagent(params: {
 
 async function maybeResolveActiveRecall(params: {
   api: OpenClawPluginApi;
+  runtimeConfig: OpenClawConfig;
   config: ResolvedActiveRecallPluginConfig;
   agentId: string;
   sessionKey?: string;
@@ -3182,7 +3188,7 @@ async function maybeResolveActiveRecall(params: {
         query: params.query,
       });
   const cached = cacheKey ? getCachedResult(cacheKey) : undefined;
-  const resolvedModelRef = getModelRef(params.api, params.agentId, params.config, {
+  const resolvedModelRef = getModelRef(params.runtimeConfig, params.agentId, params.config, {
     modelProviderId: params.currentModelProviderId,
     modelId: params.currentModelId,
   });
@@ -3743,13 +3749,21 @@ export default definePluginEntry({
               activeMemoryConfigured &&
               isAllowedChatType(invocationConfig, destinationContext) &&
               chatIdAllowed;
-            const productRecallEligible = Boolean(
+            const productRecallRequested = Boolean(
               invocationConfig.enabled &&
               resolvedSessionKey &&
               shouldRememberAcrossConversations(liveConfig, effectiveAgentId) &&
               isPrivateRecallDestination(destinationContext) &&
               chatIdAllowed,
             );
+            const memorySlot = normalizePluginsConfig(liveConfig.plugins).slots.memory;
+            const productRecallEligible =
+              productRecallRequested && memorySlot === MEMORY_CORE_PLUGIN_ID;
+            if (productRecallRequested && !productRecallEligible) {
+              api.logger.warn?.(
+                `active-memory: Remember across conversations requires the ${MEMORY_CORE_PLUGIN_ID} memory slot; skipping private transcript recall for ${memorySlot ?? "none"}`,
+              );
+            }
             const productRecallAllowed =
               productRecallEligible && invocationConfig.toolsAllow.includes("memory_search");
             if (productRecallEligible && !productRecallAllowed) {
@@ -3792,6 +3806,7 @@ export default definePluginEntry({
             armHookDeadline(liveRecallTimeoutMs, "recall");
             const result = await maybeResolveActiveRecall({
               api,
+              runtimeConfig: liveConfig,
               config: recallConfig,
               agentId: effectiveAgentId,
               sessionKey: resolvedSessionKey,
