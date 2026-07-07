@@ -220,8 +220,17 @@ export function resolveHeartbeatDeliveryTarget(params: {
     resolveOutboundChannelPlugin({
       channel: resolvedTarget.channel,
       cfg,
-      allowBootstrap: isSessionDerived,
-      allowBundledFallback: !isSessionDerived,
+      // Session-derived targets (target: "last") keep bootstrap because the
+      // concrete channel depends on session state and cannot be pre-activated.
+      // Explicit targets honor the caller's allowBootstrap opt-in so doctor can
+      // resolve external plugins without prior preactivation, while the wake hot
+      // path stays bootstrap-free.
+      allowBootstrap: isSessionDerived || params.allowBootstrap === true,
+      // Never enable bundled fallback on the heartbeat delivery path. Bundled
+      // channels are either already loaded (standard setup) or intentionally
+      // absent (plugin-only deployments). Lazy-loading bundled module code from
+      // the hot path undermines the latency boundary this PR enforces.
+      allowBundledFallback: false,
     });
 
   if (heartbeatAccountId) {
@@ -363,7 +372,10 @@ export async function resolveHeartbeatDeliveryTargetWithSessionRoute(params: {
     channel: delivery.channel,
     cfg: params.cfg,
     allowBootstrap: isSessionDerivedRoute,
-    allowBundledFallback: !isSessionDerivedRoute,
+    // Never enable bundled fallback on the heartbeat session-route path.
+    // Bundled channels are either already loaded or intentionally absent;
+    // lazy-loading bundled module code here undermines the latency boundary.
+    allowBundledFallback: false,
   });
   const resolveSessionRoute = plugin?.messaging?.resolveOutboundSessionRoute;
   if (!resolveSessionRoute && !plugin?.messaging?.targetResolver) {

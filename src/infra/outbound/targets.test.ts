@@ -975,6 +975,89 @@ describe("resolveSessionDeliveryTarget", () => {
     });
   });
 
+  it("honors doctor bootstrap for explicit external targets preserved by production normalization", () => {
+    // Production channel normalization preserves unknown-but-deliverable
+    // plugin channel ids so external plugins can route before full runtime
+    // load. This test simulates that path: normalizeDeliverableOutboundChannel
+    // returns a truthy value for the external channel, so the target skips the
+    // preparedExplicitPlugin branch and reaches the later plugin lookup that
+    // must honor params.allowBootstrap.
+    mocks.normalizeDeliverableOutboundChannel.mockImplementation((value?: string | null) => {
+      const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
+      if (normalized === "ext-plugin") return normalized;
+      return ["alpha", "beta", "forum", "telegram"].includes(String(normalized))
+        ? normalized
+        : undefined;
+    });
+
+    const plugin = createTestChannelPlugin({
+      id: "ext-plugin",
+      label: "External Plugin",
+      outbound: {
+        deliveryMode: "direct",
+        resolveTarget: ({ to }) =>
+          to
+            ? { ok: true as const, to: to.trim() }
+            : { ok: false as const, error: new Error("target required") },
+      },
+    });
+    setActivePluginRegistry(createTargetsTestRegistry([plugin]));
+
+    // Doctor path: allowBootstrap: true must flow through to the plugin lookup.
+    mocks.resolveOutboundChannelPlugin.mockClear();
+    resolveHeartbeatDeliveryTarget({
+      cfg: {},
+      heartbeat: { target: "ext-plugin", to: "room:ops" },
+      allowBootstrap: true,
+    });
+
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "ext-plugin",
+        allowBootstrap: true,
+        allowBundledFallback: false,
+      }),
+    );
+  });
+
+  it("keeps bootstrap disabled on hot path for explicit external targets preserved by normalization", () => {
+    mocks.normalizeDeliverableOutboundChannel.mockImplementation((value?: string | null) => {
+      const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
+      if (normalized === "ext-plugin") return normalized;
+      return ["alpha", "beta", "forum", "telegram"].includes(String(normalized))
+        ? normalized
+        : undefined;
+    });
+
+    const plugin = createTestChannelPlugin({
+      id: "ext-plugin",
+      label: "External Plugin",
+      outbound: {
+        deliveryMode: "direct",
+        resolveTarget: ({ to }) =>
+          to
+            ? { ok: true as const, to: to.trim() }
+            : { ok: false as const, error: new Error("target required") },
+      },
+    });
+    setActivePluginRegistry(createTargetsTestRegistry([plugin]));
+
+    // Hot path: no allowBootstrap → bootstrap stays disabled.
+    mocks.resolveOutboundChannelPlugin.mockClear();
+    resolveHeartbeatDeliveryTarget({
+      cfg: {},
+      heartbeat: { target: "ext-plugin", to: "room:ops" },
+    });
+
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "ext-plugin",
+        allowBootstrap: false,
+        allowBundledFallback: false,
+      }),
+    );
+  });
+
   it("blocks heartbeat targets that route to direct chats after canonicalization", async () => {
     const alpha = createGenericTargetTestPlugin("alpha", "Alpha");
     const routedAlpha = {
