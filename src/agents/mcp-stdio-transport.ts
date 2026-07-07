@@ -155,7 +155,7 @@ export class OpenClawStdioClientTransport implements Transport {
       const closePromise = new Promise<void>((resolve) => {
         processToClose.once("close", () => resolve());
       });
-      signalProcessTree(processToClose.pid, "SIGKILL");
+      signalProcessTree(processToClose.pid, "SIGKILL", { detached: true });
       await Promise.race([closePromise, delay(SIGKILL_REAP_TIMEOUT_MS)]);
     }
     if (this.closingProcess === processToClose) {

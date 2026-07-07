@@ -23,7 +23,7 @@ describe("killPtyTree", () => {
   it("uses the process tree for SIGTERM too", () => {
     const pty = fakePty(999);
     killPtyTree(pty, "SIGTERM");
-    expect(signalProcessTree).toHaveBeenCalledWith(999, "SIGTERM");
+    expect(signalProcessTree).toHaveBeenCalledWith(999, "SIGTERM", { detached: true });
   });
 
   it("falls back to a direct pty kill for non-terminating signals", () => {
