@@ -100,7 +100,7 @@ function expectGatewayTermination(pid: number) {
     expect(killProcessTree).not.toHaveBeenCalled();
     return;
   }
-  expect(killProcessTree).toHaveBeenCalledWith(pid, { graceMs: 300 });
+  expect(killProcessTree).toHaveBeenCalledWith(pid, { graceMs: 300, detached: true });
 }
 
 async function withPreparedGatewayTask(
@@ -365,8 +365,8 @@ describe("Scheduled Task stop/restart cleanup", () => {
       await stopScheduledTask({ env, stdout });
 
       if (process.platform !== "win32") {
-        expect(killProcessTree).toHaveBeenNthCalledWith(1, 4242, { graceMs: 300 });
-        expect(killProcessTree).toHaveBeenNthCalledWith(2, 5252, { graceMs: 300 });
+        expect(killProcessTree).toHaveBeenNthCalledWith(1, 4242, { graceMs: 300, detached: true });
+        expect(killProcessTree).toHaveBeenNthCalledWith(2, 5252, { graceMs: 300, detached: true });
       } else {
         expect(killProcessTree).not.toHaveBeenCalled();
       }

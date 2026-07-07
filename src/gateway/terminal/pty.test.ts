@@ -16,7 +16,7 @@ describe("killPtyTree", () => {
     const pty = fakePty();
     killPtyTree(pty);
     // Kills the tree, not just the shell — orphaned child commands are reaped.
-    expect(signalProcessTree).toHaveBeenCalledWith(4321, "SIGKILL");
+    expect(signalProcessTree).toHaveBeenCalledWith(4321, "SIGKILL", { detached: true });
     expect(pty.kill).not.toHaveBeenCalled();
   });
 

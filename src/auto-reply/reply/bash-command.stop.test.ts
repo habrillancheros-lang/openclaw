@@ -91,7 +91,7 @@ describe("handleBashChatCommand stop", () => {
 
     expect(result.text).toContain("bash stopping");
     expect(result.text).toContain("!poll session-1");
-    expect(killProcessTreeMock).toHaveBeenCalledWith(4242);
+    expect(killProcessTreeMock).toHaveBeenCalledWith(4242, { detached: true });
   });
 
   it("includes the full session ID so the user can poll after starting a new job", async () => {
