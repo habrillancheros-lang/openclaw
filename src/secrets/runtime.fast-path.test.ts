@@ -37,6 +37,7 @@ vi.mock("./runtime-prepare.runtime.js", () => {
     collectConfigAssignments: () => undefined,
     collectAuthStoreAssignments: () => undefined,
     resolveSecretRefValues: async () => new Map(),
+    isOptionalSecretUnavailableError: () => false,
     applyResolvedAssignments: () => undefined,
     resolveRuntimeWebTools: resolveRuntimeWebToolsMock,
   };

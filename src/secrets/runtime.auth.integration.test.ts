@@ -58,6 +58,7 @@ vi.mock("./runtime-prepare.runtime.js", () => ({
     }
   },
   resolveSecretRefValues: async () => new Map(),
+  isOptionalSecretUnavailableError: () => false,
   applyResolvedAssignments: () => {},
   resolveRuntimeWebTools: async () => ({
     search: { providerSource: "none", diagnostics: [] },

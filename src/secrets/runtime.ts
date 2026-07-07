@@ -9,6 +9,7 @@ import {
 } from "../agents/auth-profiles.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
@@ -36,11 +37,50 @@ import {
 } from "./runtime-state.js";
 import { getActiveRuntimeWebToolsMetadata as getActiveRuntimeWebToolsMetadataFromState } from "./runtime-web-tools-state.js";
 import type { RuntimeWebToolsMetadata } from "./runtime-web-tools.types.js";
+import { secretRefKey } from "./ref-contract.js";
+import { pushWarning, type ResolverContext, type SecretAssignment } from "./runtime-shared.js";
 
 export type { SecretResolverWarning } from "./runtime-shared.js";
 export type { PreparedSecretsRuntimeSnapshot } from "./runtime-state.js";
 
 registerSecretsRuntimeStateClearHook(clearRuntimeAuthProfileStoreSnapshots);
+
+function splitSecretAssignments(assignments: SecretAssignment[]): {
+  required: SecretAssignment[];
+  optional: SecretAssignment[];
+} {
+  const required: SecretAssignment[] = [];
+  const optional: SecretAssignment[] = [];
+  for (const assignment of assignments) {
+    if (assignment.optional) {
+      optional.push(assignment);
+      continue;
+    }
+    required.push(assignment);
+  }
+  return { required, optional };
+}
+
+function warnOptionalSecretUnavailable(params: {
+  assignment: SecretAssignment;
+  context: ResolverContext;
+  error: unknown;
+}): void {
+  const refLabel = secretRefKey(params.assignment.ref);
+  const message = [
+    `${params.assignment.path}: optional SecretRef "${refLabel}" is unavailable; ` +
+      "leaving this capability unconfigured until the SecretRef resolves.",
+    params.assignment.optionalReason,
+    formatErrorMessage(params.error),
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(" ");
+  pushWarning(params.context, {
+    code: "SECRETS_REF_UNAVAILABLE_OPTIONAL",
+    path: params.assignment.path,
+    message,
+  });
+}
 
 const loadRuntimeManifestHelpers = createLazyRuntimeModule(
   () => import("./runtime-manifest.runtime.js"),
@@ -167,6 +207,7 @@ export async function prepareSecretsRuntimeSnapshot(params: {
     collectAuthStoreAssignments,
     collectConfigAssignments,
     createResolverContext,
+    isOptionalSecretUnavailableError,
     resolveRuntimeWebTools,
     resolveSecretRefValues,
   } = await loadRuntimePrepareHelpers();
@@ -213,17 +254,42 @@ export async function prepareSecretsRuntimeSnapshot(params: {
   }
 
   if (context.assignments.length > 0) {
-    const refs = context.assignments.map((assignment) => assignment.ref);
-    const resolved = await resolveSecretRefValues(refs, {
+    const resolutionOptions = {
       config: sourceConfig,
       env: context.env,
       cache: context.cache,
       manifestRegistry: context.manifestRegistry,
-    });
-    applyResolvedAssignments({
-      assignments: context.assignments,
-      resolved,
-    });
+    };
+    const { required, optional } = splitSecretAssignments(context.assignments);
+    if (required.length > 0) {
+      const resolved = await resolveSecretRefValues(
+        required.map((assignment) => assignment.ref),
+        resolutionOptions,
+      );
+      applyResolvedAssignments({
+        assignments: required,
+        resolved,
+      });
+    }
+    for (const assignment of optional) {
+      let resolved: Awaited<ReturnType<typeof resolveSecretRefValues>>;
+      try {
+        // Resolve optional refs independently so one missing provider key does not mask other
+        // optional capabilities that still have valid credentials.
+        resolved = await resolveSecretRefValues([assignment.ref], resolutionOptions);
+      } catch (err) {
+        if (!isOptionalSecretUnavailableError({ assignment, error: err })) {
+          throw err;
+        }
+        assignment.apply(assignment.unavailableValue);
+        warnOptionalSecretUnavailable({ assignment, context, error: err });
+        continue;
+      }
+      applyResolvedAssignments({
+        assignments: [assignment],
+        resolved,
+      });
+    }
   }
 
   const snapshot = {

@@ -810,6 +810,14 @@ Reply -> TTS enabled?
     </ParamField>
   </Accordion>
 
+Provider `apiKey` fields can be raw strings or SecretRefs. These keys are optional
+at Gateway startup when the secret value is absent: if a configured TTS SecretRef
+is unavailable, Gateway startup continues, the affected provider is treated as
+unconfigured/degraded, and only speech synthesis requests for that provider fail
+with the normal provider-not-configured path, such as
+`TTS conversion failed: elevenlabs: not configured`. Invalid SecretRefs, provider
+policy/security failures, and non-string resolved values still fail startup.
+
   <Accordion title="Azure Speech">
     <ParamField path="apiKey" type="string">Env: `AZURE_SPEECH_KEY`, `AZURE_SPEECH_API_KEY`, or `SPEECH_KEY`.</ParamField>
     <ParamField path="region" type="string">Azure Speech region (e.g. `eastus`). Env: `AZURE_SPEECH_REGION` or `SPEECH_REGION`.</ParamField>
