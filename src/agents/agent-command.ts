@@ -49,6 +49,7 @@ import {
   scopeLegacySessionKeyToAgent,
 } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
+import { isMainSessionRestartRecoveryInputProvenance } from "../sessions/input-provenance.js";
 import { applyVerboseOverride } from "../sessions/level-overrides.js";
 import {
   applyModelOverrideToSessionEntry,
@@ -911,6 +912,9 @@ async function agentCommandInternal(
       ? AbortSignal.any([prepared.opts.abortSignal, lifecycleAbortController.signal])
       : lifecycleAbortController.signal,
   };
+  const isRestartRecoveryResumeRun = isMainSessionRestartRecoveryInputProvenance(
+    opts.inputProvenance,
+  );
   const {
     body,
     transcriptBody,
@@ -1381,13 +1385,16 @@ async function agentCommandInternal(
 
       // Persist explicit /command overrides to the session store when we have a key.
       const hasInitialSessionOverrides = Boolean(thinkOverride || verboseOverride);
-      const shouldPersistInitialSessionTouch =
-        opts.skipInitialSessionTouch !== true || hasInitialSessionOverrides;
+      const shouldWriteInitialSessionTouch =
+        !isRestartRecoveryResumeRun &&
+        (opts.skipInitialSessionTouch !== true || hasInitialSessionOverrides);
+      const shouldPersistInitialSessionState =
+        shouldWriteInitialSessionTouch || hasInitialSessionOverrides;
       if (
         sessionStore &&
         sessionKey &&
         !suppressVisibleSessionEffects &&
-        shouldPersistInitialSessionTouch
+        shouldPersistInitialSessionState
       ) {
         const now = Date.now();
         const entry = sessionStore[sessionKey] ??
@@ -1397,7 +1404,7 @@ async function agentCommandInternal(
           sessionId,
           updatedAt: now,
           sessionStartedAt: entry.sessionStartedAt ?? now,
-          lastInteractionAt: now,
+          ...(shouldWriteInitialSessionTouch ? { lastInteractionAt: now } : {}),
         };
         if (thinkOverride) {
           next.thinkingLevel = thinkOverride;
@@ -2370,6 +2377,7 @@ async function agentCommandInternal(
             fallbackModel,
             result,
             touchInteraction:
+              !isRestartRecoveryResumeRun &&
               opts.bootstrapContextRunKind !== "cron" &&
               !isHeartbeatLifecycleRun &&
               !opts.internalEvents?.length,
