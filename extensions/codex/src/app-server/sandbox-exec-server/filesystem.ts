@@ -25,6 +25,8 @@ import { requireBackend, requireFsBridge } from "./runtime.js";
 import type { DirectoryEntry, OpenClawExecServer, ResolvedFsSandboxPolicy } from "./types.js";
 
 const CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES = 512 * 1024 * 1024;
+const CODEX_SANDBOX_EXEC_SERVER_RPC_ERROR_MARKER = "codex_sandbox_exec_server.rpc_error";
+const REDACTED_SANDBOX_EXEC_PATH = "<redacted-sandbox-exec-path>";
 
 /** Reads a sandbox file as base64 after read-policy and size checks. */
 export async function readFile(
@@ -63,11 +65,109 @@ export async function writeFile(
   if (parent?.type !== "directory") {
     throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "parent directory not found");
   }
-  await fsBridge.writeFile({
-    filePath,
-    data: Buffer.from(requireBase64String(record.dataBase64, "dataBase64"), "base64"),
-    mkdir: false,
-  });
+  try {
+    await fsBridge.writeFile({
+      filePath,
+      data: Buffer.from(requireBase64String(record.dataBase64, "dataBase64"), "base64"),
+      mkdir: false,
+    });
+  } catch (error) {
+    const diagnostic = buildSandboxWriteFileDiagnostic(filePath, error);
+    throw new JsonRpcProtocolError(
+      -32603,
+      formatSandboxWriteFileError(filePath, error),
+      diagnostic,
+    );
+  }
+}
+
+export function buildSandboxWriteFileDiagnostic(filePath: string, error: unknown): JsonObject {
+  const fsBridgeDiagnostic = readSandboxWriteDiagnostic(error);
+  if (fsBridgeDiagnostic) {
+    return {
+      ...fsBridgeDiagnostic,
+      marker: CODEX_SANDBOX_EXEC_SERVER_RPC_ERROR_MARKER,
+      boundary:
+        fsBridgeDiagnostic.boundary === "pinned_mutation_helper"
+          ? fsBridgeDiagnostic.boundary
+          : "sandbox_exec_server_rpc",
+      operation: "fs.writeFile",
+      sandboxPath: sanitizeSandboxPath(filePath),
+      parentSandboxPath: sanitizeSandboxPath(pathPosix.dirname(filePath)),
+    };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    schema: "openclaw.sandbox.write_diagnostic.v1",
+    marker: CODEX_SANDBOX_EXEC_SERVER_RPC_ERROR_MARKER,
+    operation: "fs.writeFile",
+    boundary: "sandbox_exec_server_rpc",
+    phase: "fs_write_file",
+    failureType: "exception",
+    sandboxPath: sanitizeSandboxPath(filePath),
+    parentSandboxPath: sanitizeSandboxPath(pathPosix.dirname(filePath)),
+    message: sanitizeWriteFailureMessage(message),
+  };
+}
+
+function formatSandboxWriteFileError(filePath: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return [
+    "Codex sandbox fs/writeFile failed",
+    `operation=fs.writeFile`,
+    `path=${sanitizeSandboxPath(filePath)}`,
+    `parent=${sanitizeSandboxPath(pathPosix.dirname(filePath))}`,
+    `message=${sanitizeWriteFailureMessage(message)}`,
+  ].join(" ");
+}
+
+function readSandboxWriteDiagnostic(error: unknown): JsonObject | undefined {
+  if (!isRecord(error)) {
+    return undefined;
+  }
+  const diagnostic = error.sandboxWriteDiagnostic;
+  if (!isRecord(diagnostic) || diagnostic.schema !== "openclaw.sandbox.write_diagnostic.v1") {
+    return undefined;
+  }
+  return diagnostic as JsonObject;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function sanitizeSandboxPath(filePath: string): string {
+  if (filePath === "/workspace" || filePath.startsWith("/workspace/")) {
+    return filePath;
+  }
+  return REDACTED_SANDBOX_EXEC_PATH;
+}
+
+function sanitizeWriteFailureMessage(value: string): string {
+  const scrubbed = value
+    .split(/\r?\n/, 1)[0]
+    .replaceAll(/(?:^|[\s"'`(])\/[^\s"'`)]+/g, redactNonWorkspacePathMatch)
+    .replaceAll(
+      /\b[A-Z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z_]*\s*=\s*[^\s"'`]+/gi,
+      "<secret-assignment>",
+    )
+    .replaceAll(/\bauthorization\s*:\s*bearer\s+\S+/gi, "Authorization: <redacted-bearer>")
+    .replaceAll(/\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer <redacted-token>")
+    .replaceAll(/\bsk-[A-Za-z0-9_-]{8,}/gi, "<redacted-token>")
+    .replaceAll(/\*\*\* (?:Begin|End|Update|Add|Delete) (?:Patch|File):?[^\n]*/g, "<patch-marker>");
+  if (scrubbed.includes("*** Begin Patch") || scrubbed.includes("*** Update File:")) {
+    return "write diagnostic redacted";
+  }
+  return scrubbed.slice(0, 800);
+}
+
+function redactNonWorkspacePathMatch(match: string): string {
+  const leading = match.match(/^[\s"'`(]+/)?.[0] ?? "";
+  const pathValue = leading ? match.slice(leading.length) : match;
+  if (pathValue === "/workspace" || pathValue.startsWith("/workspace/")) {
+    return match;
+  }
+  return `${leading}<host-path>`;
 }
 
 /** Creates a sandbox directory, respecting recursive and parent-directory semantics. */

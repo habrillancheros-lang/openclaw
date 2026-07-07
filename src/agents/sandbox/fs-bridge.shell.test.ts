@@ -3,10 +3,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { SANDBOX_WRITE_DIAGNOSTIC_PREFIX } from "./fs-bridge-mutation-helper.js";
 import {
   createSandbox,
   createSandboxFsBridge,
   createSeededSandboxFsBridge,
+  dockerExecResult,
   getScriptsFromCalls,
   installFsBridgeTestHarness,
   mockedExecDockerRaw,
@@ -196,5 +198,95 @@ describe("sandbox fs bridge shell compatibility", () => {
 
     const scripts = getScriptsFromCalls();
     expectNoScriptsContaining(scripts, "os.replace(");
+  });
+
+  it("reports structured diagnostics from framed pinned write helper failures", async () => {
+    mockedExecDockerRaw.mockImplementation(async (args) => {
+      const script = args[5] ?? "";
+      if (script.includes('readlink -f -- "$cursor"')) {
+        return dockerExecResult(`${args[7] ?? "/workspace/b.txt"}\n`);
+      }
+      if (script.includes("operation = sys.argv[1]")) {
+        return {
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from(
+            `${SANDBOX_WRITE_DIAGNOSTIC_PREFIX}${JSON.stringify({
+              schema: "openclaw.sandbox.write_diagnostic.v1",
+              operation: "write_atomic",
+              boundary: "pinned_mutation_helper",
+              phase: "replace",
+              substep: "replace",
+              failureType: "exception",
+              code: "EINVAL",
+              errno: 22,
+              syscall: "replace",
+              message: "Invalid argument",
+            })}\n`,
+          ),
+          code: 1,
+        };
+      }
+      return dockerExecResult("");
+    });
+
+    const bridge = createSandboxFsBridge({ sandbox: createSandbox() });
+
+    await expect(bridge.writeFile({ filePath: "b.txt", data: "hello" })).rejects.toThrow(
+      /boundary=pinned_mutation_helper.*phase=replace.*substep=replace.*code=EINVAL/,
+    );
+  });
+
+  it("classifies malformed pinned helper diagnostics without leaking unsafe stderr", async () => {
+    mockedExecDockerRaw.mockImplementation(async (args) => {
+      const script = args[5] ?? "";
+      if (script.includes('readlink -f -- "$cursor"')) {
+        return dockerExecResult(`${args[7] ?? "/workspace/b.txt"}\n`);
+      }
+      if (script.includes("operation = sys.argv[1]")) {
+        return {
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from(
+            `${SANDBOX_WRITE_DIAGNOSTIC_PREFIX}{bad json /etc/hosts /Volumes/private/config Authorization: Bearer abcdefghijk Bearer zyxwvuts987 sk-testsecret12345 API_KEY=secret\n`,
+          ),
+          code: 1,
+        };
+      }
+      return dockerExecResult("");
+    });
+
+    const bridge = createSandboxFsBridge({ sandbox: createSandbox() });
+
+    await expect(bridge.writeFile({ filePath: "b.txt", data: "hello" })).rejects.toThrow(
+      /failureType=helper_protocol_violation/,
+    );
+    await expect(bridge.writeFile({ filePath: "b.txt", data: "hello" })).rejects.not.toThrow(
+      /\/etc\/hosts|\/Volumes\/private|Authorization: Bearer|zyxwvuts987|sk-testsecret12345|API_KEY=secret/,
+    );
+  });
+
+  it("redacts /agent paths from structured write diagnostics", async () => {
+    mockedExecDockerRaw.mockImplementation(async (args) => {
+      const script = args[5] ?? "";
+      if (script.includes('readlink -f -- "$cursor"')) {
+        return dockerExecResult(`${args[7] ?? "/agent/b.txt"}\n`);
+      }
+      if (script.includes("operation = sys.argv[1]")) {
+        return {
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("write failed for /agent/b.txt\n"),
+          code: 1,
+        };
+      }
+      return dockerExecResult("");
+    });
+
+    const bridge = createSandboxFsBridge({ sandbox: createSandbox() });
+
+    await expect(bridge.writeFile({ filePath: "/agent/b.txt", data: "hello" })).rejects.toThrow(
+      /sandboxPath=<sandbox-absolute-path>/,
+    );
+    await expect(bridge.writeFile({ filePath: "/agent/b.txt", data: "hello" })).rejects.not.toThrow(
+      /\/agent\/b\.txt/,
+    );
   });
 });

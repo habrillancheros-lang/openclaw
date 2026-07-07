@@ -302,11 +302,16 @@ async function handleMessage(
     const result = await dispatchRequest(execServer, processes, socket, { ...request, method });
     sendResult(socket, request.id, result);
   } catch (error) {
+    const diagnosticData = error instanceof JsonRpcProtocolError ? error.data : undefined;
+    if (diagnosticData) {
+      embeddedAgentLog.warn("codex sandbox exec-server rpc failed", diagnosticData);
+    }
     sendError(
       socket,
       request.id,
       error instanceof JsonRpcProtocolError ? error.code : -32603,
       error instanceof Error ? error.message : String(error),
+      diagnosticData,
     );
   }
 }

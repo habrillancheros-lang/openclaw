@@ -1,5 +1,7 @@
 // Codex tests cover sandbox exec server.fs plugin behavior.
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type WebSocket from "ws";
 import {
   closeCodexSandboxExecServersForTests,
   ensureCodexSandboxExecServerEnvironment,
@@ -14,6 +16,7 @@ import {
   rpc,
   specialPath,
 } from "./sandbox-exec-server.test-helpers.js";
+import { buildSandboxWriteFileDiagnostic } from "./sandbox-exec-server/filesystem.js";
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -22,6 +25,7 @@ afterEach(async () => {
 
 describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   it("routes file writes through the sandbox fs bridge", async () => {
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
     const writeFile = vi.fn(async () => undefined);
     const sandbox = createSandboxContext({ writeFile });
     const client = createClient();
@@ -52,6 +56,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       data: Buffer.alloc(0),
       mkdir: false,
     });
+    expect(warn).not.toHaveBeenCalledWith(
+      "codex sandbox exec-server rpc failed",
+      expect.anything(),
+    );
     socket.close();
   });
 
@@ -525,4 +533,123 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     ).rejects.toThrow("sandbox denied write outside workspace");
     socket.close();
   });
+
+  it("returns structured sanitized diagnostics for failed file writes", async () => {
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const sandbox = createSandboxContext({
+      writeFile: async () => {
+        throw new Error(
+          "EACCES: permission denied, open /etc/hosts via /srv/app/config Authorization: Bearer abcdefghijk Bearer zyxwvuts987 sk-testsecret12345\nsecond line",
+        );
+      },
+    });
+    const client = createClient();
+    await ensureCodexSandboxExecServerEnvironment({
+      client: client as never,
+      sandbox,
+    });
+    const socket = await openSocket(execServerUrlFromClient(client));
+    await rpc(socket, "initialize", { clientName: "test" });
+    socket.send(JSON.stringify({ method: "initialized" }));
+
+    const response = await rpcRaw(socket, "fs/writeFile", {
+      path: "/workspace/output/tmp/probe/apply-patch.txt",
+      dataBase64: Buffer.from("secret file payload").toString("base64"),
+    });
+
+    expect(response.error?.message).toContain("Codex sandbox fs/writeFile failed");
+    expect(response.error?.data).toMatchObject({
+      schema: "openclaw.sandbox.write_diagnostic.v1",
+      marker: "codex_sandbox_exec_server.rpc_error",
+      operation: "fs.writeFile",
+      boundary: "sandbox_exec_server_rpc",
+      phase: "fs_write_file",
+      failureType: "exception",
+      sandboxPath: "/workspace/output/tmp/probe/apply-patch.txt",
+      parentSandboxPath: "/workspace/output/tmp/probe",
+      message:
+        "EACCES: permission denied, open <host-path> via <host-path> Authorization: <redacted-bearer> Bearer <redacted-token> <redacted-token>",
+    });
+    expect(JSON.stringify(response.error?.data)).not.toContain("secret file payload");
+    expect(JSON.stringify(response.error?.data)).not.toContain("/etc/hosts");
+    expect(JSON.stringify(response.error?.data)).not.toContain("/srv/app/config");
+    expect(JSON.stringify(response.error?.data)).not.toContain("Authorization: Bearer");
+    expect(JSON.stringify(response.error?.data)).not.toContain("zyxwvuts987");
+    expect(JSON.stringify(response.error?.data)).not.toContain("sk-testsecret12345");
+    expect(warn).toHaveBeenCalledWith(
+      "codex sandbox exec-server rpc failed",
+      expect.objectContaining({
+        schema: "openclaw.sandbox.write_diagnostic.v1",
+        marker: "codex_sandbox_exec_server.rpc_error",
+        operation: "fs.writeFile",
+      }),
+    );
+    socket.close();
+  });
+
+  it("redacts non-workspace absolute paths in failed file-write diagnostics", async () => {
+    const sandbox = createSandboxContext({
+      writeFile: async () => {
+        throw new Error("sandbox denied write outside workspace");
+      },
+    });
+    const client = createClient();
+    await ensureCodexSandboxExecServerEnvironment({
+      client: client as never,
+      sandbox,
+    });
+    const socket = await openSocket(execServerUrlFromClient(client));
+    await rpc(socket, "initialize", { clientName: "test" });
+    socket.send(JSON.stringify({ method: "initialized" }));
+
+    const response = await rpcRaw(socket, "fs/writeFile", {
+      path: "/outside/apply-patch.txt",
+      dataBase64: Buffer.from("no").toString("base64"),
+    });
+
+    expect(response.error?.data).toMatchObject({
+      schema: "openclaw.sandbox.write_diagnostic.v1",
+      marker: "codex_sandbox_exec_server.rpc_error",
+      sandboxPath: "<redacted-sandbox-exec-path>",
+      parentSandboxPath: "<redacted-sandbox-exec-path>",
+    });
+    expect(JSON.stringify(response.error?.data)).not.toContain("/outside/apply-patch.txt");
+    socket.close();
+  });
+
+  it("redacts /agent paths from file-write diagnostics", () => {
+    const diagnostic = buildSandboxWriteFileDiagnostic(
+      "/agent/output/private.txt",
+      new Error("EACCES: permission denied, open /agent/output/private.txt"),
+    );
+
+    expect(diagnostic).toMatchObject({
+      sandboxPath: "<redacted-sandbox-exec-path>",
+      parentSandboxPath: "<redacted-sandbox-exec-path>",
+      message: "EACCES: permission denied, open <host-path>",
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("/agent/output/private.txt");
+  });
 });
+
+type RpcRawResponse = {
+  id: number;
+  result?: unknown;
+  error?: { code?: number; message: string; data?: unknown };
+};
+
+function rpcRaw(socket: WebSocket, method: string, params: unknown): Promise<RpcRawResponse> {
+  const id = Math.floor(Math.random() * 1_000_000);
+  return new Promise((resolve) => {
+    const onMessage = (data: WebSocket.RawData) => {
+      const response = JSON.parse(Buffer.from(data as Buffer).toString("utf8")) as RpcRawResponse;
+      if (response.id !== id) {
+        return;
+      }
+      socket.off("message", onMessage);
+      resolve(response);
+    };
+    socket.on("message", onMessage);
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+}
