@@ -15,6 +15,13 @@
 //   confirm per invocation AND a rate limit (1 in-flight, 10/min).
 // - Parent→child posts always use targetOrigin "*" (opaque origin), carrying only
 //   binding data / theme tokens the widget is entitled to — never secrets.
+// - Inter-widget pub/sub (`dashboard:publish`/`subscribe`/`unsubscribe` →
+//   `dashboard:message`) is parent-brokered and requires the `bus:pubsub`
+//   capability for BOTH directions (an ungated widget can neither publish nor
+//   subscribe, so it can never receive). Publishes are capped by payload size and a
+//   rolling-window rate limit. Tab isolation and publisher-exclusion are enforced by
+//   the broker off HOST-supplied identity — this bridge only forwards an opaque
+//   channel + payload and never reads addressing from the child message.
 
 import type { WidgetManifestView } from "./types.ts";
 
@@ -60,14 +67,18 @@ export type WidgetInboundType =
   | "dashboard:ready"
   | "dashboard:getData"
   | "dashboard:getTheme"
-  | "dashboard:sendPrompt";
+  | "dashboard:sendPrompt"
+  | "dashboard:publish"
+  | "dashboard:subscribe"
+  | "dashboard:unsubscribe";
 
 /** parent→child message types. */
 export type WidgetOutboundType =
   | "dashboard:data"
   | "dashboard:push"
   | "dashboard:theme"
-  | "dashboard:error";
+  | "dashboard:error"
+  | "dashboard:message";
 
 export type WidgetErrorCode =
   | "binding_denied"
@@ -76,13 +87,32 @@ export type WidgetErrorCode =
   | "prompt_declined"
   | "timeout"
   | "resolve_failed"
+  | "payload_too_large"
   | "malformed";
 
 export type WidgetOutboundMessage =
   | { v: 1; type: "dashboard:data"; requestId: string; bindingId: string; data: unknown }
   | { v: 1; type: "dashboard:push"; bindingId: string; data: unknown }
   | { v: 1; type: "dashboard:theme"; requestId: string; tokens: Record<string, string> }
+  | { v: 1; type: "dashboard:message"; channel: string; payload: unknown }
   | { v: 1; type: "dashboard:error"; requestId?: string; code: WidgetErrorCode; message: string };
+
+/**
+ * The identity-bound slice of the pub/sub broker the bridge is allowed to touch.
+ * The browser host (`dashboard-custom-widget.ts`) injects this, closing over the
+ * HOST-tracked `(tabSlug, subscriberId)` so the bridge never sees — and a child
+ * message can never supply — the addressing that enforces tab isolation and the
+ * publisher-exclusion. The bridge only ever passes an opaque `channel`/`payload`.
+ */
+export type WidgetBusBridge = {
+  /** Fan a payload out to same-tab peers on `channel` (publisher excluded). */
+  publish: (channel: string, payload: unknown) => void;
+  /**
+   * Register `deliver` for `channel` on this widget's tab. Returns an unsubscribe
+   * fn scoped to exactly this subscription.
+   */
+  subscribe: (channel: string, deliver: (channel: string, payload: unknown) => void) => () => void;
+};
 
 /** Injected side effects — real implementations live in the browser host. */
 export type WidgetBridgeDeps = {
@@ -102,6 +132,12 @@ export type WidgetBridgeDeps = {
   confirmPrompt: (text: string) => Promise<boolean>;
   /** Dispatch the prompt through the existing chat-send path. */
   sendPrompt: (text: string) => Promise<void>;
+  /**
+   * Identity-bound pub/sub broker for this widget. Optional: when omitted the
+   * `dashboard:publish`/`subscribe`/`unsubscribe` inbound types are inert (the
+   * host only injects a bus for widgets rendered inside a tab).
+   */
+  bus?: WidgetBusBridge;
   /** Post a message to the child (host wires targetOrigin "*"). */
   post: (message: WidgetOutboundMessage) => void;
   /** getData answer deadline; posts a timeout error if the resolver overruns. Default 10s. */
@@ -123,6 +159,18 @@ export type WidgetBridge = {
 const DEFAULT_GET_DATA_TIMEOUT_MS = 10_000;
 const PROMPT_RATE_WINDOW_MS = 60_000;
 const PROMPT_RATE_MAX = 10;
+
+/**
+ * Pub/sub caps. The payload cap bounds a single broadcast; the rate limiter mirrors
+ * the sendPrompt limiter (a rolling-window count keyed by stable widget name so a
+ * remount cannot reset it), sized higher than sendPrompt because pub/sub is a
+ * cheap in-memory, same-tab backchannel (a filter driving a chart) rather than an
+ * agent round-trip. The channel-name cap keeps registry keys bounded.
+ */
+const BUS_MAX_PAYLOAD_BYTES = 8 * 1024;
+const BUS_MAX_CHANNEL_LEN = 256;
+const BUS_PUBLISH_RATE_WINDOW_MS = 60_000;
+const BUS_PUBLISH_RATE_MAX = 60;
 
 /**
  * sendPrompt rate-limit state, keyed by STABLE widget identity (the custom widget
@@ -150,11 +198,53 @@ export function resetPromptRateStatesForTest(): void {
   promptRateStates.clear();
 }
 
+/**
+ * Publish rate-limit state, keyed by STABLE widget name (not the bridge instance),
+ * for the same remount-survival reason as `promptRateStates`.
+ */
+type BusRateState = { timestamps: number[] };
+const busRateStates = new Map<string, BusRateState>();
+
+function getBusRateState(widgetName: string): BusRateState {
+  let state = busRateStates.get(widgetName);
+  if (!state) {
+    state = { timestamps: [] };
+    busRateStates.set(widgetName, state);
+  }
+  return state;
+}
+
+/** Test-only: reset all persisted publish rate budgets. */
+export function resetBusRateStatesForTest(): void {
+  busRateStates.clear();
+}
+
+/**
+ * Approximate the serialized byte size of a publish payload for the size cap.
+ * Returns null when the payload cannot be serialized (e.g. a BigInt), which the
+ * caller treats as a malformed publish. `undefined` (no payload) serializes to 0.
+ */
+function approxPayloadBytes(payload: unknown): number | null {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(payload);
+  } catch {
+    return null;
+  }
+  if (json === undefined) {
+    return 0;
+  }
+  return typeof TextEncoder !== "undefined" ? new TextEncoder().encode(json).length : json.length;
+}
+
 const INBOUND_TYPES = new Set<WidgetInboundType>([
   "dashboard:ready",
   "dashboard:getData",
   "dashboard:getTheme",
   "dashboard:sendPrompt",
+  "dashboard:publish",
+  "dashboard:subscribe",
+  "dashboard:unsubscribe",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -188,6 +278,10 @@ export function createWidgetBridge(deps: WidgetBridgeDeps): WidgetBridge {
   // Rate-limit state is keyed by the widget NAME (stable identity), so it persists
   // across bridge re-instantiation when the iframe is recreated.
   const rateState = getPromptRateState(deps.manifest.name);
+  const busRateState = getBusRateState(deps.manifest.name);
+  // This bridge's own bus subscriptions, `channel -> unsubscribe`. Owned here so
+  // dispose() can sever every delivery even if the child never unsubscribes.
+  const busUnsubByChannel = new Map<string, () => void>();
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
 
   function error(code: WidgetErrorCode, message: string, requestId?: string): void {
@@ -284,6 +378,72 @@ export function createWidgetBridge(deps: WidgetBridgeDeps): WidgetBridge {
     }
   }
 
+  function handlePublish(channel: string, payload: unknown, requestId?: string): void {
+    // Capability gate FIRST — an ungated widget cannot publish (nor, since it can
+    // never subscribe either, receive). Mirrors the sendPrompt capability gate.
+    if (!capabilities.has("bus:pubsub")) {
+      error("capability_denied", "widget lacks the bus:pubsub capability", requestId);
+      return;
+    }
+    if (!deps.bus) {
+      return;
+    }
+    const size = approxPayloadBytes(payload);
+    if (size === null) {
+      error("malformed", "publish payload is not serializable", requestId);
+      return;
+    }
+    if (size > BUS_MAX_PAYLOAD_BYTES) {
+      error(
+        "payload_too_large",
+        `publish payload exceeds ${BUS_MAX_PAYLOAD_BYTES} bytes`,
+        requestId,
+      );
+      return;
+    }
+    // Rolling-window rate limit keyed by widget name (mirrors sendPrompt).
+    const cutoff = now() - BUS_PUBLISH_RATE_WINDOW_MS;
+    busRateState.timestamps = busRateState.timestamps.filter((ts) => ts > cutoff);
+    if (busRateState.timestamps.length >= BUS_PUBLISH_RATE_MAX) {
+      error("rate_limited", "publish rate limit exceeded", requestId);
+      return;
+    }
+    busRateState.timestamps.push(now());
+    // The broker fans out to OTHER same-tab subscribers only; identity (tab +
+    // publisher id) is host-supplied, never read from `channel`/`payload`.
+    deps.bus.publish(channel, payload);
+  }
+
+  function handleSubscribe(channel: string): void {
+    if (!capabilities.has("bus:pubsub") || !deps.bus) {
+      // Ungated widgets cannot subscribe, so they can never receive a delivery.
+      if (!capabilities.has("bus:pubsub")) {
+        error("capability_denied", "widget lacks the bus:pubsub capability");
+      }
+      return;
+    }
+    if (busUnsubByChannel.has(channel)) {
+      // Idempotent: a re-subscribe to the same channel keeps the single delivery.
+      return;
+    }
+    const unsub = deps.bus.subscribe(channel, (ch, payload) => {
+      if (disposed) {
+        return;
+      }
+      deps.post({ v: 1, type: "dashboard:message", channel: ch, payload });
+    });
+    busUnsubByChannel.set(channel, unsub);
+  }
+
+  function handleUnsubscribe(channel: string): void {
+    // No capability gate needed: this only tears down THIS widget's own delivery.
+    const unsub = busUnsubByChannel.get(channel);
+    if (unsub) {
+      busUnsubByChannel.delete(channel);
+      unsub();
+    }
+  }
+
   function handleMessage(data: unknown): boolean {
     if (disposed) {
       return false;
@@ -324,6 +484,38 @@ export function createWidgetBridge(deps: WidgetBridgeDeps): WidgetBridge {
         void handleSendPrompt(requestId, text);
         return true;
       }
+      case "dashboard:publish": {
+        const channel = typeof data.channel === "string" ? data.channel : null;
+        const requestId = typeof data.requestId === "string" ? data.requestId : undefined;
+        if (channel === null || !channel.trim() || channel.length > BUS_MAX_CHANNEL_LEN) {
+          dropped += 1;
+          return false;
+        }
+        if (!("payload" in data)) {
+          dropped += 1;
+          return false;
+        }
+        handlePublish(channel, data.payload, requestId);
+        return true;
+      }
+      case "dashboard:subscribe": {
+        const channel = typeof data.channel === "string" ? data.channel : null;
+        if (channel === null || !channel.trim() || channel.length > BUS_MAX_CHANNEL_LEN) {
+          dropped += 1;
+          return false;
+        }
+        handleSubscribe(channel);
+        return true;
+      }
+      case "dashboard:unsubscribe": {
+        const channel = typeof data.channel === "string" ? data.channel : null;
+        if (channel === null || !channel.trim() || channel.length > BUS_MAX_CHANNEL_LEN) {
+          dropped += 1;
+          return false;
+        }
+        handleUnsubscribe(channel);
+        return true;
+      }
       default:
         dropped += 1;
         return false;
@@ -357,6 +549,13 @@ export function createWidgetBridge(deps: WidgetBridgeDeps): WidgetBridge {
         clearTimeout(timer);
       }
       pendingTimers.clear();
+      // Sever every bus delivery this widget was receiving, so a disposed/unmounted
+      // widget can never get a dangling `dashboard:message` (belt to the host's
+      // unsubscribeAll suspenders).
+      for (const unsub of busUnsubByChannel.values()) {
+        unsub();
+      }
+      busUnsubByChannel.clear();
       // Release the in-flight lock so a remount can send again, but PRESERVE the
       // rolling-window timestamps — clearing them would reopen the very reset hole
       // this state exists to close.

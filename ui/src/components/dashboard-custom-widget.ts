@@ -23,6 +23,12 @@ import {
   type WidgetBridge,
   type WidgetOutboundMessage,
 } from "../lib/dashboard/bridge.ts";
+import {
+  nextSubscriberId,
+  publish as busPublish,
+  subscribe as busSubscribe,
+  unsubscribeAll as busUnsubscribeAll,
+} from "../lib/dashboard/bus.ts";
 import { resolveBinding as resolveDashboardBinding } from "../lib/dashboard/index.ts";
 import type {
   DashboardBinding,
@@ -54,6 +60,13 @@ export type CustomWidgetHostContext = {
   basePath: string;
   /** Session key for prompt dispatch via chat.send. */
   sessionKey: string;
+  /**
+   * Slug of the tab this widget belongs to. The pub/sub broker keys delivery off
+   * this HOST-tracked value (never anything in a child message), so a widget can
+   * only ever reach same-tab peers and cannot spoof its way onto another tab.
+   * Defaults to a single implicit tab when the host omits it.
+   */
+  tabSlug?: string;
   /** Operator confirm dialog quoting the prompt text; resolves true to send. */
   confirmPrompt?: (text: string) => Promise<boolean> | boolean;
   /** Read theme tokens; defaults to computed styles of the document root. */
@@ -125,7 +138,8 @@ export async function loadWidgetManifestView(
       )
       .filter((id): id is string => typeof id === "string");
     const capabilities = (Array.isArray(record.capabilities) ? record.capabilities : []).filter(
-      (cap): cap is DashboardWidgetCapability => cap === "data:read" || cap === "prompt:send",
+      (cap): cap is DashboardWidgetCapability =>
+        cap === "data:read" || cap === "prompt:send" || cap === "bus:pubsub",
     );
     return { name, bindingIds, capabilities };
   } catch {
@@ -150,9 +164,21 @@ export function attachWidgetBridge(params: {
     // manifest-entitled binding data / theme tokens are ever posted.
     iframe.contentWindow?.postMessage(message, "*");
   };
+  // Pub/sub identity is minted and tracked HERE, in the trusted parent: the tab
+  // slug comes from the host context and the subscriber id is a fresh opaque token
+  // the child never sees. Every broker call closes over these, so a child message
+  // can only carry an (opaque) channel + payload and can never address a tab or a
+  // peer it was not assigned to.
+  const tabSlug = context.tabSlug ?? "";
+  const subscriberId = nextSubscriberId();
   const bridge: WidgetBridge = createWidgetBridge({
     manifest,
     post,
+    bus: {
+      publish: (channel, payload) =>
+        busPublish({ tabSlug, channel, fromSubscriberId: subscriberId, payload }),
+      subscribe: (channel, deliver) => busSubscribe({ tabSlug, channel, subscriberId, deliver }),
+    },
     assertBindingAllowed: (bindingId) => {
       // Resolve-time defense-in-depth: an rpc binding may only name a method in the
       // read allowlist, re-checked here before the parent ever calls the gateway on
@@ -206,6 +232,10 @@ export function attachWidgetBridge(params: {
   return () => {
     window.removeEventListener("message", onMessage);
     bridge.dispose();
+    // Belt-and-suspenders: bridge.dispose() already unsubscribes every channel this
+    // widget held, but sweep the broker by (tab, subscriberId) too so an unmounted
+    // widget can never leave a dangling delivery behind.
+    busUnsubscribeAll(tabSlug, subscriberId);
   };
 }
 

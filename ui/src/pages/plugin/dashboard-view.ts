@@ -495,6 +495,7 @@ function buildCustomContext(
   viewState: DashboardViewState,
   workspace: DashboardWorkspace,
   widget: DashboardWidget,
+  tabSlug: string,
 ): DashboardCustomWidgetContext | null {
   const name = customWidgetName(widget.kind);
   if (!name) {
@@ -504,6 +505,9 @@ function buildCustomContext(
     client: props.client,
     basePath: props.basePath ?? "",
     sessionKey: props.sessionKey ?? "main",
+    // Tab identity for the pub/sub broker: scopes this widget's publishes and
+    // subscriptions to its own tab. Host-tracked, never child-supplied.
+    tabSlug,
   };
   return {
     status: customWidgetStatus(workspace, widget.kind),
@@ -541,7 +545,7 @@ function renderGrid(
   return html`
     <div class="dashboard-grid" style="min-height: ${minHeight}px" data-test-id="dashboard-grid">
       ${tab.widgets.map((widget) => {
-        const custom = buildCustomContext(props, state, viewState, workspace, widget);
+        const custom = buildCustomContext(props, state, viewState, workspace, widget, tab.slug);
         return renderWidgetCell({
           widget,
           binding: viewState.bindingResults.get(widget.id) ?? null,

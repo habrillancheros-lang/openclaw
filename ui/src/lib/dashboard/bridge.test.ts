@@ -3,8 +3,10 @@ import {
   createWidgetBridge,
   isRpcMethodAllowed,
   isWellFormedInbound,
+  resetBusRateStatesForTest,
   resetPromptRateStatesForTest,
   type WidgetBridgeDeps,
+  type WidgetBusBridge,
   type WidgetErrorCode,
   type WidgetOutboundMessage,
 } from "./bridge.ts";
@@ -13,6 +15,7 @@ import type { WidgetManifestView } from "./types.ts";
 beforeEach(() => {
   // Rate-limit state is module-level (keyed by widget name); reset between tests.
   resetPromptRateStatesForTest();
+  resetBusRateStatesForTest();
 });
 
 function manifest(overrides?: Partial<WidgetManifestView>): WidgetManifestView {
@@ -326,6 +329,136 @@ describe("rate-limit state persists across bridge re-instantiation (remount)", (
     bridgeB.handleMessage({ v: 1, type: "dashboard:sendPrompt", requestId: "b0", text: "x" });
     await vi.waitFor(() => expect(sentB).toBe(1));
     expect(postedB).toHaveLength(0);
+  });
+});
+
+describe("pub/sub bus gating (bus:pubsub)", () => {
+  function makeFakeBus() {
+    const published: { channel: string; payload: unknown }[] = [];
+    const subs = new Map<string, (channel: string, payload: unknown) => void>();
+    const bus: WidgetBusBridge = {
+      publish: (channel, payload) => published.push({ channel, payload }),
+      subscribe: (channel, deliver) => {
+        subs.set(channel, deliver);
+        return () => subs.delete(channel);
+      },
+    };
+    return { bus, published, subs };
+  }
+
+  function makeBusBridge(overrides?: Partial<WidgetBridgeDeps>) {
+    const { bus, published, subs } = makeFakeBus();
+    const { bridge, posted } = makeBridge({
+      manifest: manifest({ name: "pubsub-widget", capabilities: ["bus:pubsub"] }),
+      bus,
+      now: () => 1_000,
+      ...overrides,
+    });
+    return { bridge, posted, published, subs };
+  }
+
+  it("forwards a publish for a gated widget to the broker", () => {
+    const { bridge, published } = makeBusBridge();
+    expect(
+      bridge.handleMessage({
+        v: 1,
+        type: "dashboard:publish",
+        channel: "filter",
+        payload: { q: 1 },
+      }),
+    ).toBe(true);
+    expect(published).toEqual([{ channel: "filter", payload: { q: 1 } }]);
+  });
+
+  it("denies publish AND subscribe for an ungated widget (neither direction works)", () => {
+    const { bus, published, subs } = makeFakeBus();
+    const { bridge, posted } = makeBridge({
+      manifest: manifest({ name: "ungated", capabilities: ["data:read"] }),
+      bus,
+    });
+    bridge.handleMessage({ v: 1, type: "dashboard:publish", channel: "c", payload: 1 });
+    bridge.handleMessage({ v: 1, type: "dashboard:subscribe", channel: "c" });
+    expect(published).toHaveLength(0);
+    expect(subs.size).toBe(0); // never subscribed → can never receive
+    expect(posted.filter((m) => m.type === "dashboard:error")).toHaveLength(2);
+    expect(posted[0]).toMatchObject({ type: "dashboard:error", code: "capability_denied" });
+    expect(posted[1]).toMatchObject({ type: "dashboard:error", code: "capability_denied" });
+  });
+
+  it("delivers a broker message to the child as dashboard:message", () => {
+    const { bridge, posted, subs } = makeBusBridge();
+    bridge.handleMessage({ v: 1, type: "dashboard:subscribe", channel: "filter" });
+    expect(subs.size).toBe(1);
+    subs.get("filter")?.("filter", { q: "hello" });
+    expect(posted[0]).toEqual({
+      v: 1,
+      type: "dashboard:message",
+      channel: "filter",
+      payload: { q: "hello" },
+    });
+  });
+
+  it("subscribe is idempotent per channel", () => {
+    const { bridge, subs } = makeBusBridge();
+    bridge.handleMessage({ v: 1, type: "dashboard:subscribe", channel: "filter" });
+    bridge.handleMessage({ v: 1, type: "dashboard:subscribe", channel: "filter" });
+    expect(subs.size).toBe(1);
+  });
+
+  it("rejects a publish whose payload exceeds the size cap", () => {
+    const { bridge, posted, published } = makeBusBridge();
+    const big = "x".repeat(8 * 1024 + 1);
+    bridge.handleMessage({ v: 1, type: "dashboard:publish", channel: "c", payload: big });
+    expect(published).toHaveLength(0);
+    expect(posted[0]).toMatchObject({ type: "dashboard:error", code: "payload_too_large" });
+  });
+
+  it("rejects a publish over the rolling-window rate limit", () => {
+    const { bridge, posted, published } = makeBusBridge();
+    // 60 allowed within the frozen minute, the 61st rejected.
+    for (let i = 0; i < 60; i += 1) {
+      bridge.handleMessage({ v: 1, type: "dashboard:publish", channel: "c", payload: i });
+    }
+    expect(published).toHaveLength(60);
+    bridge.handleMessage({ v: 1, type: "dashboard:publish", channel: "c", payload: "over" });
+    expect(published).toHaveLength(60);
+    expect(posted[0]).toMatchObject({ type: "dashboard:error", code: "rate_limited" });
+  });
+
+  it("unsubscribe stops delivery for that channel", () => {
+    const { bridge, posted, subs } = makeBusBridge();
+    bridge.handleMessage({ v: 1, type: "dashboard:subscribe", channel: "filter" });
+    bridge.handleMessage({ v: 1, type: "dashboard:unsubscribe", channel: "filter" });
+    expect(subs.size).toBe(0);
+    expect(posted).toHaveLength(0);
+  });
+
+  it("dispose severs every subscription so no dangling delivery reaches the child", () => {
+    const { bridge, posted, subs } = makeBusBridge();
+    bridge.handleMessage({ v: 1, type: "dashboard:subscribe", channel: "a" });
+    bridge.handleMessage({ v: 1, type: "dashboard:subscribe", channel: "b" });
+    expect(subs.size).toBe(2);
+    bridge.dispose();
+    expect(subs.size).toBe(0);
+    expect(posted).toHaveLength(0);
+  });
+
+  it("drops a publish with a missing/blank channel without forwarding", () => {
+    const { bridge, published } = makeBusBridge();
+    expect(bridge.handleMessage({ v: 1, type: "dashboard:publish", payload: 1 })).toBe(false);
+    expect(
+      bridge.handleMessage({ v: 1, type: "dashboard:publish", channel: "  ", payload: 1 }),
+    ).toBe(false);
+    expect(published).toHaveLength(0);
+  });
+
+  it("rejects a publish whose payload is not serializable as malformed", () => {
+    const { bridge, posted, published } = makeBusBridge();
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    bridge.handleMessage({ v: 1, type: "dashboard:publish", channel: "c", payload: circular });
+    expect(published).toHaveLength(0);
+    expect(posted[0]).toMatchObject({ type: "dashboard:error", code: "malformed" });
   });
 });
 

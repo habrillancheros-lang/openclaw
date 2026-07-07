@@ -1,5 +1,7 @@
 import { render } from "lit";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetBusRateStatesForTest } from "../lib/dashboard/bridge.ts";
+import { resetBusForTest } from "../lib/dashboard/bus.ts";
 import type { DashboardWidget, WidgetManifestView } from "../lib/dashboard/types.ts";
 import {
   attachWidgetBridge,
@@ -44,6 +46,8 @@ function renderToContainer(template: unknown): HTMLElement {
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.innerHTML = "";
+  resetBusForTest();
+  resetBusRateStatesForTest();
 });
 
 describe("widgetAssetUrl", () => {
@@ -182,6 +186,125 @@ describe("attachWidgetBridge accept filter (identity, not origin)", () => {
       setTimeout(resolve, 10);
     });
     expect(posts).toHaveLength(0);
+  });
+});
+
+describe("attachWidgetBridge pub/sub (tab-scoped, host-brokered)", () => {
+  /** Attaches a bridge for one widget on a tab and captures parent→child posts. */
+  function attach(params: {
+    id: string;
+    name: string;
+    tabSlug: string;
+    capabilities?: WidgetManifestView["capabilities"];
+  }) {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const posts: Array<Record<string, unknown>> = [];
+    if (iframe.contentWindow) {
+      iframe.contentWindow.postMessage = ((message: Record<string, unknown>) =>
+        posts.push(message)) as never;
+    }
+    const detach = attachWidgetBridge({
+      iframe,
+      widget: widget({ id: params.id, kind: `custom:${params.name}` }),
+      manifest: manifest({
+        name: params.name,
+        capabilities: params.capabilities ?? ["bus:pubsub"],
+      }),
+      context: host({ tabSlug: params.tabSlug }),
+    });
+    const send = (data: unknown) => {
+      window.dispatchEvent(new MessageEvent("message", { data, source: iframe.contentWindow }));
+    };
+    return { iframe, posts, detach, send };
+  }
+
+  const messages = (posts: Array<Record<string, unknown>>) =>
+    posts.filter((m) => m.type === "dashboard:message");
+
+  it("delivers a same-tab publish to a same-tab subscriber (filter → chart)", () => {
+    const chart = attach({ id: "chart", name: "chart", tabSlug: "t1" });
+    const filter = attach({ id: "filter", name: "filter", tabSlug: "t1" });
+    chart.send({ v: 1, type: "dashboard:subscribe", channel: "selection" });
+    filter.send({
+      v: 1,
+      type: "dashboard:publish",
+      channel: "selection",
+      payload: { region: "eu" },
+    });
+    expect(messages(chart.posts)).toEqual([
+      { v: 1, type: "dashboard:message", channel: "selection", payload: { region: "eu" } },
+    ]);
+    chart.detach();
+    filter.detach();
+  });
+
+  it("does NOT deliver across tabs (tab A publish never reaches tab B)", () => {
+    const chartB = attach({ id: "chartB", name: "chart", tabSlug: "tabB" });
+    const filterA = attach({ id: "filterA", name: "filter", tabSlug: "tabA" });
+    chartB.send({ v: 1, type: "dashboard:subscribe", channel: "selection" });
+    filterA.send({ v: 1, type: "dashboard:publish", channel: "selection", payload: { x: 1 } });
+    expect(messages(chartB.posts)).toHaveLength(0);
+    chartB.detach();
+    filterA.detach();
+  });
+
+  it("excludes the publisher from its own broadcast", () => {
+    const a = attach({ id: "a", name: "wa", tabSlug: "t1" });
+    const b = attach({ id: "b", name: "wb", tabSlug: "t1" });
+    a.send({ v: 1, type: "dashboard:subscribe", channel: "c" });
+    b.send({ v: 1, type: "dashboard:subscribe", channel: "c" });
+    a.send({ v: 1, type: "dashboard:publish", channel: "c", payload: 1 });
+    expect(messages(a.posts)).toHaveLength(0); // publisher excluded
+    expect(messages(b.posts)).toHaveLength(1);
+    a.detach();
+    b.detach();
+  });
+
+  it("an ungated widget can neither publish nor receive", () => {
+    const chart = attach({ id: "chart", name: "chart", tabSlug: "t1" });
+    const ungated = attach({
+      id: "ungated",
+      name: "ungated",
+      tabSlug: "t1",
+      capabilities: ["data:read"],
+    });
+    // Ungated cannot subscribe → never receives.
+    ungated.send({ v: 1, type: "dashboard:subscribe", channel: "c" });
+    chart.send({ v: 1, type: "dashboard:publish", channel: "c", payload: 1 });
+    expect(messages(ungated.posts)).toHaveLength(0);
+    // Ungated cannot publish → a gated subscriber gets nothing.
+    chart.send({ v: 1, type: "dashboard:subscribe", channel: "c" });
+    ungated.send({ v: 1, type: "dashboard:publish", channel: "c", payload: 2 });
+    expect(messages(chart.posts)).toHaveLength(0);
+    chart.detach();
+    ungated.detach();
+  });
+
+  it("detach (unmount) stops all further delivery to that widget", () => {
+    const chart = attach({ id: "chart", name: "chart", tabSlug: "t1" });
+    const filter = attach({ id: "filter", name: "filter", tabSlug: "t1" });
+    chart.send({ v: 1, type: "dashboard:subscribe", channel: "c" });
+    chart.detach();
+    filter.send({ v: 1, type: "dashboard:publish", channel: "c", payload: 1 });
+    expect(messages(chart.posts)).toHaveLength(0);
+    filter.detach();
+  });
+
+  it("ignores a pub/sub message from an unexpected window (identity filter)", () => {
+    const chart = attach({ id: "chart", name: "chart", tabSlug: "t1" });
+    chart.send({ v: 1, type: "dashboard:subscribe", channel: "c" });
+    const foreign = document.createElement("iframe");
+    document.body.appendChild(foreign);
+    // A publish whose source is NOT chart's contentWindow must be dropped.
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { v: 1, type: "dashboard:publish", channel: "c", payload: { spoof: true } },
+        source: foreign.contentWindow,
+      }),
+    );
+    expect(messages(chart.posts)).toHaveLength(0);
+    chart.detach();
   });
 });
 
