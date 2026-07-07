@@ -9,6 +9,9 @@ export type JsonValue =
   | { [key: string]: JsonValue };
 
 export type DashboardActor = "user" | "system" | `agent:${string}`;
+/** Tab visibility (#101152): `shared` (default) is visible to every operator; a
+ * `private` tab is only serialized to its `owner` operator on the read path. */
+export type DashboardTabVisibility = "shared" | "private";
 export type DashboardGrid = { x: number; y: number; w: number; h: number };
 export type DashboardRpcBinding = { source: "rpc"; method: string };
 export type DashboardFileBinding = { source: "file"; path: string; pointer?: string };
@@ -30,6 +33,11 @@ export type DashboardTab = {
   icon?: string;
   hidden: boolean;
   createdBy: DashboardActor;
+  /** `private` tabs are omitted from the workspace doc served to any operator
+   * other than `owner` (see `filterWorkspaceForOperator`). Absent === `shared`. */
+  visibility?: DashboardTabVisibility;
+  /** Operator identity that owns a `private` tab; only that operator may read it. */
+  owner?: string;
   widgets: DashboardWidget[];
 };
 export type DashboardWidgetRegistryEntry = {
@@ -50,6 +58,9 @@ export const CURRENT_WORKSPACE_SCHEMA_VERSION = 1;
 
 const TAB_SLUG_PATTERN = /^[a-z0-9-]{1,40}$/;
 const ACTOR_PATTERN = /^(user|system|agent:[A-Za-z0-9._-]{1,64})$/;
+const TAB_VISIBILITY_VALUES: readonly DashboardTabVisibility[] = ["shared", "private"];
+/** Bounded opaque operator-identity string (e.g. `device:<id>`). */
+const TAB_OWNER_PATTERN = /^[A-Za-z0-9:._-]{1,128}$/;
 const WIDGET_ID_PATTERN = /^[A-Za-z0-9_-]{1,48}$/;
 const BUILTIN_KIND_PATTERN =
   /^builtin:(stat-card|markdown|table|iframe-embed|sessions|usage|cron|instances|activity)$/;
@@ -255,9 +266,26 @@ function validateWidget(value: unknown, path: string): DashboardWidget {
   };
 }
 
+function validateVisibility(value: unknown, path: string): DashboardTabVisibility | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (
+    typeof value !== "string" ||
+    !TAB_VISIBILITY_VALUES.includes(value as DashboardTabVisibility)
+  ) {
+    throw new Error(`${path}.visibility must be "shared" or "private"`);
+  }
+  return value as DashboardTabVisibility;
+}
+
 function validateTab(value: unknown, path: string): DashboardTab {
   const record = assertRecord(value, path);
-  assertKnownKeys(record, ["slug", "title", "icon", "hidden", "createdBy", "widgets"], path);
+  assertKnownKeys(
+    record,
+    ["slug", "title", "icon", "hidden", "createdBy", "visibility", "owner", "widgets"],
+    path,
+  );
   const slug = requireString(record, "slug", path);
   if (!TAB_SLUG_PATTERN.test(slug)) {
     throw new Error(`${path}.slug is invalid`);
@@ -270,6 +298,12 @@ function validateTab(value: unknown, path: string): DashboardTab {
   if (icon !== undefined && icon.length > 40) {
     throw new Error(`${path}.icon must be 40 characters or fewer`);
   }
+  // Persist `visibility` only when `private`; `shared` is the omitted default.
+  const visibility = validateVisibility(record.visibility, path);
+  const owner = optionalString(record, "owner", path);
+  if (owner !== undefined && !TAB_OWNER_PATTERN.test(owner)) {
+    throw new Error(`${path}.owner is invalid`);
+  }
   const widgets = requireArray(record.widgets, `${path}.widgets`);
   if (widgets.length > 24) {
     throw new Error(`${path}.widgets must contain at most 24 entries`);
@@ -280,6 +314,8 @@ function validateTab(value: unknown, path: string): DashboardTab {
     ...(icon !== undefined ? { icon } : {}),
     hidden: requireBoolean(record, "hidden", path),
     createdBy: validateActor(record.createdBy, `${path}.createdBy`),
+    ...(visibility === "private" ? { visibility } : {}),
+    ...(owner !== undefined ? { owner } : {}),
     widgets: widgets.map((widget, index) => validateWidget(widget, `${path}.widgets[${index}]`)),
   };
 }

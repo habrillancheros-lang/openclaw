@@ -79,4 +79,31 @@ describe("dashboard workspace schema", () => {
       doc.tabs[0]!.createdBy = "robot" as never;
     }, "createdBy");
   });
+
+  it("accepts a private tab with an owner and preserves both fields", () => {
+    const doc = validDoc();
+    doc.tabs[0]!.visibility = "private";
+    doc.tabs[0]!.owner = "device:abc-123";
+    const validated = validateWorkspaceDoc(doc);
+    expect(validated.tabs[0]).toMatchObject({ visibility: "private", owner: "device:abc-123" });
+  });
+
+  it("drops visibility when shared (shared is the omitted default)", () => {
+    const doc = validDoc();
+    doc.tabs[0]!.visibility = "shared";
+    const validated = validateWorkspaceDoc(doc);
+    expect(validated.tabs[0]!.visibility).toBeUndefined();
+  });
+
+  it("rejects an invalid visibility value", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.visibility = "secret" as never;
+    }, "visibility");
+  });
+
+  it("rejects an invalid owner identity", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.owner = "bad owner!";
+    }, "owner");
+  });
 });

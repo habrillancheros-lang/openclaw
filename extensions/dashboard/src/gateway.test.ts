@@ -46,6 +46,23 @@ async function callMethod(
   return { broadcast, respond, response: respond.mock.calls[0] };
 }
 
+/** Call a method as a specific paired-device operator (#101152 identity source). */
+async function callMethodAs(
+  method: RegisteredMethod,
+  deviceId: string | null,
+  params: Record<string, unknown>,
+  broadcast = vi.fn(),
+) {
+  const respond = vi.fn();
+  await method.handler({
+    params,
+    respond,
+    context: { broadcast },
+    client: deviceId ? { connect: { device: { id: deviceId } } } : undefined,
+  } as never);
+  return { broadcast, respond, response: respond.mock.calls[0] };
+}
+
 describe("dashboard gateway methods", () => {
   it("registers all L1 methods with read/write scopes", () => {
     const { api, methods } = createApi();
@@ -110,6 +127,57 @@ describe("dashboard gateway methods", () => {
         changedTabSlug: "finance-ops",
         actor: "agent:main",
       });
+    });
+  });
+
+  it("enforces private-tab visibility server-side across operators (#101152)", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const { api, methods } = createApi();
+      registerDashboardGatewayMethods({ api, store: new DashboardStore({ stateDir }) });
+
+      // Operator A creates a shared tab and a private tab.
+      await callMethodAs(methods.get("dashboard.tab.create")!, "device-a", {
+        slug: "team",
+        title: "Team",
+      });
+      const createdPrivate = await callMethodAs(methods.get("dashboard.tab.create")!, "device-a", {
+        slug: "secrets",
+        title: "Secrets",
+        visibility: "private",
+      });
+      // The creator's own mutation response includes the private tab, stamped owner.
+      const createdTabs = createdPrivate.response?.[1]?.doc.tabs as Array<{
+        slug: string;
+        owner?: string;
+      }>;
+      expect(createdTabs.find((tab) => tab.slug === "secrets")).toMatchObject({
+        visibility: "private",
+        owner: "device:device-a",
+      });
+
+      // Operator A sees the private tab.
+      const asA = await callMethodAs(methods.get("dashboard.workspace.get")!, "device-a", {});
+      const slugsForA = (asA.response?.[1]?.doc.tabs as Array<{ slug: string }>).map((t) => t.slug);
+      expect(slugsForA).toContain("secrets");
+      expect(slugsForA).toContain("team");
+
+      // Operator B must NOT receive the private tab over the wire — nor in tabOrder.
+      const asB = await callMethodAs(methods.get("dashboard.workspace.get")!, "device-b", {});
+      const docForB = asB.response?.[1]?.doc as {
+        tabs: Array<{ slug: string }>;
+        prefs: { tabOrder: string[] };
+      };
+      expect(docForB.tabs.map((t) => t.slug)).not.toContain("secrets");
+      expect(docForB.tabs.map((t) => t.slug)).toContain("team");
+      expect(docForB.prefs.tabOrder).not.toContain("secrets");
+      // Hard guarantee: the private tab is nowhere in the serialized payload.
+      expect(JSON.stringify(asB.response?.[1])).not.toContain("secrets");
+
+      // An unidentified operator (no device) is fail-closed out of the private tab.
+      const anon = await callMethod(methods.get("dashboard.workspace.get")!, {});
+      expect(
+        (anon.response?.[1]?.doc.tabs as Array<{ slug: string }>).map((t) => t.slug),
+      ).not.toContain("secrets");
     });
   });
 

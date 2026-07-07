@@ -13,7 +13,7 @@ import {
   type JsonValue,
   type WorkspaceDoc,
 } from "./schema.js";
-import { DashboardStore } from "./store.js";
+import { DashboardStore, filterWorkspaceForOperator } from "./store.js";
 
 const READ_SCOPE = "operator.read" as const;
 const WRITE_SCOPE = "operator.write" as const;
@@ -26,6 +26,38 @@ type GatewayMethodContext = Parameters<
 >[0];
 type GatewayRespond = GatewayMethodContext["respond"];
 type GatewayBroadcast = GatewayMethodContext["context"]["broadcast"];
+type GatewayMethodClient = GatewayMethodContext["client"];
+
+/**
+ * Resolve the requesting operator's identity for private-tab scoping (#101152).
+ *
+ * OpenClaw's gateway has no multi-human-operator identity model; the only stable
+ * per-operator handle on the method context is the paired DEVICE id
+ * (`client.connect.device.id`, present for device-token-authenticated clients).
+ * We key private-tab ownership on `device:<id>`. Fail-closed: a connection with
+ * no device identity resolves to `null` and therefore never sees any private tab
+ * (nor can it own one). See the UNIT 2 note in the dispatch manifest — this is
+ * the exact seam where a richer per-operator identity must be threaded if/when
+ * one exists.
+ */
+function resolveOperatorIdentity(client: GatewayMethodClient | undefined): string | null {
+  const deviceId = client?.connect?.device?.id;
+  if (typeof deviceId === "string" && deviceId.trim()) {
+    return `device:${deviceId.trim()}`;
+  }
+  return null;
+}
+
+function readOptionalVisibility(record: Record<string, unknown>): "shared" | "private" | undefined {
+  const value = record.visibility;
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value !== "shared" && value !== "private") {
+    throw new Error('visibility must be "shared" or "private"');
+  }
+  return value;
+}
 
 type DashboardGatewayMethodOptions = {
   api: OpenClawPluginApi;
@@ -259,8 +291,10 @@ function readRequiredBoolean(record: Record<string, unknown>, key: string): bool
   return value;
 }
 
-function readTabPatch(value: unknown): Partial<Pick<DashboardTab, "title" | "icon" | "hidden">> {
-  const patch = readParams(value, ["title", "icon", "hidden"]);
+function readTabPatch(
+  value: unknown,
+): Partial<Pick<DashboardTab, "title" | "icon" | "hidden" | "visibility">> {
+  const patch = readParams(value, ["title", "icon", "hidden", "visibility"]);
   const title = readOptionalString(patch, "title");
   if (title !== undefined && (title.length < 1 || title.length > 80)) {
     throw new Error("patch.title must be 1-80 characters");
@@ -270,10 +304,12 @@ function readTabPatch(value: unknown): Partial<Pick<DashboardTab, "title" | "ico
     throw new Error("patch.icon must be 40 characters or fewer");
   }
   const hidden = readBooleanPatch(patch, "hidden");
+  const visibility = readOptionalVisibility(patch);
   return {
     ...(title !== undefined ? { title } : {}),
     ...(icon !== undefined ? { icon } : {}),
     ...(hidden !== undefined ? { hidden } : {}),
+    ...(visibility !== undefined ? { visibility } : {}),
   };
 }
 
@@ -332,6 +368,20 @@ function broadcastChange(
   });
 }
 
+/**
+ * Respond to a mutating method with the resulting doc, but FILTERED for the
+ * requesting operator (#101152) so a mutation response never leaks another
+ * operator's private tab back to the caller. `workspaceVersion` stays the real
+ * (unfiltered) version so the changed-event dedup on every client is correct.
+ */
+function respondDoc(opts: GatewayMethodContext, doc: WorkspaceDoc): void {
+  const operatorId = resolveOperatorIdentity(opts.client);
+  opts.respond(true, {
+    doc: filterWorkspaceForOperator(doc, operatorId),
+    workspaceVersion: doc.workspaceVersion,
+  });
+}
+
 async function respondWrite(
   opts: GatewayMethodContext,
   actor: DashboardActor,
@@ -340,7 +390,7 @@ async function respondWrite(
 ) {
   const result = await run();
   broadcastChange(opts.context.broadcast, { doc: result.doc, actor, changedTabSlug });
-  opts.respond(true, { doc: result.doc, workspaceVersion: result.doc.workspaceVersion });
+  respondDoc(opts, result.doc);
 }
 
 export function registerDashboardGatewayMethods(options: DashboardGatewayMethodOptions) {
@@ -349,12 +399,14 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
 
   api.registerGatewayMethod(
     "dashboard.workspace.get",
-    async ({ respond }) => {
+    async (opts) => {
       try {
+        // SECURITY (#101152): private tabs are stripped here, in the gateway read
+        // path, BEFORE the doc is serialized — a UI-only hide would leak them.
         const doc = await store.read();
-        respond(true, { doc, workspaceVersion: doc.workspaceVersion });
+        respondDoc(opts, doc);
       } catch (error) {
-        respondError(respond, error);
+        respondError(opts.respond, error);
       }
     },
     { scope: READ_SCOPE },
@@ -364,10 +416,15 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
     "dashboard.tab.create",
     async (opts) => {
       try {
-        const params = readParams(opts.params, ["slug", "title", "icon", "actor"]);
+        const params = readParams(opts.params, ["slug", "title", "icon", "actor", "visibility"]);
         const title = readRequiredString(params, "title", "title");
         const actor = readOptionalActor(params);
         const icon = readOptionalString(params, "icon");
+        const visibility = readOptionalVisibility(params);
+        // A private tab is owned by the operator creating it (#101152); with no
+        // resolvable operator identity the tab is created ownerless and thus
+        // (fail-closed) invisible to everyone until an owner can be threaded.
+        const operatorId = resolveOperatorIdentity(opts.client);
         const result = await store.mutate(
           (draft) => {
             const slug =
@@ -381,6 +438,8 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
               ...(icon !== undefined ? { icon } : {}),
               hidden: false,
               createdBy: actor,
+              ...(visibility === "private" ? { visibility } : {}),
+              ...(visibility === "private" && operatorId ? { owner: operatorId } : {}),
               widgets: [],
             });
             draft.prefs.tabOrder.push(slug);
@@ -389,7 +448,7 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
         );
         const changedTabSlug = result.doc.tabs.at(-1)?.slug;
         broadcastChange(opts.context.broadcast, { doc: result.doc, actor, changedTabSlug });
-        opts.respond(true, { doc: result.doc, workspaceVersion: result.doc.workspaceVersion });
+        respondDoc(opts, result.doc);
       } catch (error) {
         respondError(opts.respond, error);
       }
@@ -405,6 +464,10 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
         const slug = readSlug(params);
         const actor = readOptionalActor(params);
         const patch = readTabPatch(params.patch);
+        // Re-owning on a visibility transition (#101152): making a tab private
+        // stamps the requesting operator as its owner; making it shared clears
+        // both markers so `filterWorkspaceForOperator` treats it as public again.
+        const operatorId = resolveOperatorIdentity(opts.client);
         await respondWrite(
           opts,
           actor,
@@ -412,7 +475,18 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
           async () =>
             await store.mutate(
               (draft) => {
-                Object.assign(findTab(draft, slug), patch);
+                const tab = findTab(draft, slug);
+                Object.assign(tab, patch);
+                if (patch.visibility === "private") {
+                  if (operatorId) {
+                    tab.owner = operatorId;
+                  } else {
+                    delete tab.owner;
+                  }
+                } else if (patch.visibility === "shared") {
+                  delete tab.visibility;
+                  delete tab.owner;
+                }
               },
               { actor },
             ),
@@ -716,7 +790,7 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
         const actor = readOptionalActor(params);
         const doc = await store.undo();
         broadcastChange(opts.context.broadcast, { doc, actor });
-        opts.respond(true, { doc, workspaceVersion: doc.workspaceVersion });
+        respondDoc(opts, doc);
       } catch (error) {
         respondError(opts.respond, error);
       }

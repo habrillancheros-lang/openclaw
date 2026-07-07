@@ -3,10 +3,53 @@ import path from "node:path";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { DEFAULT_DASHBOARD_WORKSPACE } from "./default-workspace.js";
-import { migrateWorkspaceDoc, validateWorkspaceDoc, type WorkspaceDoc } from "./schema.js";
+import {
+  migrateWorkspaceDoc,
+  validateWorkspaceDoc,
+  type DashboardTab,
+  type WorkspaceDoc,
+} from "./schema.js";
 
 export type DashboardMutationOptions = { actor: string };
 export type DashboardMutationResult = { doc: WorkspaceDoc; changed: boolean };
+
+/**
+ * Whether `tab` may be serialized to the operator identified by `operatorId`
+ * (#101152). A `shared` (or unmarked) tab is visible to everyone; a `private`
+ * tab is visible only to its `owner`. Fail-closed: a private tab with no
+ * resolvable owner, or an unidentified operator (`operatorId === null`), is
+ * never visible to anyone but a matching owner.
+ */
+export function isTabVisibleToOperator(tab: DashboardTab, operatorId: string | null): boolean {
+  if (tab.visibility !== "private") {
+    return true;
+  }
+  return operatorId !== null && tab.owner === operatorId;
+}
+
+/**
+ * Server-side private-tab enforcement (#101152): return a workspace doc with
+ * every `private` tab the operator does not own OMITTED, and `prefs.tabOrder`
+ * pruned to match. This is the single read-path filter every gateway response
+ * that serializes the doc over the wire must pass through — a private tab must
+ * never leave the process for an out-of-scope operator. The stored doc is never
+ * mutated; mutations continue to operate on the full doc.
+ */
+export function filterWorkspaceForOperator(
+  doc: WorkspaceDoc,
+  operatorId: string | null,
+): WorkspaceDoc {
+  const visibleTabs = doc.tabs.filter((tab) => isTabVisibleToOperator(tab, operatorId));
+  if (visibleTabs.length === doc.tabs.length) {
+    return doc;
+  }
+  const visibleSlugs = new Set(visibleTabs.map((tab) => tab.slug));
+  return {
+    ...doc,
+    tabs: visibleTabs,
+    prefs: { ...doc.prefs, tabOrder: doc.prefs.tabOrder.filter((slug) => visibleSlugs.has(slug)) },
+  };
+}
 
 const MAX_WORKSPACE_BYTES = 256 * 1024;
 const UNDO_RING_SIZE = 20;
