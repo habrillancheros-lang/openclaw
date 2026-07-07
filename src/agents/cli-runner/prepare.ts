@@ -211,6 +211,7 @@ async function resolveCliSkillsPrompt(params: {
       ...(sandboxWorkspace.workspaceAccess
         ? { workspaceAccess: sandboxWorkspace.workspaceAccess }
         : {}),
+      ...(sandboxWorkspace.skipSkillsSync ? { skipSkillsSync: true } : {}),
     },
     effectiveWorkspace: sandboxWorkspace.workspaceDir,
     skillsSnapshot: params.skillsSnapshot,

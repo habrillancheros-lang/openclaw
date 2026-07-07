@@ -25,6 +25,33 @@ import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import type { SandboxContext, SandboxDockerConfig, SandboxWorkspaceInfo } from "./types.js";
 import { ensureSandboxWorkspace } from "./workspace.js";
 
+async function computeSandboxSkillsEligibility(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  rawSessionKey: string;
+}): Promise<{ eligibility?: SkillEligibilityContext; skillUsagePaths?: SkillUsagePath[] }> {
+  try {
+    const [{ getRemoteSkillEligibility }, { canExecRequestNode }] = await Promise.all([
+      import("../../skills/runtime/remote.js"),
+      import("../exec-defaults.js"),
+    ]);
+    const eligibility: SkillEligibilityContext = {
+      remote: getRemoteSkillEligibility({
+        advertiseExecNode: canExecRequestNode({
+          cfg: params.config,
+          sessionKey: params.rawSessionKey,
+          agentId: params.agentId,
+        }),
+      }),
+    };
+    return { eligibility, skillUsagePaths: undefined };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : JSON.stringify(error);
+    defaultRuntime.error?.(`Sandbox skill eligibility failed: ${message}`);
+    return {};
+  }
+}
+
 async function syncSandboxSkillsToWorkspace(params: {
   sourceWorkspaceDir: string;
   targetWorkspaceDir: string;
@@ -86,7 +113,8 @@ async function ensureSandboxWorkspaceLayout(params: {
       workspaceDir: params.workspaceDir,
     });
 
-  let syncedSkills: Awaited<ReturnType<typeof syncSandboxSkillsToWorkspace>>;
+  type SyncedSkills = { eligibility?: SkillEligibilityContext; skillUsagePaths?: SkillUsagePath[] };
+  let syncedSkills: SyncedSkills;
   if (cfg.workspaceAccess !== "rw") {
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
@@ -94,22 +122,40 @@ async function ensureSandboxWorkspaceLayout(params: {
       params.config?.agents?.defaults?.skipBootstrap,
       params.config?.agents?.defaults?.skipOptionalBootstrapFiles,
     );
-    syncedSkills = await syncSandboxSkillsToWorkspace({
-      sourceWorkspaceDir: agentWorkspaceDir,
-      targetWorkspaceDir: sandboxWorkspaceDir,
-      config: params.config,
-      agentId: params.agentId,
-      rawSessionKey,
-    });
+    if (cfg.skipSkillsSync) {
+      const { eligibility: skillsElig } = await computeSandboxSkillsEligibility({
+        config: params.config,
+        agentId: params.agentId,
+        rawSessionKey,
+      });
+      syncedSkills = { eligibility: skillsElig, skillUsagePaths: undefined };
+    } else {
+      syncedSkills = await syncSandboxSkillsToWorkspace({
+        sourceWorkspaceDir: agentWorkspaceDir,
+        targetWorkspaceDir: sandboxWorkspaceDir,
+        config: params.config,
+        agentId: params.agentId,
+        rawSessionKey,
+      });
+    }
   } else {
     await fs.mkdir(workspaceDir, { recursive: true });
-    syncedSkills = await syncSandboxSkillsToWorkspace({
-      sourceWorkspaceDir: agentWorkspaceDir,
-      targetWorkspaceDir: skillsWorkspaceDir,
-      config: params.config,
-      agentId: params.agentId,
-      rawSessionKey,
-    });
+    if (cfg.skipSkillsSync) {
+      const { eligibility: skillsElig } = await computeSandboxSkillsEligibility({
+        config: params.config,
+        agentId: params.agentId,
+        rawSessionKey,
+      });
+      syncedSkills = { eligibility: skillsElig, skillUsagePaths: undefined };
+    } else {
+      syncedSkills = await syncSandboxSkillsToWorkspace({
+        sourceWorkspaceDir: agentWorkspaceDir,
+        targetWorkspaceDir: skillsWorkspaceDir,
+        config: params.config,
+        agentId: params.agentId,
+        rawSessionKey,
+      });
+    }
   }
 
   return {
@@ -299,6 +345,7 @@ export async function resolveSandboxContext(params: {
     browserAllowHostControl: resolvedCfg.browser.allowHostControl,
     browser: browser ?? undefined,
     backend,
+    ...(resolvedCfg.skipSkillsSync ? { skipSkillsSync: true } : {}),
   };
 
   sandboxContext.fsBridge =
@@ -349,5 +396,6 @@ export async function ensureSandboxWorkspaceForSession(params: {
     ...(skillsEligibility ? { skillsEligibility } : {}),
     ...(skillUsagePaths ? { skillUsagePaths } : {}),
     workspaceAccess: cfg.workspaceAccess,
+    ...(cfg.skipSkillsSync ? { skipSkillsSync: true } : {}),
   };
 }

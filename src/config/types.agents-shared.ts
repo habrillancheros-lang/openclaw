@@ -60,4 +60,6 @@ export type AgentSandboxConfig = {
   browser?: SandboxBrowserSettings;
   /** Auto-prune sandbox settings. */
   prune?: SandboxPruneSettings;
+  /** When true, skip copying skills into the sandbox workspace. */
+  skipSkillsSync?: boolean;
 };

@@ -81,6 +81,51 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     });
   });
 
+  it("drops host snapshot and builds name-only prompt when skipSkillsSync is enabled", () => {
+    expect(
+      resolveSandboxSkillRuntimeInputs({
+        sandbox: {
+          enabled: true,
+          containerWorkdir: "/workspace",
+          skillsWorkspaceDir: "/state/sandbox-skills",
+          workspaceAccess: "ro",
+          skipSkillsSync: true,
+        },
+        effectiveWorkspace: "/workspace",
+        skillsSnapshot: snapshot,
+      }),
+    ).toEqual({
+      skillsPromptWorkspaceDir: "/workspace",
+      skillsSnapshot: {
+        prompt:
+          "<available_skills>\n  <skill>\n    <name>demo</name>\n  </skill>\n</available_skills>",
+        skills: [{ name: "demo" }],
+      },
+      skillsWorkspaceDir: "/state/sandbox-skills",
+      workspaceOnly: true,
+    });
+  });
+
+  it("drops host snapshot (no remapping) when skipSkillsSync is absent", () => {
+    expect(
+      resolveSandboxSkillRuntimeInputs({
+        sandbox: {
+          enabled: true,
+          containerWorkdir: "/workspace",
+          skillsWorkspaceDir: "/state/sandbox-skills",
+          workspaceAccess: "ro",
+        },
+        effectiveWorkspace: "/workspace",
+        skillsSnapshot: snapshot,
+      }),
+    ).toEqual({
+      skillsSnapshot: undefined,
+      skillsPromptWorkspaceDir: "/workspace",
+      skillsWorkspaceDir: "/state/sandbox-skills",
+      workspaceOnly: true,
+    });
+  });
+
   it("falls back to the effective workspace for older sandbox contexts", () => {
     expect(
       resolveSandboxSkillRuntimeInputs({

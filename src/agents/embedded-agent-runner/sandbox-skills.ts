@@ -5,18 +5,17 @@
  * copies instead of reusing host-path snapshots.
  */
 import path from "node:path";
-import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
-import type { SkillEntry } from "../../skills/types.js";
-import type { SandboxContext } from "../sandbox/types.js";
+import type { SkillEligibilityContext, SkillEntry, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 
 const MATERIALIZED_SKILLS_WORKSPACE_CONTAINER_PARTS = [".openclaw", "sandbox-skills"] as const;
-type SandboxSkillRuntimeContext = Pick<SandboxContext, "enabled"> &
-  Partial<
-    Pick<
-      SandboxContext,
-      "skillsEligibility" | "skillsWorkspaceDir" | "containerWorkdir" | "workspaceAccess"
-    >
-  >;
+type SandboxSkillRuntimeContext = {
+  enabled: boolean;
+  skillsEligibility?: SkillEligibilityContext;
+  skillsWorkspaceDir?: string;
+  containerWorkdir?: string;
+  workspaceAccess?: string;
+  skipSkillsSync?: boolean;
+};
 
 function containerJoin(root: string, ...parts: string[]): string {
   const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
@@ -145,12 +144,21 @@ export function resolveSandboxSkillRuntimeInputs(params: {
             ...MATERIALIZED_SKILLS_WORKSPACE_CONTAINER_PARTS,
           )
         : (params.sandbox.containerWorkdir ?? skillsWorkspaceDir);
+    const sandboxSkillsSnapshot =
+      params.sandbox.skipSkillsSync && params.skillsSnapshot?.resolvedSkills
+        ? {
+            prompt: `<available_skills>\n${params.skillsSnapshot.resolvedSkills
+              .map((s) => `  <skill>\n    <name>${s.name}</name>\n  </skill>`)
+              .join("\n")}\n</available_skills>`,
+            skills: params.skillsSnapshot.skills,
+          }
+        : undefined;
     return {
       ...(params.sandbox.skillsEligibility
         ? { skillsEligibility: params.sandbox.skillsEligibility }
         : {}),
       skillsPromptWorkspaceDir,
-      skillsSnapshot: undefined,
+      skillsSnapshot: sandboxSkillsSnapshot ?? undefined,
       skillsWorkspaceDir,
       workspaceOnly: true,
     };

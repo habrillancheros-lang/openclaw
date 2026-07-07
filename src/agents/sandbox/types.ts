@@ -84,6 +84,7 @@ export type SandboxConfig = {
   browser: SandboxBrowserConfig;
   tools: SandboxToolPolicy;
   prune: SandboxPruneConfig;
+  skipSkillsSync?: boolean;
 };
 
 export type SandboxBrowserContext = {
@@ -121,4 +122,5 @@ export type SandboxWorkspaceInfo = {
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
   workspaceAccess?: SandboxWorkspaceAccess;
+  skipSkillsSync?: boolean;
 };
