@@ -14,11 +14,13 @@ import {
   registerActiveDrag,
   resolveActiveSlug,
   resolveBinding,
+  resolveComputedBinding,
   setWidgetCollapsed,
   startBindingPolling,
   stopBindingPolling,
   stopDashboard,
   subscribeToDashboardEvents,
+  subscribeToStreamBinding,
   visibleTabs,
 } from "./index.ts";
 
@@ -308,6 +310,95 @@ describe("binding resolution", () => {
     });
     const result = await resolveBinding(client, { source: "rpc", method: "x" });
     expect(result).toEqual({ error: "no data" });
+  });
+});
+
+describe("computed binding resolution", () => {
+  it("reduces numeric inputs per op", () => {
+    expect(resolveComputedBinding("sum", [1, 2, 3])).toEqual({ value: 6 });
+    expect(resolveComputedBinding("avg", [1, 2, 3])).toEqual({ value: 2 });
+    expect(resolveComputedBinding("min", [3, 1, 2])).toEqual({ value: 1 });
+    expect(resolveComputedBinding("max", [3, 1, 2])).toEqual({ value: 3 });
+  });
+
+  it("flattens array inputs when reducing and counting", () => {
+    expect(resolveComputedBinding("sum", [[1, 2], 3])).toEqual({ value: 6 });
+    expect(resolveComputedBinding("count", [[1, 2, 3]])).toEqual({ value: 3 });
+    expect(resolveComputedBinding("count", [1, 2])).toEqual({ value: 2 });
+  });
+
+  it("returns 0 for an empty sum and null for empty avg/min/max", () => {
+    expect(resolveComputedBinding("sum", [])).toEqual({ value: 0 });
+    expect(resolveComputedBinding("avg", [])).toEqual({ value: null });
+    expect(resolveComputedBinding("min", [])).toEqual({ value: null });
+    expect(resolveComputedBinding("max", [])).toEqual({ value: null });
+  });
+
+  it("last returns the final input value", () => {
+    expect(resolveComputedBinding("last", [1, 2, "z"])).toEqual({ value: "z" });
+    expect(resolveComputedBinding("last", [])).toEqual({ value: null });
+  });
+
+  it("picks a JSON pointer from the first input", () => {
+    expect(resolveComputedBinding("pick", [{ a: { b: 7 } }], "/a/b")).toEqual({ value: 7 });
+  });
+
+  it("format interpolates indexed placeholders without eval", () => {
+    expect(resolveComputedBinding("format", [42, "USD"], "{0} {1}")).toEqual({ value: "42 USD" });
+    // Missing placeholders collapse to empty; objects stringify to JSON.
+    expect(resolveComputedBinding("format", [{ x: 1 }], "v={0} m={9}")).toEqual({
+      value: 'v={"x":1} m=',
+    });
+  });
+
+  it("rejects an unknown op with an error result", () => {
+    expect(resolveComputedBinding("danger", [1])).toEqual({
+      error: expect.stringContaining("Unknown computed op"),
+    });
+  });
+});
+
+describe("stream binding subscription", () => {
+  it("subscribes, pushes on matching events with the pointer applied, and unsubscribes", () => {
+    let listener: GatewayEventListener | null = null;
+    const unsubscribe = vi.fn();
+    const client = mockClient({
+      addEventListener: vi.fn((cb: GatewayEventListener) => {
+        listener = cb;
+        return unsubscribe;
+      }) as never,
+    });
+    const results: unknown[] = [];
+    const dispose = subscribeToStreamBinding(
+      client,
+      { source: "stream", event: "presence", pointer: "/online" },
+      (result) => {
+        if ("value" in result) {
+          results.push(result.value);
+        }
+      },
+    );
+    expect(listener).not.toBeNull();
+    // Matching event → pushed (pointer applied).
+    listener!({ type: "event", event: "presence", payload: { online: 5 } });
+    // Non-matching event → ignored.
+    listener!({ type: "event", event: "sessions.changed", payload: { online: 9 } });
+    expect(results).toEqual([5]);
+
+    dispose();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a non-allowlisted event channel without subscribing", () => {
+    const addEventListener = vi.fn(() => () => {});
+    const client = mockClient({ addEventListener: addEventListener as never });
+    const dispose = subscribeToStreamBinding(
+      client,
+      { source: "stream", event: "evil.channel" },
+      () => {},
+    );
+    expect(addEventListener).not.toHaveBeenCalled();
+    dispose();
   });
 });
 

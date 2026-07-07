@@ -13,7 +13,7 @@ export type DashboardCreatedBy = string;
 
 export type DashboardWidgetKind = string;
 
-export type DashboardBindingSource = "rpc" | "file" | "static";
+export type DashboardBindingSource = "rpc" | "file" | "static" | "stream" | "computed";
 
 export type DashboardBinding = {
   source: DashboardBindingSource;
@@ -26,6 +26,14 @@ export type DashboardBinding = {
   params?: Record<string, unknown>;
   /** `static` bindings carry their value inline. */
   value?: unknown;
+  /** `stream` bindings name an allowlisted gateway broadcast channel (push updates). */
+  event?: string;
+  /** `computed` bindings name a whitelisted reduction op over sibling `inputs`. */
+  op?: string;
+  /** `computed` inputs: sibling binding ids whose resolved values feed the op. */
+  inputs?: string[];
+  /** Argument for the `pick` (JSON pointer) / `format` (template) computed ops. */
+  arg?: string;
 };
 
 export type DashboardGridRect = {

@@ -6,6 +6,7 @@
 // pure render fns and the page/controller is thin lifecycle glue.
 
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
+import { isStreamEventAllowed } from "./bridge.ts";
 import {
   DASHBOARD_GRID_COLUMNS,
   dashboardAgentProvenance,
@@ -129,7 +130,13 @@ function normalizeBinding(value: unknown): DashboardBinding | null {
     return null;
   }
   const source = value.source;
-  if (source !== "rpc" && source !== "file" && source !== "static") {
+  if (
+    source !== "rpc" &&
+    source !== "file" &&
+    source !== "static" &&
+    source !== "stream" &&
+    source !== "computed"
+  ) {
     return null;
   }
   return {
@@ -139,6 +146,12 @@ function normalizeBinding(value: unknown): DashboardBinding | null {
     ...(typeof value.pointer === "string" ? { pointer: value.pointer } : {}),
     ...(isRecord(value.params) ? { params: value.params } : {}),
     ...("value" in value ? { value: value.value } : {}),
+    ...(typeof value.event === "string" ? { event: value.event } : {}),
+    ...(typeof value.op === "string" ? { op: value.op } : {}),
+    ...(Array.isArray(value.inputs)
+      ? { inputs: value.inputs.filter((id): id is string => typeof id === "string") }
+      : {}),
+    ...(typeof value.arg === "string" ? { arg: value.arg } : {}),
   };
 }
 
@@ -701,6 +714,16 @@ export async function resolveBinding(
       const value = await client.request(binding.method, binding.params ?? {});
       return { value: applyPointer(value, binding.pointer) };
     }
+    // `stream`/`computed` never resolve via a one-shot read: stream is a live
+    // subscription (subscribeToStreamBinding) and computed derives from resolved
+    // sibling values (resolveComputedBinding). Guard the fall-through so a stream
+    // binding can never be mistaken for a `file` read against an empty path.
+    if (binding.source === "stream") {
+      return { error: "Stream bindings resolve via subscription, not a one-shot read." };
+    }
+    if (binding.source === "computed") {
+      return { error: "Computed bindings resolve from sibling values, not a one-shot read." };
+    }
     // file
     const payload = await client.request("dashboard.data.read", {
       path: binding.path,
@@ -734,6 +757,122 @@ export function applyPointer(value: unknown, pointer: string | undefined): unkno
     }
   }
   return current;
+}
+
+// --- `computed` binding resolution (client-side, no eval) --------------------
+
+/** Recursively collect finite numbers from a value (numbers + nested arrays). */
+function collectNumbers(value: unknown, out: number[]): void {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) {
+      collectNumbers(entry, out);
+    }
+  }
+}
+
+/** Count elements across an input value: an array contributes its length, a defined scalar 1. */
+function countElements(value: unknown): number {
+  if (Array.isArray(value)) {
+    return value.length;
+  }
+  return value === undefined || value === null ? 0 : 1;
+}
+
+/** Interpolate `{i}` placeholders in `template` with the i-th input value; no eval. */
+function formatComputed(template: string, inputValues: unknown[]): string {
+  return template.replace(/\{(\d+)\}/g, (_match, digits: string) => {
+    const value = inputValues[Number(digits)];
+    if (typeof value === "string") {
+      return value;
+    }
+    if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+      return String(value);
+    }
+    // null/undefined collapse to empty; objects/arrays (and any exotic type)
+    // stringify to JSON — never rely on Object's default `[object Object]`.
+    return value === undefined || value === null ? "" : (JSON.stringify(value) ?? "");
+  });
+}
+
+/**
+ * Resolve a `computed` binding CLIENT-SIDE from its already-resolved sibling input
+ * values via a FIXED whitelisted op — a switch, never an expression language or
+ * eval. `inputValues` are the resolved values of the binding's `inputs`, in order.
+ * - `sum|avg|min|max`: reduce the finite numbers flattened out of the inputs
+ *   (empty → `0` for sum, `null` for avg/min/max).
+ * - `count`: total element count across the inputs (array → length).
+ * - `last`: the last input's raw value.
+ * - `pick`: the JSON pointer `arg` applied to the FIRST input.
+ * - `format`: the template `arg` with `{i}` placeholders filled from the inputs.
+ */
+export function resolveComputedBinding(
+  op: string,
+  inputValues: unknown[],
+  arg?: string,
+): DashboardBindingResult {
+  switch (op) {
+    case "sum":
+    case "avg":
+    case "min":
+    case "max": {
+      const nums: number[] = [];
+      for (const value of inputValues) {
+        collectNumbers(value, nums);
+      }
+      if (op === "sum") {
+        return { value: nums.reduce((total, n) => total + n, 0) };
+      }
+      if (nums.length === 0) {
+        return { value: null };
+      }
+      if (op === "avg") {
+        return { value: nums.reduce((total, n) => total + n, 0) / nums.length };
+      }
+      return { value: op === "min" ? Math.min(...nums) : Math.max(...nums) };
+    }
+    case "count":
+      return { value: inputValues.reduce((total: number, v) => total + countElements(v), 0) };
+    case "last":
+      return { value: inputValues.length ? inputValues[inputValues.length - 1] : null };
+    case "pick":
+      return { value: applyPointer(inputValues[0], arg) };
+    case "format":
+      return { value: formatComputed(arg ?? "", inputValues) };
+    default:
+      return { error: `Unknown computed op: ${op}` };
+  }
+}
+
+/**
+ * Subscribe a `stream` binding to its allowlisted gateway broadcast channel. Each
+ * matching event frame pushes `applyPointer(payload, pointer)` to `onValue`; the
+ * returned fn unsubscribes (call on unmount). This NEVER opens a socket — it
+ * multiplexes over the Control UI's existing gateway WebSocket via
+ * `client.addEventListener`. A missing client or a non-allowlisted event id
+ * subscribes to nothing (defense-in-depth over the write-time schema gate), so a
+ * stream binding can never listen on an arbitrary channel.
+ */
+export function subscribeToStreamBinding(
+  client: GatewayBrowserClient | null,
+  binding: DashboardBinding,
+  onValue: (result: DashboardBindingResult) => void,
+): () => void {
+  const event = binding.event;
+  if (!client || !event || !isStreamEventAllowed(event)) {
+    return () => {};
+  }
+  return client.addEventListener((evt: GatewayEventFrame) => {
+    if (evt.event !== event) {
+      return;
+    }
+    try {
+      onValue({ value: applyPointer(evt.payload, binding.pointer) });
+    } catch (err) {
+      onValue({ error: formatError(err) });
+    }
+  });
 }
 
 export { dashboardAgentProvenance };

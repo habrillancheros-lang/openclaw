@@ -45,9 +45,11 @@ import {
   resolveActiveSlug,
   registerActiveDrag,
   resolveBinding,
+  resolveComputedBinding,
   setWidgetCollapsed,
   startBindingPolling,
   subscribeToDashboardEvents,
+  subscribeToStreamBinding,
   updateWidgetTitle,
   visibleTabs,
   type DashboardBindingResult,
@@ -91,6 +93,14 @@ type DashboardViewState = {
   bindingResults: Map<string, DashboardBindingResult>;
   bindingLoads: Set<string>;
   bindingVersion: number;
+  /**
+   * Live `stream`-binding subscriptions keyed by widgetId. Reconciled against the
+   * active tab by `workspaceVersion` (NOT the poll counter — a poll tick must never
+   * churn a live subscription), torn down on tab-leave/disconnect/stop.
+   */
+  streamSubs: Map<string, StreamSubscription>;
+  /** Last value pushed by each stream subscription; survives poll-tick cache clears. */
+  streamValues: Map<string, DashboardBindingResult>;
   /** Loaded custom-widget manifests keyed by widget name; survives doc changes. */
   manifestCache: Map<string, WidgetManifestView>;
   manifestLoads: Set<string>;
@@ -104,6 +114,14 @@ type DashboardViewState = {
   dialog: DashboardDialogState | null;
   /** First-visit onboarding banner dismissed this session (#5); mirrors localStorage. */
   onboardingDismissed: boolean;
+};
+
+/** Bookkeeping for one live `stream`-binding subscription (see DashboardViewState). */
+type StreamSubscription = {
+  workspaceVersion: number;
+  event: string;
+  pointer?: string;
+  unsubscribe: () => void;
 };
 
 /** localStorage flag so the first-visit onboarding banner (#5) stays dismissed across reloads. */
@@ -201,9 +219,22 @@ function syncMenuDismiss(
   dashboardMenuDismiss.set(host, { onPointerDown, onKeyDown });
 }
 
-/** View-level teardown: drop any menu-dismiss listeners. Called from the controller's stop. */
+/** View-level teardown: drop menu-dismiss listeners + live stream subscriptions. */
 export function stopDashboardView(host: object): void {
   teardownMenuDismiss(host);
+  teardownStreamSubscriptions(host);
+}
+
+/** Unsubscribe every live `stream` binding for `host` (tab-leave / disconnect / stop). */
+function teardownStreamSubscriptions(host: object): void {
+  const viewState = dashboardViewStates.get(host);
+  if (!viewState) {
+    return;
+  }
+  for (const sub of viewState.streamSubs.values()) {
+    sub.unsubscribe();
+  }
+  viewState.streamSubs.clear();
 }
 
 function getViewState(host: object): DashboardViewState {
@@ -215,6 +246,8 @@ function getViewState(host: object): DashboardViewState {
       bindingResults: new Map(),
       bindingLoads: new Set(),
       bindingVersion: -1,
+      streamSubs: new Map(),
+      streamValues: new Map(),
       manifestCache: new Map(),
       manifestLoads: new Set(),
       dataVersion: 0,
@@ -273,6 +306,94 @@ function bindingCacheKey(workspace: DashboardWorkspace, viewState: DashboardView
   return workspace.workspaceVersion * 1_000_003 + viewState.dataVersion;
 }
 
+/**
+ * Reconcile live `stream`-binding subscriptions against the active tab's widgets.
+ * Keyed by `workspaceVersion` so a poll tick never churns subscriptions; a doc
+ * change (or an event/pointer change) re-subscribes. A null client (disconnect)
+ * tears every subscription down. Each pushed value lands in both `streamValues`
+ * (survives poll-tick cache clears) and `bindingResults` (the render cache).
+ */
+function reconcileStreamSubscriptions(
+  viewState: DashboardViewState,
+  client: GatewayBrowserClient | null,
+  workspace: DashboardWorkspace,
+  tab: DashboardTab,
+  requestUpdate: (() => void) | null,
+): void {
+  if (!client) {
+    for (const sub of viewState.streamSubs.values()) {
+      sub.unsubscribe();
+    }
+    viewState.streamSubs.clear();
+    return;
+  }
+  const wanted = new Map<string, DashboardBinding>();
+  for (const widget of tab.widgets) {
+    const binding = primaryBinding(widget);
+    if (binding?.source === "stream" && binding.event) {
+      wanted.set(widget.id, binding);
+    }
+  }
+  // Drop subscriptions no longer wanted, or whose channel/doc-version changed.
+  for (const [widgetId, sub] of viewState.streamSubs) {
+    const binding = wanted.get(widgetId);
+    if (
+      !binding ||
+      sub.workspaceVersion !== workspace.workspaceVersion ||
+      sub.event !== binding.event ||
+      sub.pointer !== binding.pointer
+    ) {
+      sub.unsubscribe();
+      viewState.streamSubs.delete(widgetId);
+      viewState.streamValues.delete(widgetId);
+    }
+  }
+  // Establish subscriptions for newly-wanted stream widgets.
+  for (const [widgetId, binding] of wanted) {
+    if (viewState.streamSubs.has(widgetId)) {
+      continue;
+    }
+    const unsubscribe = subscribeToStreamBinding(client, binding, (result) => {
+      viewState.streamValues.set(widgetId, result);
+      viewState.bindingResults.set(widgetId, result);
+      requestUpdate?.();
+    });
+    viewState.streamSubs.set(widgetId, {
+      workspaceVersion: workspace.workspaceVersion,
+      event: binding.event as string,
+      ...(binding.pointer !== undefined ? { pointer: binding.pointer } : {}),
+      unsubscribe,
+    });
+  }
+}
+
+/**
+ * Resolve a `computed` primary binding from its sibling `inputs`: resolve each
+ * named input (leaf bindings only — the schema forbids computed→computed) then
+ * derive the value via the whitelisted op. Stream inputs are not one-shot
+ * resolvable and surface an error (computed reads settled values, not live pushes).
+ */
+async function resolveComputedForWidget(
+  client: GatewayBrowserClient | null,
+  widget: DashboardWidget,
+  binding: DashboardBinding,
+): Promise<DashboardBindingResult> {
+  const siblings = widget.bindings ?? {};
+  const values: unknown[] = [];
+  for (const name of binding.inputs ?? []) {
+    const input = siblings[name];
+    if (!input) {
+      return { error: `Computed input not found: ${name}` };
+    }
+    const result = await resolveBinding(client, input);
+    if ("error" in result) {
+      return { error: result.error };
+    }
+    values.push(result.value);
+  }
+  return resolveComputedBinding(binding.op ?? "", values, binding.arg);
+}
+
 /** Kick off binding resolution for widgets on the active tab; cache per version. */
 function ensureBindings(
   viewState: DashboardViewState,
@@ -287,6 +408,9 @@ function ensureBindings(
     viewState.bindingLoads.clear();
     viewState.bindingVersion = key;
   }
+  // Live stream subscriptions are managed out-of-band from the poll cache above.
+  reconcileStreamSubscriptions(viewState, client, workspace, tab, requestUpdate);
+
   for (const widget of tab.widgets) {
     const binding = primaryBinding(widget);
     if (
@@ -296,8 +420,21 @@ function ensureBindings(
     ) {
       continue;
     }
+    if (binding.source === "stream") {
+      // Push-driven: seed the render cache with the last streamed value (if any);
+      // the subscription reconciled above refreshes it on each pushed event.
+      const streamed = viewState.streamValues.get(widget.id);
+      if (streamed) {
+        viewState.bindingResults.set(widget.id, streamed);
+      }
+      continue;
+    }
     viewState.bindingLoads.add(widget.id);
-    void resolveBinding(client, binding).then((result) => {
+    const pending =
+      binding.source === "computed"
+        ? resolveComputedForWidget(client, widget, binding)
+        : resolveBinding(client, binding);
+    void pending.then((result) => {
       viewState.bindingResults.set(widget.id, result);
       viewState.bindingLoads.delete(widget.id);
       requestUpdate?.();
