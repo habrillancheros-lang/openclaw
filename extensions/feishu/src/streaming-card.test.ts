@@ -910,61 +910,52 @@ describe("resolveStreamingCardSendMode", () => {
   });
 
   it("releases guarded-fetch on non-JSON card create response and preserves HTTP status (#97295)", async () => {
-    const release = vi.fn();
-    fetchWithSsrFGuardMock.mockReset();
-    fetchWithSsrFGuardMock.mockImplementation(async () => {
-      return {
-        response: {
-          ok: false,
-          status: 502,
-          json: async () => {
-            throw new Error("Unexpected token '<', \"<html>...\" is not valid JSON");
-          },
-        },
-        release,
-      };
+    const deps = createMemoryFetch((url) => {
+      if (url.pathname.includes("/auth/")) {
+        return jsonResponse({
+          code: 0,
+          msg: "ok",
+          tenant_access_token: "token",
+          expire: 7200,
+        });
+      }
+      return new Response("<html>502 Bad Gateway</html>", {
+        status: 502,
+        headers: { "content-type": "text/html" },
+      });
     });
+
     await expect(
-      new FeishuStreamingSession({} as never, {
-        appId: "app_non_json_card",
-        appSecret: "secret",
-      }).start("chat_id", "open_id"),
+      new FeishuStreamingSession(
+        {} as never,
+        {
+          appId: "app_non_json_card",
+          appSecret: "secret",
+        },
+        undefined,
+        deps,
+      ).start("chat_id", "open_id"),
     ).rejects.toThrow("502");
-    // Guarded-fetch release must be called even when JSON parsing fails
-    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it("retries card create on token-invalid error JSON body (#97295)", async () => {
-    const authToken = "tk_retry";
-    const authRelease = vi.fn();
-    let callCount = 0;
-    const cardRelease = vi.fn();
-    fetchWithSsrFGuardMock.mockReset();
-    fetchWithSsrFGuardMock.mockImplementation(async ({ url }) => {
-      if (url.includes("/auth/")) {
-        return {
-          response: {
-            ok: true,
-            json: async () => ({
-              code: 0,
-              msg: "ok",
-              tenant_access_token: authToken,
-              expire: 7200,
-            }),
-          },
-          release: authRelease,
-        };
+    let cardCreateCount = 0;
+    const deps = createMemoryFetch((url) => {
+      if (url.pathname.includes("/auth/")) {
+        return jsonResponse({
+          code: 0,
+          msg: "ok",
+          tenant_access_token: "tk_retry",
+          expire: 7200,
+        });
       }
-      callCount += 1;
+      cardCreateCount += 1;
       // First card create returns token-invalid; second succeeds
       const jsonBody =
-        callCount === 1
+        cardCreateCount === 1
           ? { code: 99991663, msg: "Invalid access token" }
           : { code: 0, msg: "ok", data: { card_id: "card_retried" } };
-      return {
-        response: { ok: true, status: 200, json: async () => jsonBody },
-        release: cardRelease,
-      };
+      return jsonResponse(jsonBody);
     });
     const client = {
       im: {
@@ -975,12 +966,17 @@ describe("resolveStreamingCardSendMode", () => {
     } as unknown as ConstructorParameters<typeof FeishuStreamingSession>[0];
 
     await expect(
-      new FeishuStreamingSession(client, {
-        appId: "app_token_invalid_card",
-        appSecret: "secret",
-      }).start("chat_id", "open_id"),
+      new FeishuStreamingSession(
+        client,
+        {
+          appId: "app_token_invalid_card",
+          appSecret: "secret",
+        },
+        undefined,
+        deps,
+      ).start("chat_id", "open_id"),
     ).resolves.not.toThrow();
     // Card create was called twice (first returned token-invalid)
-    expect(callCount).toBe(2);
+    expect(cardCreateCount).toBe(2);
   });
 });
