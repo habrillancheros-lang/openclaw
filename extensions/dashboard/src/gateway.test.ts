@@ -86,15 +86,47 @@ describe("dashboard gateway methods", () => {
       "dashboard.workspace.replace",
       "dashboard.workspace.undo",
       "dashboard.data.read",
+      "dashboard.presence.ping",
     ]);
     expect(methods.get("dashboard.workspace.get")?.opts).toEqual({ scope: "operator.read" });
     expect(methods.get("dashboard.data.read")?.opts).toEqual({ scope: "operator.read" });
+    // Presence is a read-scope method — it must never grant a new write privilege.
+    expect(methods.get("dashboard.presence.ping")?.opts).toEqual({ scope: "operator.read" });
+    const readMethods = new Set([
+      "dashboard.workspace.get",
+      "dashboard.data.read",
+      "dashboard.presence.ping",
+    ]);
     for (const [name, method] of methods) {
-      if (name === "dashboard.workspace.get" || name === "dashboard.data.read") {
+      if (readMethods.has(name)) {
         continue;
       }
       expect(method.opts).toEqual({ scope: "operator.write" });
     }
+  });
+
+  it("presence.ping broadcasts identity + tab only, with no state (#101153)", async () => {
+    await withTempStateDir(async (stateDir) => {
+      const { api, methods } = createApi();
+      registerDashboardGatewayMethods({ api, store: new DashboardStore({ stateDir }) });
+      const broadcast = vi.fn();
+
+      const ping = await callMethodAs(
+        methods.get("dashboard.presence.ping")!,
+        "device-a",
+        { tabSlug: "ops" },
+        broadcast,
+      );
+
+      expect(ping.response?.[0]).toBe(true);
+      expect(broadcast).toHaveBeenCalledTimes(1);
+      const [event, payload] = broadcast.mock.calls[0]!;
+      expect(event).toBe("plugin.dashboard.presence");
+      // Payload keys are EXACTLY operator/tabSlug/at — no doc/widgets/state leak.
+      expect(Object.keys(payload as object).sort()).toEqual(["at", "operator", "tabSlug"]);
+      expect(payload).toMatchObject({ operator: "device:device-a", tabSlug: "ops" });
+      expect(typeof (payload as { at: unknown }).at).toBe("number");
+    });
   });
 
   it("returns the workspace without broadcasting and broadcasts successful writes", async () => {

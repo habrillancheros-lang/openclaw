@@ -713,6 +713,8 @@ export const de: TranslationMap = {
       groupAgent: "{agent}",
       collapseGroup: "Collapse {group} tabs",
       expandGroup: "Expand {group} tabs",
+      presence: "{count} viewing",
+      private: "Private — only you can see this tab",
     },
     error: {
       title: "Ihre Arbeitsbereiche konnten nicht geladen werden",

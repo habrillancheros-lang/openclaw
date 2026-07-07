@@ -1,7 +1,7 @@
 import { render } from "lit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { getDashboardState } from "../../lib/dashboard/index.ts";
+import { clearPresence, getDashboardState, recordPresence } from "../../lib/dashboard/index.ts";
 import { stopDashboard } from "./dashboard-controller.ts";
 import {
   navigateToWorkspaceTab,
@@ -125,6 +125,52 @@ describe("renderDashboard", () => {
     state.actionError = "move failed";
     const container = renderView(host);
     expect(container.querySelector(".dashboard__toast")?.textContent).toContain("move failed");
+  });
+
+  it("renders a presence indicator when another operator views a tab (#101153)", () => {
+    const host = {};
+    clearPresence(host);
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = doc;
+    state.activeSlug = "main";
+    // Another operator is viewing the "main" tab.
+    recordPresence(host, { operator: "device:other", tabSlug: "main", at: Date.now() });
+    const container = renderView(host);
+    const mainTab = container.querySelector('[data-ws="main"]');
+    expect(mainTab?.querySelector('[data-test-id="dashboard-tab-presence"]')).not.toBeNull();
+    // A tab nobody else is viewing shows no presence chrome.
+    const emptyTab = container.querySelector('[data-ws="empty"]');
+    expect(emptyTab?.querySelector('[data-test-id="dashboard-tab-presence"]')).toBeNull();
+    clearPresence(host);
+  });
+
+  it("marks an owner-visible private tab with a lock (#101152)", () => {
+    const host = {};
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = {
+      schemaVersion: 1,
+      workspaceVersion: 1,
+      tabs: [
+        { slug: "team", title: "Team", hidden: false, widgets: [] },
+        { slug: "mine", title: "Mine", hidden: false, visibility: "private", widgets: [] },
+      ],
+      widgetsRegistry: {},
+      prefs: { tabOrder: ["team", "mine"] },
+    } as never;
+    state.activeSlug = "team";
+    const container = renderView(host);
+    expect(
+      container
+        .querySelector('[data-ws="mine"]')
+        ?.querySelector('[data-test-id="dashboard-tab-private"]'),
+    ).not.toBeNull();
+    expect(
+      container
+        .querySelector('[data-ws="team"]')
+        ?.querySelector('[data-test-id="dashboard-tab-private"]'),
+    ).toBeNull();
   });
 
   it("groups tabs by agent and folds a group away on collapse (#101151)", () => {

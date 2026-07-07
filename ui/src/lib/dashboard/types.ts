@@ -46,12 +46,17 @@ export type DashboardWidget = {
   props?: Record<string, unknown>;
 };
 
+/** Tab visibility (#101152); server-enforced. Absent === shared. */
+export type DashboardTabVisibility = "shared" | "private";
+
 export type DashboardTab = {
   slug: string;
   title: string;
   icon?: string;
   hidden: boolean;
   createdBy?: DashboardCreatedBy;
+  /** A `private` tab is only served to its owner; the UI marks it with a lock. */
+  visibility?: DashboardTabVisibility;
   widgets: DashboardWidget[];
 };
 

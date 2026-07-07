@@ -48,6 +48,15 @@ function resolveOperatorIdentity(client: GatewayMethodClient | undefined): strin
   return null;
 }
 
+/**
+ * Display/dedup identity for presence (#101153). Prefers the same device id used
+ * for private-tab scoping, then the coarse client product id, then a generic
+ * label. This is NOT an authorization identity and carries no state.
+ */
+function resolvePresenceOperator(client: GatewayMethodClient | undefined): string {
+  return resolveOperatorIdentity(client) ?? client?.connect?.client?.id ?? "operator";
+}
+
 function readOptionalVisibility(record: Record<string, unknown>): "shared" | "private" | undefined {
   const value = record.visibility;
   if (value === undefined) {
@@ -808,6 +817,28 @@ export function registerDashboardGatewayMethods(options: DashboardGatewayMethodO
         });
       } catch (error) {
         respondError(respond, error);
+      }
+    },
+    { scope: READ_SCOPE },
+  );
+
+  api.registerGatewayMethod(
+    "dashboard.presence.ping",
+    (opts) => {
+      try {
+        const params = readParams(opts.params, ["tabSlug"]);
+        const tabSlug = readSlug(params, "tabSlug");
+        // Ephemeral presence (#101153): identity + tab only. Broadcast to every
+        // client, NEVER persisted, and NEVER carrying document/state. Registered
+        // under the read scope — presence adds no new write privilege.
+        opts.context.broadcast("plugin.dashboard.presence", {
+          operator: resolvePresenceOperator(opts.client),
+          tabSlug,
+          at: Date.now(),
+        });
+        opts.respond(true, { ok: true });
+      } catch (error) {
+        respondError(opts.respond, error);
       }
     },
     { scope: READ_SCOPE },

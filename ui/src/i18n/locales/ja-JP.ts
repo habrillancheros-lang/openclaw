@@ -714,6 +714,8 @@ export const ja_JP: TranslationMap = {
       groupAgent: "{agent}",
       collapseGroup: "Collapse {group} tabs",
       expandGroup: "Expand {group} tabs",
+      presence: "{count} viewing",
+      private: "Private — only you can see this tab",
     },
     error: {
       title: "ワークスペースを読み込めませんでした",

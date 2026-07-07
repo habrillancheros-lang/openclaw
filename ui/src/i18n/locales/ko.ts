@@ -707,6 +707,8 @@ export const ko: TranslationMap = {
       groupAgent: "{agent}",
       collapseGroup: "Collapse {group} tabs",
       expandGroup: "Expand {group} tabs",
+      presence: "{count} viewing",
+      private: "Private — only you can see this tab",
     },
     error: {
       title: "워크스페이스를 불러올 수 없습니다",

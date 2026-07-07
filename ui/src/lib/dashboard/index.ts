@@ -20,6 +20,9 @@ import {
 } from "./types.ts";
 
 const CHANGED_EVENT = "plugin.dashboard.changed";
+const PRESENCE_EVENT = "plugin.dashboard.presence";
+/** Presence pings older than this window are treated as stale and dropped (#101153). */
+export const DASHBOARD_PRESENCE_TTL_MS = 30_000;
 
 export type DashboardUiState = {
   loading: boolean;
@@ -42,6 +45,104 @@ type DashboardHost = object;
 const dashboardStates = new WeakMap<DashboardHost, DashboardUiState>();
 const dashboardEventUnsubscribers = new WeakMap<DashboardHost, () => void>();
 const dashboardEventClients = new WeakMap<DashboardHost, GatewayBrowserClient>();
+
+// --- Multi-operator presence (#101153) --------------------------------------
+// Ephemeral, in-memory only: presence is derived from `plugin.dashboard.presence`
+// broadcasts and is NEVER persisted. Each entry is one operator's latest ping.
+
+/** Presence ping payload (#101153): identity + tab only, never document/state. */
+export type DashboardPresenceEvent = { operator: string; tabSlug: string; at: number };
+
+type PresenceState = {
+  /** Latest ping per operator identity. */
+  entries: Map<string, { tabSlug: string; at: number }>;
+  /** This client's own operator id, learned from its first self-ping echo. */
+  self: string | null;
+  /** Slug of an outstanding self-ping awaiting its echo, or null. */
+  pendingSelfSlug: string | null;
+};
+
+const dashboardPresence = new WeakMap<DashboardHost, PresenceState>();
+
+function getPresenceState(host: DashboardHost): PresenceState {
+  let state = dashboardPresence.get(host);
+  if (!state) {
+    state = { entries: new Map(), self: null, pendingSelfSlug: null };
+    dashboardPresence.set(host, state);
+  }
+  return state;
+}
+
+function prunePresence(state: PresenceState, now: number): void {
+  for (const [operator, entry] of state.entries) {
+    if (entry.at + DASHBOARD_PRESENCE_TTL_MS <= now) {
+      state.entries.delete(operator);
+    }
+  }
+}
+
+/**
+ * Fold a presence ping into the per-host map (#101153). The first echo of this
+ * client's own ping (matching `pendingSelfSlug`) is remembered as `self` so the
+ * operator is never shown as "viewing" their own tab.
+ */
+export function recordPresence(
+  host: DashboardHost,
+  event: DashboardPresenceEvent,
+  now: number = Date.now(),
+): void {
+  const state = getPresenceState(host);
+  prunePresence(state, now);
+  if (state.self === null && state.pendingSelfSlug === event.tabSlug) {
+    state.self = event.operator;
+    state.pendingSelfSlug = null;
+  }
+  state.entries.set(event.operator, { tabSlug: event.tabSlug, at: event.at });
+}
+
+/** Operator ids (excluding self, excluding stale) viewing `tabSlug`, freshest first. */
+export function presenceForTab(
+  host: DashboardHost,
+  tabSlug: string,
+  now: number = Date.now(),
+): string[] {
+  const state = dashboardPresence.get(host);
+  if (!state) {
+    return [];
+  }
+  prunePresence(state, now);
+  return [...state.entries.entries()]
+    .filter(([operator, entry]) => entry.tabSlug === tabSlug && operator !== state.self)
+    .sort((a, b) => b[1].at - a[1].at)
+    .map(([operator]) => operator);
+}
+
+/** Drop all presence for a host (full teardown). */
+export function clearPresence(host: DashboardHost): void {
+  dashboardPresence.delete(host);
+}
+
+/**
+ * Announce that this client is viewing `tabSlug` (#101153). Fire-and-forget: a
+ * failed heartbeat is not a product error. The identity in the resulting
+ * broadcast is resolved server-side.
+ */
+export function pingPresence(
+  host: DashboardHost,
+  client: GatewayBrowserClient | null,
+  tabSlug: string,
+): void {
+  if (!client) {
+    return;
+  }
+  const state = getPresenceState(host);
+  if (state.self === null) {
+    state.pendingSelfSlug = tabSlug;
+  }
+  void client.request("dashboard.presence.ping", { tabSlug }).catch(() => {
+    // Best-effort presence heartbeat.
+  });
+}
 // Per-host data-refresh polling: a single interval per host that fires the view's
 // tick (re-resolve data-widget bindings) only while the document is visible.
 const dashboardPollTimers = new WeakMap<DashboardHost, ReturnType<typeof setInterval>>();
@@ -195,6 +296,7 @@ function normalizeTab(value: unknown): DashboardTab | null {
     widgets,
     ...(typeof value.icon === "string" ? { icon: value.icon } : {}),
     ...(typeof value.createdBy === "string" ? { createdBy: value.createdBy } : {}),
+    ...(value.visibility === "private" ? { visibility: "private" as const } : {}),
   };
 }
 
@@ -429,6 +531,18 @@ export function subscribeToDashboardEvents(
   }
   stopDashboardEvents(host);
   const unsubscribe = client.addEventListener((evt: GatewayEventFrame) => {
+    if (evt.event === PRESENCE_EVENT) {
+      // Ephemeral presence (#101153): fold identity+tab into the in-memory map
+      // and re-render the indicators. Never touches the workspace doc.
+      const presence = isRecord(evt.payload) ? evt.payload : undefined;
+      const operator = readString(presence?.operator);
+      const tabSlug = readString(presence?.tabSlug);
+      if (operator && tabSlug) {
+        recordPresence(host, { operator, tabSlug, at: readNumber(presence?.at, Date.now()) });
+        notify(state);
+      }
+      return;
+    }
     if (evt.event !== CHANGED_EVENT) {
       return;
     }
@@ -499,6 +613,7 @@ export function stopDashboard(host: DashboardHost): void {
   cancelActiveDrag(host);
   stopDashboardEvents(host);
   stopBindingPolling(host);
+  clearPresence(host);
 }
 
 function replaceWidget(

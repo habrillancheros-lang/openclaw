@@ -42,6 +42,8 @@ import {
   moveWidget,
   moveWidgetToTab,
   orderedTabs,
+  pingPresence,
+  presenceForTab,
   removeWidgetFromTab,
   resolveActiveSlug,
   registerActiveDrag,
@@ -107,6 +109,8 @@ type DashboardViewState = {
   onboardingDismissed: boolean;
   /** Collapsed per-agent tab groups (#101151), keyed by group key. Transient. */
   collapsedTabGroups: Set<string>;
+  /** Last tab slug a presence heartbeat was sent for (#101153); dedupes pings. */
+  lastPresenceSlug: string | null;
 };
 
 /** localStorage flag so the first-visit onboarding banner (#5) stays dismissed across reloads. */
@@ -224,6 +228,7 @@ function getViewState(host: object): DashboardViewState {
       dialog: null,
       onboardingDismissed: isOnboardingDismissed(),
       collapsedTabGroups: new Set(),
+      lastPresenceSlug: null,
     };
     dashboardViewStates.set(host, state);
   }
@@ -399,8 +404,47 @@ function renderOnboardingBanner(
   `;
 }
 
+/** Inline lock glyph for the private-tab marker (#101152); icons.ts has no lock. */
+function lockGlyph(): TemplateResult {
+  return html`<svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+  </svg>`;
+}
+
+/**
+ * "Who's viewing this tab" indicator (#101153): a live dot plus a count when
+ * more than one other operator is present. Rendered only when someone else is
+ * viewing — a solo operator sees no presence chrome.
+ */
+function renderTabPresence(viewers: number): TemplateResult | typeof nothing {
+  if (viewers <= 0) {
+    return nothing;
+  }
+  const label = t("dashboard.tabs.presence", { count: String(viewers) });
+  return html`
+    <span
+      class="dashboard-tab__presence"
+      data-test-id="dashboard-tab-presence"
+      title=${label}
+      aria-label=${label}
+    >
+      <span class="dashboard-tab__presence-dot" aria-hidden="true"></span>
+      ${viewers > 1 ? html`<span class="dashboard-tab__presence-count">${viewers}</span>` : nothing}
+    </span>
+  `;
+}
+
 /** One tab button in the strip. */
-function renderTabButton(tab: DashboardTab, active: boolean): TemplateResult {
+function renderTabButton(tab: DashboardTab, active: boolean, viewers = 0): TemplateResult {
   return html`
     <button
       class="dashboard-tab ${active ? "dashboard-tab--active" : ""}"
@@ -417,6 +461,16 @@ function renderTabButton(tab: DashboardTab, active: boolean): TemplateResult {
           >`
         : nothing}
       <span class="dashboard-tab__label">${tab.title}</span>
+      ${tab.visibility === "private"
+        ? html`<span
+            class="dashboard-tab__private"
+            data-test-id="dashboard-tab-private"
+            title=${t("dashboard.tabs.private")}
+            aria-label=${t("dashboard.tabs.private")}
+            >${lockGlyph()}</span
+          >`
+        : nothing}
+      ${renderTabPresence(viewers)}
     </button>
   `;
 }
@@ -436,6 +490,7 @@ function tabGroupLabel(group: ReturnType<typeof groupTabsByActor>[number]): stri
  * group chrome, preserving the single-workspace UX.
  */
 function renderTabStrip(
+  host: object,
   state: DashboardUiState,
   viewState: DashboardViewState,
   workspace: DashboardWorkspace,
@@ -445,6 +500,7 @@ function renderTabStrip(
   const groups = groupTabsByActor(tabs);
   const hidden = hiddenTabs(workspace);
   const grouped = groups.length > 1;
+  const viewersOf = (slug: string): number => presenceForTab(host, slug).length;
   return html`
     <nav class="dashboard-tabs" role="tablist" aria-label=${t("dashboard.tabs.label")}>
       ${grouped
@@ -483,11 +539,15 @@ function renderTabStrip(
                 </button>
                 ${collapsed
                   ? nothing
-                  : group.tabs.map((tab) => renderTabButton(tab, tab.slug === state.activeSlug))}
+                  : group.tabs.map((tab) =>
+                      renderTabButton(tab, tab.slug === state.activeSlug, viewersOf(tab.slug)),
+                    )}
               </div>
             `;
           })
-        : tabs.map((tab) => renderTabButton(tab, tab.slug === state.activeSlug))}
+        : tabs.map((tab) =>
+            renderTabButton(tab, tab.slug === state.activeSlug, viewersOf(tab.slug)),
+          )}
       ${hidden.length > 0
         ? html`
             <details
@@ -922,6 +982,11 @@ export function renderDashboard(props: DashboardProps): TemplateResult {
   // tab-leave/disconnect (logbook's stop discipline — no orphan timers).
   startBindingPolling(props.host, active ? props.client : null, () => {
     bumpDashboardDataVersion(props.host);
+    // Presence heartbeat (#101153): re-announce the tab in view each tick so a
+    // still-present operator doesn't age out of others' indicators.
+    if (active && state.activeSlug) {
+      pingPresence(props.host, props.client, state.activeSlug);
+    }
     props.onRequestUpdate?.();
   });
   if (active && !state.loaded && !state.loading && !state.error) {
@@ -931,6 +996,13 @@ export function renderDashboard(props: DashboardProps): TemplateResult {
   // Deep-link: a changed `?ws=` re-points the active tab without a refetch.
   if (state.workspace && requestedSlug && requestedSlug !== state.activeSlug) {
     state.activeSlug = resolveActiveSlug(state.workspace, requestedSlug);
+  }
+
+  // Announce the tab in view once per activation (#101153); the poll tick keeps
+  // the heartbeat alive thereafter.
+  if (active && state.activeSlug && viewState.lastPresenceSlug !== state.activeSlug) {
+    viewState.lastPresenceSlug = state.activeSlug;
+    pingPresence(props.host, props.client, state.activeSlug);
   }
 
   return html`
@@ -994,7 +1066,7 @@ function renderBody(
   return html`
     ${renderWorkspacesHeader(tab)}
     ${renderOnboardingBanner(viewState, () => props.onRequestUpdate?.())}
-    ${renderTabStrip(state, viewState, workspace, () => props.onRequestUpdate?.())}
+    ${renderTabStrip(props.host, state, viewState, workspace, () => props.onRequestUpdate?.())}
     ${renderGrid(props, state, viewState, workspace, tab)}
   `;
 }

@@ -713,6 +713,8 @@ export const it: TranslationMap = {
       groupAgent: "{agent}",
       collapseGroup: "Collapse {group} tabs",
       expandGroup: "Expand {group} tabs",
+      presence: "{count} viewing",
+      private: "Private — only you can see this tab",
     },
     error: {
       title: "Impossibile caricare le aree di lavoro",

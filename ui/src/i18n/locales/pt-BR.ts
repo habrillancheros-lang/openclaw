@@ -709,6 +709,8 @@ export const pt_BR: TranslationMap = {
       groupAgent: "{agent}",
       collapseGroup: "Collapse {group} tabs",
       expandGroup: "Expand {group} tabs",
+      presence: "{count} viewing",
+      private: "Private — only you can see this tab",
     },
     error: {
       title: "Não foi possível carregar seus espaços de trabalho",

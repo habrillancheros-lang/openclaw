@@ -4,12 +4,17 @@ import {
   applyPointer,
   cancelActiveDrag,
   clearActiveDrag,
+  clearPresence,
   DASHBOARD_POLL_INTERVAL_MS,
+  DASHBOARD_PRESENCE_TTL_MS,
   getDashboardState,
   groupTabsByActor,
   hiddenTabs,
   hideWidget,
   loadWorkspace,
+  pingPresence,
+  presenceForTab,
+  recordPresence,
   moveWidget,
   moveWidgetToTab,
   normalizeWorkspace,
@@ -519,6 +524,62 @@ describe("data-refresh polling", () => {
   it("exposes a sane default interval within the spec window", () => {
     expect(DASHBOARD_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(30_000);
     expect(DASHBOARD_POLL_INTERVAL_MS).toBeLessThanOrEqual(60_000);
+  });
+});
+
+describe("presence (#101153)", () => {
+  const t0 = 100_000;
+
+  it("records a ping and lists operators viewing a tab, freshest first", () => {
+    const host = {};
+    clearPresence(host);
+    recordPresence(host, { operator: "device:a", tabSlug: "ops", at: t0 }, t0);
+    recordPresence(host, { operator: "device:b", tabSlug: "ops", at: t0 + 10 }, t0 + 10);
+    recordPresence(host, { operator: "device:c", tabSlug: "other", at: t0 + 10 }, t0 + 10);
+    expect(presenceForTab(host, "ops", t0 + 20)).toEqual(["device:b", "device:a"]);
+    expect(presenceForTab(host, "other", t0 + 20)).toEqual(["device:c"]);
+  });
+
+  it("drops stale pings past the TTL", () => {
+    const host = {};
+    clearPresence(host);
+    recordPresence(host, { operator: "device:a", tabSlug: "ops", at: t0 }, t0);
+    expect(presenceForTab(host, "ops", t0 + DASHBOARD_PRESENCE_TTL_MS + 1)).toEqual([]);
+  });
+
+  it("excludes this client's own echo from the indicators", async () => {
+    const host = {};
+    clearPresence(host);
+    const request = vi.fn(async () => ({}));
+    const client = mockClient({ request: request as never });
+    pingPresence(host, client, "ops");
+    expect(request).toHaveBeenCalledWith("dashboard.presence.ping", { tabSlug: "ops" });
+    // The server echoes our own ping back to us as device:self — it must not show.
+    recordPresence(host, { operator: "device:self", tabSlug: "ops", at: t0 }, t0);
+    recordPresence(host, { operator: "device:other", tabSlug: "ops", at: t0 + 100 }, t0 + 100);
+    expect(presenceForTab(host, "ops", t0 + 200)).toEqual(["device:other"]);
+  });
+
+  it("folds a presence broadcast in via subscribeToDashboardEvents (id+tab only)", () => {
+    const host = {};
+    clearPresence(host);
+    const state = getDashboardState(host);
+    const requestUpdate = vi.fn();
+    state.requestUpdate = requestUpdate;
+    let listener: GatewayEventListener | null = null;
+    const client = mockClient({
+      addEventListener: vi.fn((fn: GatewayEventListener) => {
+        listener = fn;
+        return () => {};
+      }) as never,
+    });
+    subscribeToDashboardEvents(host, state, client);
+    listener!({
+      event: "plugin.dashboard.presence",
+      payload: { operator: "device:x", tabSlug: "ops", at: 5_000 },
+    } as never);
+    expect(presenceForTab(host, "ops", 6_000)).toEqual(["device:x"]);
+    expect(requestUpdate).toHaveBeenCalled();
   });
 });
 

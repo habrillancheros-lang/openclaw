@@ -73,6 +73,41 @@
   white-space: nowrap;
 }
 
+/* Multi-operator presence indicator (#101153): a live dot + optional count. */
+/* Private-tab lock marker (#101152). */
+.dashboard-tab__private {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 2px;
+  color: var(--text-muted, var(--text));
+}
+
+.dashboard-tab__private svg {
+  width: 12px;
+  height: 12px;
+}
+
+.dashboard-tab__presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-inline-start: 2px;
+}
+
+.dashboard-tab__presence-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.dashboard-tab__presence-count {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-muted, var(--text));
+}
+
 /* Per-agent nesting (#101151): a group wraps a collapse toggle and its tabs. */
 .dashboard-tab-group {
   display: inline-flex;
