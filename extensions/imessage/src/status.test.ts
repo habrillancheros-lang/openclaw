@@ -21,6 +21,15 @@ const getIMessageSetupStatus = createPluginSetupWizardStatus({
 } as never);
 
 const spawnMock = vi.hoisted(() => vi.fn());
+const setupToolsMocks = vi.hoisted(() => ({
+  detectBinary: vi.fn(async () => false),
+  formatDocsLink: vi.fn((path: string) => path),
+}));
+
+vi.mock("openclaw/plugin-sdk/setup-tools", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/setup-tools")>()),
+  ...setupToolsMocks,
+}));
 
 function createMockChildProcess() {
   const child = new EventEmitter() as EventEmitter & {
@@ -182,6 +191,10 @@ describe("createIMessageRpcClient", () => {
 });
 
 describe("imessage setup status", () => {
+  beforeEach(() => {
+    setupToolsMocks.detectBinary.mockClear();
+  });
+
   it("does not inherit configured state from a sibling account", async () => {
     const result = await getIMessageSetupStatus({
       cfg: {
@@ -418,6 +431,39 @@ describe("probeIMessage", () => {
     });
 
     expect(runCommand).toHaveBeenCalledTimes(4);
+  });
+
+  it("propagates imsg's status message when advanced features are unavailable", async () => {
+    const note =
+      "System Integrity Protection (SIP) is enabled.\nAdvanced IMCore features are intentionally disabled.";
+    vi.spyOn(processRuntime, "runCommandWithTimeout")
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          advanced_features: false,
+          v2_ready: false,
+          selectors: {},
+          rpc_methods: ["chats.list"],
+          message: note,
+        }),
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      })
+      .mockResolvedValueOnce({
+        stdout: "send-rich --help",
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      });
+
+    await expect(probeIMessagePrivateApi("imsg-status-message-test", 1000)).resolves.toMatchObject({
+      available: false,
+      statusMessage: note,
+    });
   });
 
   it("fails fast for default local imsg probes on non-mac hosts", async () => {
