@@ -186,7 +186,10 @@ describe("preactivateHeartbeatChannelPlugins", () => {
     });
   });
 
-  it("pre-activates distinct external targets from defaults and per-agent configs", () => {
+  it("skips the default external target when explicit per-agent heartbeats override scheduling", () => {
+    // When any agent has an explicit heartbeat, the scheduler runs only the
+    // per-agent merged configs — it does not schedule defaults as a standalone
+    // target. Preactivation must match that: default "plugin-a" is skipped.
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: {
@@ -202,12 +205,7 @@ describe("preactivateHeartbeatChannelPlugins", () => {
         },
       } as any,
     });
-    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(2);
-    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
-      channel: "plugin-a",
-      cfg: expect.anything(),
-      allowBootstrap: true,
-    });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "plugin-b",
       cfg: expect.anything(),
@@ -265,8 +263,10 @@ describe("preactivateHeartbeatChannelPlugins", () => {
     expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
   });
 
-  it("pre-activates a per-agent external target that inherits to from defaults", () => {
+  it("pre-activates a per-agent target that inherits to from defaults", () => {
     // Per-agent overrides only target; to is inherited from defaults.
+    // The default target itself is not preactivated because the explicit
+    // per-agent heartbeat takes over scheduling.
     preactivateHeartbeatChannelPlugins({
       cfg: {
         agents: {
@@ -282,7 +282,7 @@ describe("preactivateHeartbeatChannelPlugins", () => {
         },
       } as any,
     });
-    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(2);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "agent-plugin",
       cfg: expect.anything(),
@@ -312,6 +312,42 @@ describe("preactivateHeartbeatChannelPlugins", () => {
       heartbeat: { target: "external-channel" },
     });
     expect(mocks.resolveOutboundChannelPlugin).not.toHaveBeenCalled();
+  });
+
+  it("skips the default external target when a per-agent heartbeat overrides it", () => {
+    // Regression: when explicit per-agent heartbeats exist, the scheduler
+    // runs only the per-agent merged configs. The default external target
+    // must not be bootstrapped if no scheduled heartbeat uses it.
+    // Here agent "override-agent" uses heartbeat.config background-channel
+    // while the default "unused-external-plugin" is overridden and unused.
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: {
+            heartbeat: {
+              target: "unused-external-plugin",
+              to: "room:default",
+            },
+          },
+          list: [
+            {
+              id: "override-agent",
+              heartbeat: {
+                target: "background-channel",
+                to: "room:agent",
+              },
+            },
+          ],
+        },
+      } as any,
+    });
+    // Only the per-agent target is preactivated; the unused default is skipped.
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "background-channel",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
   });
 
   it("pre-activates only per-agent targets that override a disabled default", () => {

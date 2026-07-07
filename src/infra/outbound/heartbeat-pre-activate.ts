@@ -47,12 +47,21 @@ export function preactivateHeartbeatChannelPlugins(params: {
   // configs with deliverable external-plugin recipients. Mirrors the
   // scheduling loop in updateConfig which skips agents with interval === 0.
   const defaults = cfg.agents?.defaults?.heartbeat;
-  if (
-    isExternalPluginTarget(defaults?.target) &&
-    resolveHeartbeatIntervalMs(cfg, undefined, defaults) &&
-    defaults?.to?.trim()
-  ) {
-    targets.add(defaults.target);
+  const hasExplicitAgents = (cfg.agents?.list ?? []).some((entry) => Boolean(entry?.heartbeat));
+
+  // When any agent has an explicit heartbeat config, resolveHeartbeatAgents
+  // schedules only those merged per-agent entries — it does not schedule
+  // agents.defaults.heartbeat as a standalone target. Skip the standalone
+  // default target in that case so we don't bootstrap a plugin that no
+  // scheduled heartbeat will use.
+  if (!hasExplicitAgents) {
+    if (
+      isExternalPluginTarget(defaults?.target) &&
+      resolveHeartbeatIntervalMs(cfg, undefined, defaults) &&
+      defaults?.to?.trim()
+    ) {
+      targets.add(defaults.target);
+    }
   }
 
   for (const entry of cfg.agents?.list ?? []) {
