@@ -705,6 +705,11 @@ export const vi: TranslationMap = {
     tabs: {
       label: "Không gian làm việc",
       hidden: "Đã ẩn ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Không thể tải không gian làm việc của bạn",

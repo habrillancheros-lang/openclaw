@@ -702,6 +702,11 @@ export const en: TranslationMap = {
     tabs: {
       label: "Workspaces",
       hidden: "Hidden ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Couldn't load your workspaces",

@@ -703,6 +703,11 @@ export const ar: TranslationMap = {
     tabs: {
       label: "مساحات العمل",
       hidden: "مخفي ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "تعذر تحميل مساحات العمل الخاصة بك",

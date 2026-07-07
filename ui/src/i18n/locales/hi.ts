@@ -703,6 +703,11 @@ export const hi: TranslationMap = {
     tabs: {
       label: "कार्यक्षेत्र",
       hidden: "छिपाए गए ({count})",
+      groupUser: "आप",
+      groupSystem: "सिस्टम",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "आपके कार्यक्षेत्र लोड नहीं किए जा सके",

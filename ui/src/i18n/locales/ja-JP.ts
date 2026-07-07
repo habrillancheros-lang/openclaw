@@ -709,6 +709,11 @@ export const ja_JP: TranslationMap = {
     tabs: {
       label: "ワークスペース",
       hidden: "非表示 ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "ワークスペースを読み込めませんでした",

@@ -708,6 +708,11 @@ export const tr: TranslationMap = {
     tabs: {
       label: "Çalışma Alanları",
       hidden: "Gizli ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Çalışma alanlarınız yüklenemedi",

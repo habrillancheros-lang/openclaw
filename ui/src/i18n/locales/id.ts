@@ -704,6 +704,11 @@ export const id: TranslationMap = {
     tabs: {
       label: "Ruang Kerja",
       hidden: "Tersembunyi ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Tidak dapat memuat ruang kerja Anda",

@@ -708,6 +708,11 @@ export const ru: TranslationMap = {
     tabs: {
       label: "Рабочие области",
       hidden: "Скрытые ({count})",
+      groupUser: "Вы",
+      groupSystem: "Системная",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Не удалось загрузить рабочие области",

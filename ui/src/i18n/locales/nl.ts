@@ -706,6 +706,11 @@ export const nl: TranslationMap = {
     tabs: {
       label: "Werkruimtes",
       hidden: "Verborgen ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Je werkruimtes konden niet worden geladen",

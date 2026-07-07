@@ -706,6 +706,11 @@ export const es: TranslationMap = {
     tabs: {
       label: "Espacios de trabajo",
       hidden: "Ocultos ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "No se pudieron cargar tus espacios de trabajo",

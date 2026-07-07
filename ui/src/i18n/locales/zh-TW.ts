@@ -700,6 +700,11 @@ export const zh_TW: TranslationMap = {
     tabs: {
       label: "工作區",
       hidden: "隱藏 ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "無法載入您的工作區",

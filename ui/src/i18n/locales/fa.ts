@@ -705,6 +705,11 @@ export const fa: TranslationMap = {
     tabs: {
       label: "فضاهای کاری",
       hidden: "مخفی ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "بارگذاری فضاهای کاری شما انجام نشد",

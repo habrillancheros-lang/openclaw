@@ -73,6 +73,55 @@
   white-space: nowrap;
 }
 
+/* Per-agent nesting (#101151): a group wraps a collapse toggle and its tabs. */
+.dashboard-tab-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.dashboard-tab-group__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted, var(--text));
+  font: inherit;
+  cursor: pointer;
+}
+
+.dashboard-tab-group__toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.dashboard-tab-group__chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.dashboard-tab-group__label {
+  white-space: nowrap;
+}
+
+.dashboard-tab-group__count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-muted, var(--text));
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
 .dashboard-tabs__hidden {
   position: relative;
   margin-inline-start: auto;

@@ -126,6 +126,46 @@ describe("renderDashboard", () => {
     const container = renderView(host);
     expect(container.querySelector(".dashboard__toast")?.textContent).toContain("move failed");
   });
+
+  it("groups tabs by agent and folds a group away on collapse (#101151)", () => {
+    const host = {};
+    const state = getDashboardState(host);
+    state.loaded = true;
+    state.workspace = {
+      schemaVersion: 1,
+      workspaceVersion: 1,
+      tabs: [
+        { slug: "mine", title: "Mine", hidden: false, widgets: [] },
+        { slug: "fin", title: "Finance", hidden: false, createdBy: "agent:finance", widgets: [] },
+      ],
+      widgetsRegistry: {},
+      prefs: { tabOrder: ["mine", "fin"] },
+    } as never;
+    state.activeSlug = "mine";
+    const container = document.createElement("div");
+    function rerender(): void {
+      render(
+        renderDashboard({ host, client: null, connected: false, onRequestUpdate: rerender }),
+        container,
+      );
+    }
+    rerender();
+
+    // Two distinct actors → grouped strip with per-group toggles.
+    expect(container.querySelectorAll('[data-test-id="dashboard-tab-group"]').length).toBe(2);
+    expect(container.querySelectorAll('[data-test-id="dashboard-tab"]').length).toBe(2);
+
+    // Collapsing the agent group folds its tab away; the user tab remains.
+    const toggle = container.querySelector(
+      '[data-group="agent:finance"] [data-test-id="dashboard-tab-group-toggle"]',
+    ) as HTMLButtonElement;
+    toggle.click();
+    rerender();
+    const remaining = [...container.querySelectorAll('[data-test-id="dashboard-tab"]')].map((el) =>
+      el.getAttribute("data-ws"),
+    );
+    expect(remaining).toEqual(["mine"]);
+  });
 });
 
 describe("drag ghost (#4)", () => {

@@ -708,6 +708,11 @@ export const it: TranslationMap = {
     tabs: {
       label: "Aree di lavoro",
       hidden: "Nascoste ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Impossibile caricare le aree di lavoro",

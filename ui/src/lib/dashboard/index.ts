@@ -293,6 +293,47 @@ export function visibleTabs(workspace: DashboardWorkspace): DashboardTab[] {
   return orderedTabs(workspace).filter((tab) => !tab.hidden);
 }
 
+/** Which actor bucket a tab belongs to in the per-agent nesting strip (#101151). */
+export type DashboardTabGroupKind = "user" | "system" | "agent";
+
+export type DashboardTabGroup = {
+  /** Stable group key: `"user"`, `"system"`, or `"agent:<id>"`. */
+  key: string;
+  kind: DashboardTabGroupKind;
+  /** Agent id for an `agent` group, else null. */
+  agentId: string | null;
+  tabs: DashboardTab[];
+};
+
+/**
+ * Bucket tabs by their `createdBy` provenance for the per-agent nesting strip
+ * (#101151): a `user` group (also the default for an unstamped tab), a `system`
+ * group, and one group per distinct `agent:<id>`. Group order follows each
+ * actor's first appearance in the input and tab order within a group is
+ * preserved, so callers pass already-ordered (visible) tabs.
+ */
+export function groupTabsByActor(tabs: DashboardTab[]): DashboardTabGroup[] {
+  const groups: DashboardTabGroup[] = [];
+  const byKey = new Map<string, DashboardTabGroup>();
+  for (const tab of tabs) {
+    const agentId = dashboardAgentProvenance(tab.createdBy);
+    const kind: DashboardTabGroupKind = agentId
+      ? "agent"
+      : tab.createdBy === "system"
+        ? "system"
+        : "user";
+    const key = kind === "agent" ? `agent:${agentId}` : kind;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, kind, agentId: kind === "agent" ? agentId : null, tabs: [] };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.tabs.push(tab);
+  }
+  return groups;
+}
+
 export function hiddenTabs(workspace: DashboardWorkspace): DashboardTab[] {
   return orderedTabs(workspace).filter((tab) => tab.hidden);
 }

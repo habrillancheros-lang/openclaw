@@ -6,6 +6,7 @@ import {
   clearActiveDrag,
   DASHBOARD_POLL_INTERVAL_MS,
   getDashboardState,
+  groupTabsByActor,
   hiddenTabs,
   hideWidget,
   loadWorkspace,
@@ -518,5 +519,39 @@ describe("data-refresh polling", () => {
   it("exposes a sane default interval within the spec window", () => {
     expect(DASHBOARD_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(30_000);
     expect(DASHBOARD_POLL_INTERVAL_MS).toBeLessThanOrEqual(60_000);
+  });
+});
+
+describe("groupTabsByActor (#101151)", () => {
+  const tab = (slug: string, createdBy?: string) =>
+    ({
+      slug,
+      title: slug,
+      hidden: false,
+      widgets: [],
+      ...(createdBy ? { createdBy } : {}),
+    }) as never;
+
+  it("buckets tabs by user / system / agent provenance in first-seen order", () => {
+    const groups = groupTabsByActor([
+      tab("me"),
+      tab("sys", "system"),
+      tab("fin1", "agent:finance"),
+      tab("fin2", "agent:finance"),
+      tab("ops", "agent:ops"),
+      tab("me2", "user"),
+    ]);
+    expect(groups.map((g) => g.key)).toEqual(["user", "system", "agent:finance", "agent:ops"]);
+    const finance = groups.find((g) => g.key === "agent:finance")!;
+    expect(finance.kind).toBe("agent");
+    expect(finance.agentId).toBe("finance");
+    expect(finance.tabs.map((t) => t.slug)).toEqual(["fin1", "fin2"]);
+    expect(groups.find((g) => g.key === "user")!.tabs.map((t) => t.slug)).toEqual(["me", "me2"]);
+  });
+
+  it("treats an unstamped tab as a user tab", () => {
+    const groups = groupTabsByActor([tab("solo")]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ key: "user", kind: "user", agentId: null });
   });
 });

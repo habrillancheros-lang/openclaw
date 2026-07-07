@@ -709,6 +709,11 @@ export const fr: TranslationMap = {
     tabs: {
       label: "Espaces de travail",
       hidden: "Masqués ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Impossible de charger vos espaces de travail",

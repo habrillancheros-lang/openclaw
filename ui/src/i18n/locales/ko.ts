@@ -702,6 +702,11 @@ export const ko: TranslationMap = {
     tabs: {
       label: "워크스페이스",
       hidden: "숨김 ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "워크스페이스를 불러올 수 없습니다",

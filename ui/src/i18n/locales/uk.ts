@@ -706,6 +706,11 @@ export const uk: TranslationMap = {
     tabs: {
       label: "Робочі простори",
       hidden: "Приховані ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Не вдалося завантажити робочі простори",

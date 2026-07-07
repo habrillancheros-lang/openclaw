@@ -35,6 +35,7 @@ import {
   customWidgetStatus,
   findTab,
   getDashboardState,
+  groupTabsByActor,
   hiddenTabs,
   hideWidget,
   loadWorkspace,
@@ -104,6 +105,8 @@ type DashboardViewState = {
   dialog: DashboardDialogState | null;
   /** First-visit onboarding banner dismissed this session (#5); mirrors localStorage. */
   onboardingDismissed: boolean;
+  /** Collapsed per-agent tab groups (#101151), keyed by group key. Transient. */
+  collapsedTabGroups: Set<string>;
 };
 
 /** localStorage flag so the first-visit onboarding banner (#5) stays dismissed across reloads. */
@@ -220,6 +223,7 @@ function getViewState(host: object): DashboardViewState {
       dataVersion: 0,
       dialog: null,
       onboardingDismissed: isOnboardingDismissed(),
+      collapsedTabGroups: new Set(),
     };
     dashboardViewStates.set(host, state);
   }
@@ -395,32 +399,95 @@ function renderOnboardingBanner(
   `;
 }
 
-function renderTabStrip(state: DashboardUiState, workspace: DashboardWorkspace): TemplateResult {
+/** One tab button in the strip. */
+function renderTabButton(tab: DashboardTab, active: boolean): TemplateResult {
+  return html`
+    <button
+      class="dashboard-tab ${active ? "dashboard-tab--active" : ""}"
+      type="button"
+      role="tab"
+      aria-selected=${active ? "true" : "false"}
+      data-test-id="dashboard-tab"
+      data-ws=${tab.slug}
+      @click=${() => navigateToWorkspaceTab(tab.slug)}
+    >
+      ${tab.icon && Object.hasOwn(icons, tab.icon)
+        ? html`<span class="dashboard-tab__icon" aria-hidden="true"
+            >${icons[tab.icon as keyof typeof icons]}</span
+          >`
+        : nothing}
+      <span class="dashboard-tab__label">${tab.title}</span>
+    </button>
+  `;
+}
+
+/** Human label for an actor group header (#101151). */
+function tabGroupLabel(group: ReturnType<typeof groupTabsByActor>[number]): string {
+  if (group.kind === "agent") {
+    return t("dashboard.tabs.groupAgent", { agent: group.agentId ?? "agent" });
+  }
+  return group.kind === "system" ? t("dashboard.tabs.groupSystem") : t("dashboard.tabs.groupUser");
+}
+
+/**
+ * Per-agent nesting (#101151): render the visible tabs grouped by their
+ * `createdBy` provenance, each group foldable via a collapse toggle. When every
+ * visible tab shares one actor (the common case) the strip stays flat with no
+ * group chrome, preserving the single-workspace UX.
+ */
+function renderTabStrip(
+  state: DashboardUiState,
+  viewState: DashboardViewState,
+  workspace: DashboardWorkspace,
+  requestUpdate: () => void,
+): TemplateResult {
   const tabs = visibleTabs(workspace);
+  const groups = groupTabsByActor(tabs);
   const hidden = hiddenTabs(workspace);
+  const grouped = groups.length > 1;
   return html`
     <nav class="dashboard-tabs" role="tablist" aria-label=${t("dashboard.tabs.label")}>
-      ${tabs.map((tab) => {
-        const active = tab.slug === state.activeSlug;
-        return html`
-          <button
-            class="dashboard-tab ${active ? "dashboard-tab--active" : ""}"
-            type="button"
-            role="tab"
-            aria-selected=${active ? "true" : "false"}
-            data-test-id="dashboard-tab"
-            data-ws=${tab.slug}
-            @click=${() => navigateToWorkspaceTab(tab.slug)}
-          >
-            ${tab.icon && Object.hasOwn(icons, tab.icon)
-              ? html`<span class="dashboard-tab__icon" aria-hidden="true"
-                  >${icons[tab.icon as keyof typeof icons]}</span
-                >`
-              : nothing}
-            <span class="dashboard-tab__label">${tab.title}</span>
-          </button>
-        `;
-      })}
+      ${grouped
+        ? groups.map((group) => {
+            const collapsed = viewState.collapsedTabGroups.has(group.key);
+            const toggle = () => {
+              if (collapsed) {
+                viewState.collapsedTabGroups.delete(group.key);
+              } else {
+                viewState.collapsedTabGroups.add(group.key);
+              }
+              requestUpdate();
+            };
+            const label = tabGroupLabel(group);
+            return html`
+              <div
+                class="dashboard-tab-group ${collapsed ? "dashboard-tab-group--collapsed" : ""}"
+                data-test-id="dashboard-tab-group"
+                data-group=${group.key}
+              >
+                <button
+                  class="dashboard-tab-group__toggle"
+                  type="button"
+                  data-test-id="dashboard-tab-group-toggle"
+                  aria-expanded=${collapsed ? "false" : "true"}
+                  aria-label=${collapsed
+                    ? t("dashboard.tabs.expandGroup", { group: label })
+                    : t("dashboard.tabs.collapseGroup", { group: label })}
+                  @click=${toggle}
+                >
+                  <span class="dashboard-tab-group__chevron" aria-hidden="true"
+                    >${collapsed ? icons.chevronRight : icons.chevronDown}</span
+                  >
+                  <span class="dashboard-tab-group__label">${label}</span>
+                  <span class="dashboard-tab-group__count">${group.tabs.length}</span>
+                </button>
+                ${collapsed
+                  ? nothing
+                  : group.tabs.map((tab) => renderTabButton(tab, tab.slug === state.activeSlug))}
+              </div>
+            `;
+          })
+        : tabs.map((tab) => renderTabButton(tab, tab.slug === state.activeSlug))}
       ${hidden.length > 0
         ? html`
             <details
@@ -927,7 +994,8 @@ function renderBody(
   return html`
     ${renderWorkspacesHeader(tab)}
     ${renderOnboardingBanner(viewState, () => props.onRequestUpdate?.())}
-    ${renderTabStrip(state, workspace)} ${renderGrid(props, state, viewState, workspace, tab)}
+    ${renderTabStrip(state, viewState, workspace, () => props.onRequestUpdate?.())}
+    ${renderGrid(props, state, viewState, workspace, tab)}
   `;
 }
 

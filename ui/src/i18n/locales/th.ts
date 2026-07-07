@@ -701,6 +701,11 @@ export const th: TranslationMap = {
     tabs: {
       label: "พื้นที่ทำงาน",
       hidden: "ซ่อน ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "ไม่สามารถโหลดพื้นที่ทำงานของคุณได้",

@@ -705,6 +705,11 @@ export const pl: TranslationMap = {
     tabs: {
       label: "Obszary robocze",
       hidden: "Ukryte ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Nie można załadować obszarów roboczych",

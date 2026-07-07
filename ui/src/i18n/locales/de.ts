@@ -708,6 +708,11 @@ export const de: TranslationMap = {
     tabs: {
       label: "Arbeitsbereiche",
       hidden: "Ausgeblendet ({count})",
+      groupUser: "You",
+      groupSystem: "System",
+      groupAgent: "{agent}",
+      collapseGroup: "Collapse {group} tabs",
+      expandGroup: "Expand {group} tabs",
     },
     error: {
       title: "Ihre Arbeitsbereiche konnten nicht geladen werden",
