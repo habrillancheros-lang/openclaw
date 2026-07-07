@@ -287,8 +287,12 @@ describe("binding resolution", () => {
     expect(result).toEqual({ value: 1000 });
   });
 
-  it("resolves file bindings through dashboard.data.read", async () => {
-    const request = vi.fn(async () => ({ data: { q3: { total: 7 } } }));
+  it("resolves file bindings via dashboard.data.read matching the real gateway contract", async () => {
+    // The gateway's dashboard.data.read readParams whitelist accepts ONLY `binding`
+    // and resolves the file + applies the JSON pointer server-side, returning the
+    // final value under `data`. The client must send the whole binding and must not
+    // re-apply the pointer; a regression to `{ path, pointer }` + re-apply fails here.
+    const request = vi.fn(async () => ({ data: 7 }));
     const client = mockClient({ request: request as never });
     const result = await resolveBinding(client, {
       source: "file",
@@ -296,8 +300,7 @@ describe("binding resolution", () => {
       pointer: "/q3/total",
     });
     expect(request).toHaveBeenCalledWith("dashboard.data.read", {
-      path: "q3.json",
-      pointer: "/q3/total",
+      binding: { source: "file", path: "q3.json", pointer: "/q3/total" },
     });
     expect(result).toEqual({ value: 7 });
   });
