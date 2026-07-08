@@ -304,7 +304,7 @@ describe("memory-wiki doctor source sync migration", () => {
     await expect(fs.stat(`${badSchemaPath}.migrated`)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("skips a malformed-only vault without crashing", async () => {
+  it("diagnoses a malformed-only vault via archive warnings", async () => {
     const stateDir = await makeTempDir();
     const vaultRoot = path.join(stateDir, "vault");
     const malformedPath = resolveLegacyImportRunRecordPath(vaultRoot, "broken");
@@ -319,10 +319,17 @@ describe("memory-wiki doctor source sync migration", () => {
       throw new Error("Expected import-run migration");
     }
 
-    // No valid records -> detect returns null (no legacy state to preview).
-    await expect(migration.detectLegacyState(params)).resolves.toBeNull();
-    // migrate does not throw; malformed file stays in place.
-    await expect(migration.migrateLegacyState(params)).resolves.toBeDefined();
+    // No valid records, but a malformed file is still present: detect must plan
+    // the migration so the doctor runs migrateLegacyState, which emits an archive
+    // diagnostic instead of silently leaving the bad file behind.
+    await expect(migration.detectLegacyState(params)).resolves.toEqual({
+      preview: [expect.stringContaining("malformed/schema-invalid file(s) to diagnose")],
+    });
+    // migrate runs and warns about the malformed file; it stays in place.
+    const result = await migration.migrateLegacyState(params);
+    expect(result?.warnings).toEqual([
+      expect.stringContaining(`Skipped legacy import-run file ${malformedPath}`),
+    ]);
     await expect(fs.stat(malformedPath)).resolves.toBeDefined();
   });
 
@@ -357,10 +364,15 @@ describe("memory-wiki doctor source sync migration", () => {
       throw new Error("Expected import-run migration");
     }
 
-    // No valid records -> detect returns null.
-    await expect(migration.detectLegacyState(params)).resolves.toBeNull();
-    // migrate does not throw; schema-invalid file stays in place.
-    await expect(migration.migrateLegacyState(params)).resolves.toBeDefined();
+    // No valid records, but a schema-invalid file is still present: detect must
+    // plan the migration so migrateLegacyState runs and emits an archive warning.
+    await expect(migration.detectLegacyState(params)).resolves.toEqual({
+      preview: [expect.stringContaining("malformed/schema-invalid file(s) to diagnose")],
+    });
+    const schemaResult = await migration.migrateLegacyState(params);
+    expect(schemaResult?.warnings).toEqual([
+      expect.stringContaining(`Skipped legacy import-run file ${badSchemaPath}`),
+    ]);
     await expect(fs.stat(badSchemaPath)).resolves.toBeDefined();
   });
 

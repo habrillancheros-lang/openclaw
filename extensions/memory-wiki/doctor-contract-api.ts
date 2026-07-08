@@ -54,6 +54,22 @@ function resolveConfiguredVaultRoots(params: {
   return [resolved.vault.path];
 }
 
+// Counts legacy import-run `.json` files, including malformed/schema-invalid
+// ones the reader skips. Used by detectLegacyState so a malformed-only vault
+// still plans a migration (and thus emits archive diagnostics).
+async function countLegacyImportRunFiles(vaultRoot: string): Promise<number> {
+  const importRunsDir = resolveMemoryWikiImportRunsDir(vaultRoot);
+  const entries = await fs
+    .readdir(importRunsDir, { withFileTypes: true })
+    .catch((error: unknown) => {
+      if (isRecord(error) && error.code === "ENOENT") {
+        return [];
+      }
+      throw error;
+    });
+  return entries.filter((entry) => entry.isFile() && entry.name.endsWith(".json")).length;
+}
+
 async function archiveLegacyImportRunRecords(params: {
   vaultRoot: string;
   changes: string[];
@@ -191,6 +207,17 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       })) {
         const records = await readLegacyMemoryWikiImportRunRecords(vaultRoot);
         if (records.length === 0) {
+          // No valid records, but the import-runs directory may still contain
+          // malformed or schema-invalid files. Plan the migration anyway so the
+          // doctor runs migrateLegacyState, which emits an archive diagnostic
+          // per bad file instead of silently leaving it behind.
+          const legacyFileCount = await countLegacyImportRunFiles(vaultRoot);
+          if (legacyFileCount === 0) {
+            continue;
+          }
+          previews.push(
+            `- Memory Wiki import runs: ${resolveMemoryWikiImportRunsDir(vaultRoot)}/*.json -> plugin state (${MEMORY_WIKI_IMPORT_RUN_STATE_NAMESPACE}, 0 valid + ${legacyFileCount} malformed/schema-invalid file(s) to diagnose)`,
+          );
           continue;
         }
         previews.push(
