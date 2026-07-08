@@ -80,6 +80,22 @@ openclaw 1password setup \
   --provider-key xai=op://openclaw/xAI/credential
 ```
 
+Use `--target <path=id>` for any known SecretRef target path:
+
+```bash
+openclaw 1password setup \
+  --target channels.telegram.botToken=op://openclaw/Telegram/botToken \
+  --target models.providers.openai.headers.x-api-key=op://openclaw/OpenAI/proxyKey \
+  --target auth-profiles:main:profiles.openai.key=op://openclaw/OpenAI/credential
+```
+
+Bare target paths apply to `openclaw.json`. Use
+`auth-profiles:<agentId>:<path>` for existing `auth-profiles.json` targets.
+The target path must be a registered OpenClaw SecretRef target. The setup
+command does not create arbitrary named secrets in OpenClaw; 1Password remains
+the secret store, and OpenClaw stores SecretRefs only on supported config
+fields.
+
 ## Manual Configure
 
 Enable the bundled plugin and configure a provider that points to the managed
