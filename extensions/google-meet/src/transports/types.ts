@@ -1,3 +1,4 @@
+// Google Meet type declarations define plugin contracts.
 import type { GoogleMeetMode, GoogleMeetModeInput, GoogleMeetTransport } from "../config.js";
 
 type GoogleMeetSessionState = "active" | "ended";
@@ -8,6 +9,8 @@ export type GoogleMeetJoinRequest = {
   mode?: GoogleMeetModeInput;
   message?: string;
   requesterSessionKey?: string;
+  /** Agent selected by the calling tool context. */
+  agentId?: string;
   timeoutMs?: number;
   dialInNumber?: string;
   pin?: string;

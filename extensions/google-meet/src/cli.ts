@@ -1,3 +1,4 @@
+// Google Meet plugin module implements cli behavior.
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -97,7 +98,7 @@ type MeetArtifactOptions = ResolveSpaceOptions & {
   output?: string;
 };
 
-export type GoogleMeetExportRequest = {
+type GoogleMeetExportRequest = {
   meeting?: string;
   conferenceRecord?: string;
   calendarEventId?: string;
@@ -112,7 +113,7 @@ export type GoogleMeetExportRequest = {
   earlyBeforeMinutes?: number;
 };
 
-export type GoogleMeetExportWarning = {
+type GoogleMeetExportWarning = {
   type:
     | "smart_notes"
     | "transcript_entries"
@@ -123,7 +124,7 @@ export type GoogleMeetExportWarning = {
   message: string;
 };
 
-export type GoogleMeetExportManifest = {
+type GoogleMeetExportManifest = {
   generatedAt: string;
   request?: GoogleMeetExportRequest;
   tokenSource?: "cached-access-token" | "refresh-token";

@@ -1,3 +1,4 @@
+// Verifies bundled plugin metadata generation and import boundaries.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -44,7 +45,9 @@ const EXPECTED_BUNDLED_STARTUP_PLUGIN_IDS = [
   "google-meet",
   "llm-task",
   "lobster",
+  "logbook",
   "memory-wiki",
+  "ollama",
   "openshell",
   "phone-control",
   "policy",
@@ -61,6 +64,7 @@ const EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_PLUGIN_IDS = [
   "device-pair",
   "file-transfer",
   "memory-core",
+  "ollama",
   "phone-control",
   "talk-voice",
 ] as const;

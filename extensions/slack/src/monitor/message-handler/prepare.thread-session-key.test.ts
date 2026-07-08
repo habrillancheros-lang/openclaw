@@ -1,3 +1,4 @@
+// Slack tests cover prepare.thread session key plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -139,6 +140,7 @@ describe("thread-level session keys", () => {
         accountId: "default",
         sessionKey: "agent:main:slack:channel:c123",
         mainSessionKey: "agent:main:main",
+        dmScope: "main",
         lastRoutePolicy: "session",
         matchedBy: "default",
       },
