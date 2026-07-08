@@ -48,7 +48,10 @@ import {
   resolveAmbientTranscriptWatermarkKey,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { stripInlineDirectiveTagsForDelivery } from "openclaw/plugin-sdk/text-chunking";
+import {
+  stripInlineDirectiveTagsForDelivery,
+  stripMarkdown,
+} from "openclaw/plugin-sdk/text-chunking";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
@@ -185,13 +188,15 @@ type TelegramPromptContextMessageForDedupe = {
   timestamp_ms?: unknown;
 };
 
-function resolvePromptContextTextDedupeKey(
+export function resolvePromptContextTextDedupeKey(
   message: TelegramPromptContextMessageForDedupe,
 ): string | undefined {
   if (typeof message.body !== "string") {
     return undefined;
   }
-  const visibleBody = stripInlineDirectiveTagsForDelivery(message.body).text.trim();
+  // Normalise both directive tags and Markdown formatting so the same message
+  // from the session transcript and the Telegram cache produces the same key.
+  const visibleBody = stripMarkdown(stripInlineDirectiveTagsForDelivery(message.body).text).trim();
   if (!visibleBody) {
     return undefined;
   }
