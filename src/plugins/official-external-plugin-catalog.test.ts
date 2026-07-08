@@ -759,6 +759,112 @@ describe("official external plugin catalog", () => {
     expect(writeSpy).not.toHaveBeenCalled();
   });
 
+  it("verifies the default ClawHub feed when trusted public key env vars are set", async () => {
+    const signed = signedHostedCatalogFeed({
+      keyId: "clawhub-root-test",
+      feed: {
+        schemaVersion: 2,
+        id: "clawhub-official",
+        generatedAt: "2026-06-25T01:19:39.629Z",
+        sequence: 11,
+        entries: [
+          {
+            type: "plugin",
+            id: "@openclaw/default-clawhub-proof",
+            title: "Default ClawHub Proof",
+            version: "1.0.0",
+            state: "available",
+            publisher: { id: "openclaw", trust: "official" },
+            install: {
+              candidates: [
+                {
+                  sourceRef: "public-clawhub",
+                  package: "@openclaw/default-clawhub-proof",
+                  version: "1.0.0",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    const result = await loadHostedOfficialExternalPluginCatalogEntries({
+      fetchImpl: vi.fn(async (url: RequestInfo | URL) => {
+        expect(expectRequestUrl(url)).toBe(DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL);
+        return new Response(signed.body, { status: 200 });
+      }),
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "clawhub-root-test",
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV]:
+          signed.publicKeyPem,
+      },
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("hosted");
+    expect(result.entries.map((entry) => entry.id)).toEqual(["@openclaw/default-clawhub-proof"]);
+    if (result.source === "hosted") {
+      expect(result.trust).toMatchObject({
+        mode: "signed",
+        signedBy: "clawhub-root-test",
+        signatureCount: 1,
+        threshold: 1,
+      });
+    }
+  });
+
+  it("fails closed when only part of the default ClawHub trust env is configured", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+
+    const result = await loadHostedOfficialExternalPluginCatalogEntries({
+      fetchImpl,
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "clawhub-root-test",
+      },
+      snapshotStore: null,
+    });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.source).toBe("bundled-fallback");
+    if (result.source === "bundled-fallback") {
+      expect(result.error).toContain("requires both key id and public key env vars");
+    }
+  });
+
+  it("lets explicit ClawHub feed config override env-backed default trust", async () => {
+    const unsignedBody = JSON.stringify({
+      schemaVersion: 2,
+      id: "clawhub-official",
+      generatedAt: "2026-06-25T01:19:39.629Z",
+      sequence: 12,
+      entries: [],
+    });
+
+    const result = await loadHostedOfficialExternalPluginCatalogEntries({
+      catalogConfig: {
+        feeds: {
+          "clawhub-public": {
+            url: DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL,
+            verification: { mode: "unsigned" },
+          },
+        },
+      },
+      fetchImpl: vi.fn(async () => new Response(unsignedBody, { status: 200 })),
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]: "clawhub-root-test",
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV]:
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      },
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("hosted");
+    if (result.source === "hosted") {
+      expect(result.trust).toBeUndefined();
+    }
+  });
+
   it("fails closed when a signed feed profile receives unsigned JSON", async () => {
     const fetchImpl = vi.fn(
       async () =>

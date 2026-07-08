@@ -247,6 +247,10 @@ export const DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL =
 export const DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE = "clawhub-public";
 export const DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_SOURCE_REF = "public-clawhub";
 export const DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_NPM_SOURCE_REF = "public-npm";
+export const DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV =
+  "OPENCLAW_CLAWHUB_FEED_TRUSTED_KEY_ID";
+export const DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV =
+  "OPENCLAW_CLAWHUB_FEED_TRUSTED_PUBLIC_KEY";
 const DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_PROFILE_CONFIG: OfficialExternalPluginCatalogProfileConfig =
   {
     feeds: {
@@ -344,12 +348,47 @@ function resolveHostedCatalogFeedUrl(raw: string): URL {
   return parsed;
 }
 
+function resolveDefaultClawHubFeedVerificationFromEnv(
+  env?: NodeJS.ProcessEnv,
+): OfficialExternalPluginCatalogFeedVerification | undefined {
+  const keyId = normalizeOptionalString(
+    env?.[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV],
+  );
+  const publicKey = normalizeOptionalString(
+    env?.[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV],
+  );
+  if (!keyId && !publicKey) {
+    return undefined;
+  }
+  if (!keyId || !publicKey) {
+    throw new Error("default ClawHub feed trust requires both key id and public key env vars");
+  }
+  return {
+    mode: "signed",
+    keys: [{ keyId, publicKey }],
+  };
+}
+
 function resolveOfficialExternalPluginCatalogProfileConfig(
   config?: OfficialExternalPluginCatalogProfileConfig,
+  env?: NodeJS.ProcessEnv,
 ): Required<OfficialExternalPluginCatalogProfileConfig> {
+  const defaultClawHubFeedVerification = resolveDefaultClawHubFeedVerificationFromEnv(env);
+  const defaultClawHubFeed = DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_PROFILE_CONFIG.feeds?.[
+    DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE
+  ] ?? {
+    url: DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL,
+  };
   return {
     feeds: {
-      ...DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_PROFILE_CONFIG.feeds,
+      ...{
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE]: {
+          ...defaultClawHubFeed,
+          ...(defaultClawHubFeedVerification
+            ? { verification: defaultClawHubFeedVerification }
+            : {}),
+        },
+      },
       ...config?.feeds,
     },
     sources: {
@@ -363,12 +402,16 @@ function resolveHostedCatalogFeedSource(params: {
   feedUrl?: string;
   feedProfile?: string;
   catalogConfig?: OfficialExternalPluginCatalogProfileConfig;
+  env?: NodeJS.ProcessEnv;
 }): {
   url: URL;
   hostnameAllowlist: string[];
   verification?: OfficialExternalPluginCatalogFeedVerification;
 } {
-  const profileConfig = resolveOfficialExternalPluginCatalogProfileConfig(params.catalogConfig);
+  const profileConfig = resolveOfficialExternalPluginCatalogProfileConfig(
+    params.catalogConfig,
+    params.env,
+  );
   const explicitFeedUrl = normalizeOptionalString(params.feedUrl);
   const explicitProfileName = normalizeOptionalString(params.feedProfile);
   if (explicitFeedUrl) {
@@ -925,6 +968,7 @@ export async function loadHostedOfficialExternalPluginCatalogEntries(params?: {
       feedUrl: params?.feedUrl,
       feedProfile: params?.feedProfile,
       catalogConfig: params?.catalogConfig,
+      env: params?.env,
     });
   } catch (err) {
     return bundledFallbackResult(err);
