@@ -238,9 +238,10 @@ async function deliverTextReply(params: {
           replyMarkup,
         },
       );
-      if (firstDeliveredMessageId == null) {
+      if (messageId != null && firstDeliveredMessageId == null) {
         firstDeliveredMessageId = messageId;
       }
+      return messageId;
     },
   });
   return firstDeliveredMessageId;
@@ -271,7 +272,7 @@ async function sendPendingFollowUpText(params: {
     replyMarkup: params.replyMarkup,
     markDelivered,
     sendChunk: async ({ chunk, replyToMessageId, replyMarkup }) => {
-      await sendTelegramText(params.bot, params.chatId, chunk.text, params.runtime, {
+      return await sendTelegramText(params.bot, params.chatId, chunk.text, params.runtime, {
         replyToMessageId,
         thread: params.thread,
         textMode: chunk.textMode,
@@ -409,9 +410,12 @@ async function sendTelegramVoiceFallbackText(opts: {
         silent: opts.silent,
         replyMarkup,
       });
-      if (firstDeliveredMessageId == null) {
+      // Skipped sends (undefined message id) must not claim the first-delivered
+      // slot; callers use it for pin targets and outer reply accounting.
+      if (messageId != null && firstDeliveredMessageId == null) {
         firstDeliveredMessageId = messageId;
       }
+      return messageId;
     },
   });
   return firstDeliveredMessageId;
@@ -599,6 +603,12 @@ async function deliverMediaReply(params: {
               replyQuoteText: params.replyQuoteText,
               replyToMode: params.replyToMode,
             });
+            // The fallback funnels through sendTelegramText, which can skip
+            // every chunk (render-to-empty payloads). With no real message id
+            // nothing was delivered, so leave reply/delivered state untouched.
+            if (fallbackMessageId == null) {
+              continue;
+            }
             if (firstDeliveredMessageId == null) {
               firstDeliveredMessageId = fallbackMessageId;
             }
@@ -617,7 +627,7 @@ async function deliverMediaReply(params: {
             await sendVoiceMedia(noCaptionParams);
             const fallbackText = resolveVoiceFallbackText(params.reply);
             if (fallbackText?.trim()) {
-              await sendTelegramVoiceFallbackText({
+              const captionFallbackMessageId = await sendTelegramVoiceFallbackText({
                 bot: params.bot,
                 chatId: params.chatId,
                 runtime: params.runtime,
@@ -631,7 +641,11 @@ async function deliverMediaReply(params: {
                 silent: params.silent,
                 replyMarkup: params.replyMarkup,
               });
-              visibleFallbackText = fallbackText;
+              // Mirror only text that reached Telegram. The voice delivered,
+              // but a skipped caption send (render-to-empty payload) must clear
+              // the sent-hook content via the empty-string sentinel so the
+              // transcript does not record reply.text as delivered.
+              visibleFallbackText = captionFallbackMessageId != null ? fallbackText : "";
             }
             markReplyApplied(params.progress, replyToMessageId);
             continue;
@@ -1029,7 +1043,10 @@ export async function deliverReplies(params: {
           progress,
         });
         firstDeliveredMessageId = mediaDelivery.firstDeliveredMessageId;
-        if (mediaDelivery.visibleFallbackText) {
+        // Empty string is a deliberate sentinel: a fallback text path ran but
+        // the send was skipped, so the original reply.text must not be mirrored
+        // or reported by message_sent as delivered content.
+        if (mediaDelivery.visibleFallbackText !== undefined) {
           contentForSentHook = mediaDelivery.visibleFallbackText;
         }
       }

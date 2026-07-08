@@ -46,7 +46,7 @@ export async function sendChunkedTelegramReplyText<
     replyToMessageId?: number;
     replyMarkup?: TReplyMarkup;
     replyQuoteText?: string;
-  }) => Promise<void>;
+  }) => Promise<number | undefined>;
 }): Promise<void> {
   const applyDelivered = params.markDelivered ?? markDelivered;
   const suppressSingleUseReply =
@@ -71,17 +71,24 @@ export async function sendChunkedTelegramReplyText<
       Boolean(replyToMessageId) &&
       Boolean(params.replyQuoteText) &&
       (params.quoteOnlyOnFirstChunk !== true || isFirstChunk);
-    await params.sendChunk({
+    const deliveredMessageId = await params.sendChunk({
       chunk,
       isFirstChunk,
       replyToMessageId,
       replyMarkup: isFirstChunk ? params.replyMarkup : undefined,
       replyQuoteText: shouldAttachQuote ? params.replyQuoteText : undefined,
     });
-    markReplyApplied(
-      params.progress,
-      suppressSingleUseReply && isFirstChunk ? params.replyToId : replyToMessageId,
-    );
+    // sendTelegramText resolves undefined for silently-skipped chunks (content
+    // that renders to an empty Telegram payload). No real message id means no
+    // reply/delivered accounting: otherwise deliveredCount, transcript mirror,
+    // and message_sent would record a phantom send.
+    if (deliveredMessageId == null) {
+      continue;
+    }
+    // Suppressed single-use replies consume the reply target on the first
+    // DELIVERED chunk (markReplyApplied is idempotent); keying on chunk index
+    // would leak unconsumed state to later sends when chunk 0 silently skips.
+    markReplyApplied(params.progress, suppressSingleUseReply ? params.replyToId : replyToMessageId);
     applyDelivered(params.progress);
   }
 }
