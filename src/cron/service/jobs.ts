@@ -594,7 +594,15 @@ function normalizeJobTickState(params: { state: CronServiceState; job: CronJob; 
       job.state.nextRunAtMs = undefined;
       changed = true;
     }
-    if (job.state.runningAtMs !== undefined) {
+    // Preserve the in-flight marker when the job is currently running
+    // (#102238).  Clearing runningAtMs for a disabled-but-in-flight job
+    // would let a subsequent re-enable + scheduler tick dispatch a second
+    // concurrent run.  The in-memory active-jobs registry also guards this
+    // in isRunnableJob, but keeping the persisted marker makes the guard
+    // durable across process restarts.  Stale markers from a crash are
+    // handled by the STUCK_RUN_MS timeout below (handles disabled and
+    // enabled jobs alike).
+    if (job.state.runningAtMs !== undefined && nowMs - job.state.runningAtMs > STUCK_RUN_MS) {
       job.state.runningAtMs = undefined;
       changed = true;
     }

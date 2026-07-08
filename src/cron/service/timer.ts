@@ -25,6 +25,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import {
   clearCronJobActive,
   isCronActiveJobMarkerCurrent,
+  isCronJobActive,
   markCronJobActive,
   type CronActiveJobMarker,
 } from "../active-jobs.js";
@@ -1620,6 +1621,15 @@ function isRunnableJob(params: {
     return false;
   }
   if (typeof job.state.runningAtMs === "number") {
+    return false;
+  }
+  // The in-memory active-jobs registry guards against a second concurrent
+  // dispatch when the persisted runningAtMs marker was cleared (e.g. by a
+  // disable/enable cycle while the run is in flight, #102238).  Every
+  // scheduler-tick dispatch path calls markCronJobActive before releasing
+  // the store lock, so this check survives store reloads and crashes only
+  // the in-process generation boundary (#81087, #81273).
+  if (isCronJobActive(job.id)) {
     return false;
   }
   const lastRunStatus = resolveJobLastRunStatus(job);
