@@ -445,6 +445,6 @@ export const lineMessageAdapter = defineChannelMessageAdapter({
   },
   receive: {
     defaultAckPolicy: "after_agent_dispatch",
-    supportedAckPolicies: ["after_agent_dispatch"],
+    supportedAckPolicies: ["after_receive_record", "after_agent_dispatch"],
   },
 });

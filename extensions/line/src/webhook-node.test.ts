@@ -105,6 +105,7 @@ const runSignedPost = async (params: {
   );
 
 async function invokeWebhook(params: {
+  ackPolicy?: "after_agent_dispatch" | "after_receive_record";
   body: unknown;
   headers?: Record<string, string>;
   onEvents?: ReturnType<typeof vi.fn>;
@@ -115,6 +116,7 @@ async function invokeWebhook(params: {
   const middleware = createLineWebhookMiddleware({
     channelSecret: SECRET,
     onEvents: onEventsMock as never,
+    ackPolicy: params.ackPolicy,
     runtime: params.runtime,
   });
 
@@ -475,6 +477,70 @@ describe("createLineNodeWebhookHandler", () => {
     releaseAuthenticated();
   });
 
+  it("supports after_receive_record acknowledgement before event processing completes", async () => {
+    const rawBody = JSON.stringify({ events: [{ type: "message" }] });
+    let releaseAuthenticated: (() => void) | undefined;
+    const bot = {
+      handleWebhook: vi.fn(
+        async () =>
+          await new Promise<void>((resolve) => {
+            releaseAuthenticated = resolve;
+          }),
+      ),
+    };
+    const runtime = createRuntimeMock();
+    const handler = createLineNodeWebhookHandler({
+      channelSecret: SECRET,
+      bot,
+      runtime,
+      readBody: async () => rawBody,
+      ackPolicy: "after_receive_record",
+    });
+
+    const { res } = createRes();
+    await runSignedPost({ handler, rawBody, secret: SECRET, res });
+
+    expect(bot.handleWebhook).toHaveBeenCalledTimes(1);
+    expect(res.statusCode).toBe(200);
+    expect(res.headersSent).toBe(true);
+    if (!releaseAuthenticated) {
+      throw new Error("Expected LINE authenticated request release callback to be initialized");
+    }
+    releaseAuthenticated();
+  });
+
+  it("normalizes unsupported acknowledgement policies to dispatch acceptance", async () => {
+    const rawBody = JSON.stringify({ events: [{ type: "message" }] });
+    let releaseAuthenticated: (() => void) | undefined;
+    const bot = {
+      handleWebhook: vi.fn(
+        async () =>
+          await new Promise<void>((resolve) => {
+            releaseAuthenticated = resolve;
+          }),
+      ),
+    };
+    const runtime = createRuntimeMock();
+    const handler = createLineNodeWebhookHandler({
+      channelSecret: SECRET,
+      bot,
+      runtime,
+      readBody: async () => rawBody,
+      ackPolicy: "manual" as never,
+    });
+
+    const { res } = createRes();
+    await runSignedPost({ handler, rawBody, secret: SECRET, res });
+
+    expect(bot.handleWebhook).toHaveBeenCalledTimes(1);
+    expect(res.statusCode).toBe(200);
+    expect(res.headersSent).toBe(true);
+    if (!releaseAuthenticated) {
+      throw new Error("Expected LINE authenticated request release callback to be initialized");
+    }
+    releaseAuthenticated();
+  });
+
   it("returns 400 for invalid JSON payload even when signature is valid", async () => {
     const rawBody = "not json";
     const { bot, handler, secret } = createPostWebhookTestHarness(rawBody);
@@ -570,6 +636,29 @@ describe("createLineWebhookMiddleware", () => {
       ),
       signedUserId: "signed-buffer-user",
     });
+  });
+
+  it("supports middleware after_receive_record acknowledgement before event processing completes", async () => {
+    let releaseEvents: (() => void) | undefined;
+    const onEvents = vi.fn(
+      async () =>
+        await new Promise<void>((resolve) => {
+          releaseEvents = resolve;
+        }),
+    );
+
+    const { res } = await invokeWebhook({
+      ackPolicy: "after_receive_record",
+      body: JSON.stringify({ events: [{ type: "message" }] }),
+      onEvents,
+    });
+
+    expect(onEvents).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(200);
+    if (!releaseEvents) {
+      throw new Error("expected pending LINE middleware handler");
+    }
+    releaseEvents();
   });
 
   it("rejects invalid signed raw JSON even when req.body is a valid object", async () => {

@@ -1,10 +1,22 @@
 // Line plugin module implements webhook acknowledgement helpers.
+import type { MessageAckPolicy } from "openclaw/plugin-sdk/channel-outbound";
 import { danger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+
+export type LineWebhookAckPolicy = Extract<
+  MessageAckPolicy,
+  "after_receive_record" | "after_agent_dispatch"
+>;
 
 type LineWebhookDispatchAcceptance =
   | { status: "completed" }
   | { status: "failed"; error: unknown }
   | { status: "pending" };
+
+export function normalizeLineWebhookAckPolicy(policy: unknown): LineWebhookAckPolicy {
+  return policy === "after_receive_record" || policy === "after_agent_dispatch"
+    ? policy
+    : "after_agent_dispatch";
+}
 
 export function logLineWebhookDispatchError(runtime: RuntimeEnv | undefined, err: unknown): void {
   runtime?.error?.(danger(`line webhook dispatch failed: ${String(err)}`));

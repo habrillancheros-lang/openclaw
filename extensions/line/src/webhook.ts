@@ -7,7 +7,9 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { danger, logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
+  type LineWebhookAckPolicy,
   logLineWebhookDispatchError,
+  normalizeLineWebhookAckPolicy,
   waitForLineWebhookDispatchAcceptance,
 } from "./webhook-ack.js";
 import { parseLineWebhookBody, validateLineSignature } from "./webhook-utils.js";
@@ -17,6 +19,7 @@ const LINE_WEBHOOK_MAX_RAW_BODY_BYTES = 64 * 1024;
 export interface LineWebhookOptions {
   channelSecret: string;
   onEvents: (body: webhook.CallbackRequest) => Promise<void>;
+  ackPolicy?: LineWebhookAckPolicy;
   runtime?: RuntimeEnv;
 }
 
@@ -41,6 +44,7 @@ export function createLineWebhookMiddleware(
   options: LineWebhookOptions,
 ): (req: Request, res: Response, _next: NextFunction) => Promise<void> {
   const { channelSecret, onEvents, runtime } = options;
+  const ackPolicy = normalizeLineWebhookAckPolicy(options.ackPolicy);
 
   return async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
     let receiveContext: MessageReceiveContext<webhook.CallbackRequest> | undefined;
@@ -80,11 +84,14 @@ export function createLineWebhookMiddleware(
         id: `${Date.now()}:line:webhook`,
         channel: "line",
         message: body,
-        ackPolicy: "after_agent_dispatch",
+        ackPolicy,
         onAck: () => {
           res.status(200).json({ status: "ok" });
         },
       });
+      if (receiveContext.shouldAckAfter("receive_record")) {
+        await receiveContext.ack();
+      }
 
       if (!body.events || body.events.length === 0) {
         await receiveContext.ack();
@@ -93,6 +100,10 @@ export function createLineWebhookMiddleware(
 
       logVerbose(`line: received ${body.events.length} webhook events`);
       const dispatch = Promise.resolve().then(() => onEvents(body));
+      if (receiveContext.shouldAckAfter("receive_record")) {
+        void dispatch.catch((err: unknown) => logLineWebhookDispatchError(runtime, err));
+        return;
+      }
       const acceptance = await waitForLineWebhookDispatchAcceptance(dispatch);
       if (acceptance.status === "failed") {
         throw acceptance.error;
@@ -116,6 +127,7 @@ export function createLineWebhookMiddleware(
 export interface StartLineWebhookOptions {
   channelSecret: string;
   onEvents: (body: webhook.CallbackRequest) => Promise<void>;
+  ackPolicy?: LineWebhookAckPolicy;
   runtime?: RuntimeEnv;
   path?: string;
 }
@@ -136,6 +148,7 @@ export function startLineWebhook(options: StartLineWebhookOptions): {
   const middleware = createLineWebhookMiddleware({
     channelSecret,
     onEvents: options.onEvents,
+    ackPolicy: options.ackPolicy,
     runtime: options.runtime,
   });
 

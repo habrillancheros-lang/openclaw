@@ -624,6 +624,11 @@ describe("line outbound sendPayload", () => {
       adapterName: "line",
       adapter: linePlugin.message!,
       proofs: {
+        after_receive_record: () => {
+          expect(linePlugin.message?.receive?.supportedAckPolicies).toContain(
+            "after_receive_record",
+          );
+        },
         after_agent_dispatch: () => {
           expect(linePlugin.message?.receive?.defaultAckPolicy).toBe("after_agent_dispatch");
           expect(linePlugin.message?.receive?.supportedAckPolicies).toContain(
@@ -637,7 +642,7 @@ describe("line outbound sendPayload", () => {
       "verified",
     );
     expect(proofResults.find((result) => result.policy === "after_receive_record")?.status).toBe(
-      "not_declared",
+      "verified",
     );
   });
 });

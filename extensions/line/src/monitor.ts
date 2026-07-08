@@ -48,7 +48,9 @@ import {
 import { buildTemplateMessageFromPayload } from "./template-messages.js";
 import type { LineChannelData, ResolvedLineAccount } from "./types.js";
 import {
+  type LineWebhookAckPolicy,
   logLineWebhookDispatchError,
+  normalizeLineWebhookAckPolicy,
   waitForLineWebhookDispatchAcceptance,
 } from "./webhook-ack.js";
 import { createLineNodeWebhookHandler, readLineWebhookRequestBody } from "./webhook-node.js";
@@ -63,6 +65,7 @@ interface MonitorLineProviderOptions {
   abortSignal?: AbortSignal;
   webhookUrl?: string;
   webhookPath?: string;
+  ackPolicy?: LineWebhookAckPolicy;
 }
 
 interface LineProviderMonitor {
@@ -91,6 +94,7 @@ type LineWebhookTarget = {
   bot: ReturnType<typeof createLineBot>;
   channelSecret: string;
   path: string;
+  ackPolicy: LineWebhookAckPolicy;
   runtime: RuntimeEnv;
 };
 
@@ -171,7 +175,9 @@ export async function monitorLineProvider(
     runtime,
     abortSignal,
     webhookPath,
+    ackPolicy,
   } = opts;
+  const normalizedAckPolicy = normalizeLineWebhookAckPolicy(ackPolicy);
   const resolvedAccountId = accountId ?? resolveDefaultLineAccountId(config);
   const token = channelAccessToken.trim();
   const secret = channelSecret.trim();
@@ -353,6 +359,7 @@ export async function monitorLineProvider(
     createLineNodeWebhookHandler({
       channelSecret: target.channelSecret,
       bot: target.bot,
+      ackPolicy: target.ackPolicy,
       runtime: target.runtime,
     });
   const { unregister: unregisterHttp } = registerWebhookTargetWithPluginRoute({
@@ -362,6 +369,7 @@ export async function monitorLineProvider(
       bot,
       channelSecret: secret,
       path: normalizedPath,
+      ackPolicy: normalizedAckPolicy,
       runtime,
     },
     route: {
@@ -447,13 +455,16 @@ export async function monitorLineProvider(
             id: `${Date.now()}:line:webhook`,
             channel: "line",
             message: body,
-            ackPolicy: "after_agent_dispatch",
+            ackPolicy: match.target.ackPolicy,
             onAck: () => {
               res.statusCode = 200;
               res.setHeader("Content-Type", "application/json");
               res.end(JSON.stringify({ status: "ok" }));
             },
           });
+          if (receiveContext.shouldAckAfter("receive_record")) {
+            await receiveContext.ack();
+          }
 
           requestLifecycle.release();
           if (!body.events || body.events.length === 0) {
@@ -463,6 +474,12 @@ export async function monitorLineProvider(
 
           logVerbose(`line: received ${body.events.length} webhook events`);
           const dispatch = Promise.resolve().then(() => match.target.bot.handleWebhook(body));
+          if (receiveContext.shouldAckAfter("receive_record")) {
+            void dispatch.catch((err: unknown) =>
+              logLineWebhookDispatchError(match.target.runtime, err),
+            );
+            return;
+          }
           const acceptance = await waitForLineWebhookDispatchAcceptance(dispatch);
           if (acceptance.status === "failed") {
             throw acceptance.error;
