@@ -1640,7 +1640,19 @@ function isRunnableJob(params: {
     return false;
   }
   if (hasScheduledNextRunAtMs(next) && nowMs >= next) {
-    return true;
+    // Startup loads persisted state before maintenance recompute; an `ok`
+    // run that already covered this stale due slot must fall through to the
+    // previous-slot guard so restart catch-up does not duplicate it.
+    const alreadyCompletedDueCronSlot =
+      params.allowCronMissedRunByLastRun &&
+      job.schedule.kind === "cron" &&
+      lastRunStatus === "ok" &&
+      typeof job.state.lastRunAtMs === "number" &&
+      Number.isFinite(job.state.lastRunAtMs) &&
+      job.state.lastRunAtMs >= next;
+    if (!alreadyCompletedDueCronSlot) {
+      return true;
+    }
   }
   if (!params.allowCronMissedRunByLastRun || job.schedule.kind !== "cron") {
     return false;
