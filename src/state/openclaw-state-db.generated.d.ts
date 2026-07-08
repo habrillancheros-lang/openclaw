@@ -536,6 +536,16 @@ export interface FlowRuns {
   wait_json: string | null;
 }
 
+export interface GatewayBootLifecycle {
+  boot_id: string;
+  completed_at_ms: number | null;
+  outcome: string | null;
+  pid: number;
+  reason: string | null;
+  started_at_ms: number;
+  startup_reason: string | null;
+}
+
 export interface GatewayRestartAudit {
   audit_json: string | null;
   coalesced: number | null;
@@ -551,16 +561,6 @@ export interface GatewayRestartAudit {
   reason: string | null;
   session_key: string | null;
   source: string | null;
-}
-
-export interface GatewayBootLifecycle {
-  boot_id: string;
-  completed_at_ms: number | null;
-  outcome: string | null;
-  pid: number;
-  reason: string | null;
-  started_at_ms: number;
-  startup_reason: string | null;
 }
 
 export interface GatewayRestartHandoff {
@@ -1106,7 +1106,6 @@ export interface DB {
   diagnostic_stability_bundles: DiagnosticStabilityBundles;
   exec_approvals_config: ExecApprovalsConfig;
   flow_runs: FlowRuns;
-  gateway_restart_audit: GatewayRestartAudit;
   gateway_boot_lifecycle: GatewayBootLifecycle;
   gateway_restart_audit: GatewayRestartAudit;
   gateway_restart_handoff: GatewayRestartHandoff;
