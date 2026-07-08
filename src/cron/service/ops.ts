@@ -489,7 +489,6 @@ export async function listPage(state: CronServiceState, opts?: CronListPageOptio
 
 type CronRollbackSnapshot = {
   store: CronStoreFile | null;
-  pendingCatchupDeferralJobIds: Set<string>;
 };
 
 // Rolls the live scheduler state back to its pre-mutation snapshot when the
@@ -507,7 +506,6 @@ async function persistOrRestore(
     await persist(state);
   } catch (err) {
     state.store = snapshot.store;
-    state.pendingCatchupDeferralJobIds = snapshot.pendingCatchupDeferralJobIds;
     throw err;
   }
   for (const notify of postPersistAutoDisableNotifications) {
@@ -518,7 +516,6 @@ async function persistOrRestore(
 function snapshotStoreForRollback(state: CronServiceState): CronRollbackSnapshot {
   return {
     store: state.store ? structuredClone(state.store) : null,
-    pendingCatchupDeferralJobIds: new Set(state.pendingCatchupDeferralJobIds),
   };
 }
 
