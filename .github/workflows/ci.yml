@@ -2292,13 +2292,16 @@ jobs:
           done
           adb shell cmd package list packages >/dev/null
           adb install -r "$APK"
+          adb shell pm clear ai.openclaw.app
+          adb reverse tcp:18789 tcp:18789
+          adb reverse --list
           adb shell am force-stop ai.openclaw.app || true
           cat >/tmp/openclaw.node.xml <<'PREFS'
           <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
           <map>
             <boolean name="onboarding.completed" value="true" />
             <boolean name="gateway.manual.enabled" value="true" />
-            <string name="gateway.manual.host">10.0.2.2</string>
+            <string name="gateway.manual.host">127.0.0.1</string>
             <int name="gateway.manual.port" value="18789" />
             <boolean name="gateway.manual.tls" value="false" />
             <string name="node.displayName">Proof Pixel</string>
