@@ -408,10 +408,6 @@ function resolveHostedCatalogFeedSource(params: {
   hostnameAllowlist: string[];
   verification?: OfficialExternalPluginCatalogFeedVerification;
 } {
-  const profileConfig = resolveOfficialExternalPluginCatalogProfileConfig(
-    params.catalogConfig,
-    params.env,
-  );
   const explicitFeedUrl = normalizeOptionalString(params.feedUrl);
   const explicitProfileName = normalizeOptionalString(params.feedProfile);
   if (explicitFeedUrl) {
@@ -419,8 +415,17 @@ function resolveHostedCatalogFeedSource(params: {
     if (!OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_HOSTNAME_ALLOWLIST.includes(url.hostname)) {
       throw new Error("hosted catalog feed URL hostname is not allowed");
     }
+    const profileConfig =
+      explicitProfileName === undefined
+        ? undefined
+        : resolveOfficialExternalPluginCatalogProfileConfig(
+            params.catalogConfig,
+            params.catalogConfig?.feeds?.[explicitProfileName]
+              ? undefined
+              : (params.env ?? process.env),
+          );
     const profile =
-      explicitProfileName === undefined ? undefined : profileConfig.feeds[explicitProfileName];
+      explicitProfileName === undefined ? undefined : profileConfig?.feeds[explicitProfileName];
     if (explicitProfileName !== undefined && !profile) {
       throw new Error(`hosted catalog feed profile "${explicitProfileName}" is not configured`);
     }
@@ -431,6 +436,10 @@ function resolveHostedCatalogFeedSource(params: {
     };
   }
   const profileName = explicitProfileName ?? DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PROFILE;
+  const profileConfig = resolveOfficialExternalPluginCatalogProfileConfig(
+    params.catalogConfig,
+    params.catalogConfig?.feeds?.[profileName] ? undefined : (params.env ?? process.env),
+  );
   const profile = profileConfig.feeds[profileName];
   if (!profile) {
     throw new Error(`hosted catalog feed profile "${profileName}" is not configured`);

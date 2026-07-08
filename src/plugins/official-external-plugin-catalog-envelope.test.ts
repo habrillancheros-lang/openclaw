@@ -85,7 +85,7 @@ describe("official external plugin catalog signed envelopes", () => {
     expect(
       createOfficialExternalPluginCatalogEnvelopeSigningInput({
         payloadType: OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_PAYLOAD_TYPE,
-        payload: "abc",
+        payload: Buffer.from("abc", "utf8").toString("base64url"),
       }),
     ).toBe("DSSEv1 49 openclaw.official-external-plugin-catalog-feed.v1 3 abc");
   });

@@ -814,6 +814,58 @@ describe("official external plugin catalog", () => {
     }
   });
 
+  it("uses process env for default ClawHub feed trust when no test env is injected", async () => {
+    const previousKeyId =
+      process.env[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV];
+    const previousPublicKey =
+      process.env[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV];
+    const signed = signedHostedCatalogFeed({
+      keyId: "clawhub-root-process-env-test",
+      feed: {
+        schemaVersion: 2,
+        id: "clawhub-official",
+        generatedAt: "2026-06-25T01:19:39.629Z",
+        sequence: 13,
+        entries: [],
+      },
+    });
+
+    try {
+      process.env[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV] =
+        "clawhub-root-process-env-test";
+      process.env[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV] =
+        signed.publicKeyPem;
+
+      const result = await loadHostedOfficialExternalPluginCatalogEntries({
+        fetchImpl: vi.fn(async () => new Response(signed.body, { status: 200 })),
+        snapshotStore: null,
+      });
+
+      expect(result.source).toBe("hosted");
+      if (result.source === "hosted") {
+        expect(result.trust).toMatchObject({
+          mode: "signed",
+          signedBy: "clawhub-root-process-env-test",
+        });
+      }
+    } finally {
+      if (previousKeyId === undefined) {
+        delete process.env[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV];
+      } else {
+        process.env[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV] =
+          previousKeyId;
+      }
+      if (previousPublicKey === undefined) {
+        delete process.env[
+          DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV
+        ];
+      } else {
+        process.env[DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_PUBLIC_KEY_ENV] =
+          previousPublicKey;
+      }
+    }
+  });
+
   it("fails closed when only part of the default ClawHub trust env is configured", async () => {
     const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
 
@@ -829,6 +881,31 @@ describe("official external plugin catalog", () => {
     expect(result.source).toBe("bundled-fallback");
     if (result.source === "bundled-fallback") {
       expect(result.error).toContain("requires both key id and public key env vars");
+    }
+  });
+
+  it("lets an explicit feed URL bypass partial default ClawHub trust env", async () => {
+    const unsignedBody = JSON.stringify({
+      schemaVersion: 2,
+      id: "clawhub-official",
+      generatedAt: "2026-06-25T01:19:39.629Z",
+      sequence: 12,
+      entries: [],
+    });
+
+    const result = await loadHostedOfficialExternalPluginCatalogEntries({
+      feedUrl: DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL,
+      fetchImpl: vi.fn(async () => new Response(unsignedBody, { status: 200 })),
+      env: {
+        [DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_CLAWHUB_TRUSTED_KEY_ID_ENV]:
+          "clawhub-root-test",
+      },
+      snapshotStore: null,
+    });
+
+    expect(result.source).toBe("hosted");
+    if (result.source === "hosted") {
+      expect(result.trust).toBeUndefined();
     }
   });
 

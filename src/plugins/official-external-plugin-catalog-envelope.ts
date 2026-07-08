@@ -207,7 +207,8 @@ function parseOfficialExternalPluginCatalogSignedEnvelope(raw: unknown): {
 }
 
 function dssePreAuthenticationEncoding(payloadType: string, payload: string): string {
-  return `DSSEv1 ${payloadType.length} ${payloadType} ${payload.length} ${payload}`;
+  const payloadBytes = Buffer.from(payload, "base64url");
+  return `DSSEv1 ${payloadType.length} ${payloadType} ${payloadBytes.length} ${payloadBytes.toString("utf8")}`;
 }
 
 function decodeOfficialExternalPluginCatalogEnvelopePayload(
