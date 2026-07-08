@@ -30,6 +30,10 @@ export const WHATSAPP_AUTH_UNSTABLE_CODE = "whatsapp-auth-unstable";
 const authStoreLogger = getChildLogger({ module: "web-auth-store" });
 const emptyWebSelfId = () => ({ e164: null, jid: null, lid: null }) as const;
 export type WhatsAppWebAuthState = "linked" | "not-linked" | "unstable";
+export type WhatsAppStalePhoneCodePairingAuthCleanupResult =
+  | "not-needed"
+  | "cleared"
+  | "stale-not-cleared";
 
 export class WhatsAppAuthUnstableError extends Error {
   readonly code = WHATSAPP_AUTH_UNSTABLE_CODE;
@@ -76,6 +80,66 @@ function isValidJson(raw: string): boolean {
   }
 }
 
+export type WhatsAppWebCredsPayload = {
+  account?: unknown;
+  registered?: unknown;
+  pairingCode?: unknown;
+  signalIdentities?: unknown;
+  me?: {
+    id?: unknown;
+    lid?: unknown;
+  } | null;
+};
+
+function parseWebCredsPayload(raw: string): WhatsAppWebCredsPayload | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as WhatsAppWebCredsPayload) : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasUsableWebIdentity(payload: WhatsAppWebCredsPayload): boolean {
+  const id = payload.me?.id;
+  const lid = payload.me?.lid;
+  return (
+    (typeof id === "string" && id.trim().length > 0) ||
+    (typeof lid === "string" && lid.trim().length > 0)
+  );
+}
+
+export function isLinkedWebCredsPayload(payload: WhatsAppWebCredsPayload): boolean {
+  return hasUsableWebIdentity(payload) && !isPartialPhoneCodePairingCredsPayload(payload);
+}
+
+function isLinkedWebCredsRaw(raw: string): boolean {
+  const payload = parseWebCredsPayload(raw);
+  return Boolean(payload && isLinkedWebCredsPayload(payload));
+}
+
+function hasSuccessfulPhoneCodePairingMaterial(payload: WhatsAppWebCredsPayload): boolean {
+  return Boolean(
+    (payload.account && typeof payload.account === "object") ||
+    (Array.isArray(payload.signalIdentities) && payload.signalIdentities.length > 0),
+  );
+}
+
+function isPartialPhoneCodePairingCredsPayload(payload: WhatsAppWebCredsPayload): boolean {
+  return (
+    payload.registered === false &&
+    typeof payload.pairingCode === "string" &&
+    payload.pairingCode.trim().length > 0 &&
+    hasUsableWebIdentity(payload) &&
+    !hasSuccessfulPhoneCodePairingMaterial(payload)
+  );
+}
+
+function isPartialPhoneCodePairingCredsRaw(raw: string): boolean {
+  const payload = parseWebCredsPayload(raw);
+  return Boolean(payload && isPartialPhoneCodePairingCredsPayload(payload));
+}
+
 export async function restoreCredsFromBackupIfNeeded(authDir: string): Promise<boolean> {
   const logger = getChildLogger({ module: "web-session" });
   try {
@@ -115,12 +179,7 @@ export async function webAuthExists(authDir: string = resolveDefaultWebAuthDir()
   if (!raw) {
     return false;
   }
-  try {
-    JSON.parse(raw);
-    return true;
-  } catch {
-    return false;
-  }
+  return isLinkedWebCredsRaw(raw);
 }
 
 function resolveWebAuthState(params: {
@@ -236,6 +295,31 @@ async function clearBaileysAuthFiles(authDir: string) {
       await fs.rm(path.join(authDir, entry.name), { force: true });
     }),
   );
+}
+
+export async function clearStalePhoneCodePairingAuthIfNeeded(params: {
+  authDir: string;
+  isLegacyAuthDir: boolean;
+  runtime?: RuntimeEnv;
+}): Promise<WhatsAppStalePhoneCodePairingAuthCleanupResult> {
+  const resolvedAuthDir = resolveUserPath(params.authDir);
+  const barrierResult = await waitForWebAuthBarrier(
+    resolvedAuthDir,
+    "clearStalePhoneCodePairingAuthIfNeeded",
+  );
+  if (barrierResult === "timed_out") {
+    return "not-needed";
+  }
+  const raw = await readWebCredsJsonRaw(resolveWebCredsPath(resolvedAuthDir));
+  if (!raw || !isPartialPhoneCodePairingCredsRaw(raw)) {
+    return "not-needed";
+  }
+  const cleared = await logoutWeb({
+    authDir: resolvedAuthDir,
+    isLegacyAuthDir: params.isLegacyAuthDir,
+    runtime: params.runtime,
+  });
+  return cleared ? "cleared" : "stale-not-cleared";
 }
 
 async function shouldClearOnLogout(authDir: string, isLegacyAuthDir: boolean): Promise<boolean> {

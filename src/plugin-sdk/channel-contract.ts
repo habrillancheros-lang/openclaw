@@ -41,4 +41,8 @@ export type {
   ChannelOutboundPayloadHint,
   ChannelStatusAdapter,
 } from "../channels/plugins/types.adapters.js";
+export type {
+  ChannelLoginMethod,
+  ChannelLoginMethodKind,
+} from "../channels/plugins/channel-login-method.types.js";
 export type { ChannelRuntimeSurface } from "../channels/plugins/channel-runtime-surface.types.js";

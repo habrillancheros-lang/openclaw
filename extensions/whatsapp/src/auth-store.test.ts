@@ -13,6 +13,7 @@ import {
   readWebAuthState,
   readWebSelfId,
   readWebSelfIdentity,
+  clearStalePhoneCodePairingAuthIfNeeded,
   restoreCredsFromBackupIfNeeded,
   webAuthExists,
   WhatsAppAuthUnstableError,
@@ -179,6 +180,115 @@ describe("auth-store", () => {
         jid: "15551234567@s.whatsapp.net",
         lid: null,
       },
+    });
+  });
+
+  it("does not treat partial phone-code pairing creds as linked", async () => {
+    await withOwnedOAuthAuthDir("openclaw-wa-auth-phone-code-partial", async (authDir) => {
+      fsSync.writeFileSync(
+        path.join(authDir, "creds.json"),
+        JSON.stringify({
+          registered: false,
+          pairingCode: "12345678",
+          me: { id: "15551234567@s.whatsapp.net" },
+        }),
+        "utf-8",
+      );
+      const runtime = {
+        log: vi.fn(),
+        error: vi.fn(),
+        exit: vi.fn(),
+      };
+
+      expect(hasWebCredsSync(authDir)).toBe(true);
+      await expect(webAuthExists(authDir)).resolves.toBe(false);
+      await expect(readWebAuthState(authDir)).resolves.toBe("not-linked");
+      await expect(
+        clearStalePhoneCodePairingAuthIfNeeded({
+          authDir,
+          isLegacyAuthDir: false,
+          runtime: runtime as never,
+        }),
+      ).resolves.toBe("cleared");
+      expect(fsSync.existsSync(authDir)).toBe(false);
+    });
+  });
+
+  it("reports partial phone-code creds that cannot be cleared from a custom auth dir", async () => {
+    const authDir = createTempAuthDir("openclaw-wa-auth-phone-code-external-partial");
+    const credsPath = path.join(authDir, "creds.json");
+    fsSync.writeFileSync(
+      credsPath,
+      JSON.stringify({
+        registered: false,
+        pairingCode: "12345678",
+        me: { id: "15551234567@s.whatsapp.net" },
+      }),
+      "utf-8",
+    );
+
+    await expect(
+      clearStalePhoneCodePairingAuthIfNeeded({
+        authDir,
+        isLegacyAuthDir: false,
+      }),
+    ).resolves.toBe("stale-not-cleared");
+    expect(fsSync.existsSync(credsPath)).toBe(true);
+  });
+
+  it("treats completed phone-code pairing creds as linked", async () => {
+    const authDir = createTempAuthDir("openclaw-wa-auth-phone-code-linked");
+    fsSync.writeFileSync(
+      path.join(authDir, "creds.json"),
+      JSON.stringify({
+        registered: false,
+        pairingCode: "12345678",
+        me: { id: "15551234567@s.whatsapp.net" },
+        account: {},
+        signalIdentities: [{ identifier: { name: "15551234567", deviceId: 0 } }],
+      }),
+      "utf-8",
+    );
+
+    await expect(webAuthExists(authDir)).resolves.toBe(true);
+    await expect(readWebAuthState(authDir)).resolves.toBe("linked");
+  });
+
+  it("preserves completed phone-code creds saved before stale cleanup reads", async () => {
+    await withOwnedOAuthAuthDir("openclaw-wa-auth-phone-code-save-race", async (authDir) => {
+      const credsPath = path.join(authDir, "creds.json");
+      fsSync.writeFileSync(
+        credsPath,
+        JSON.stringify({
+          registered: false,
+          pairingCode: "12345678",
+          me: { id: "15551234567@s.whatsapp.net" },
+        }),
+        "utf-8",
+      );
+      hoisted.waitForCredsSaveQueueWithTimeout.mockImplementationOnce(async () => {
+        fsSync.writeFileSync(
+          credsPath,
+          JSON.stringify({
+            registered: false,
+            pairingCode: "12345678",
+            me: { id: "15551234567@s.whatsapp.net" },
+            account: {},
+            signalIdentities: [{ identifier: { name: "15551234567", deviceId: 0 } }],
+          }),
+          "utf-8",
+        );
+        return "drained";
+      });
+
+      await expect(
+        clearStalePhoneCodePairingAuthIfNeeded({
+          authDir,
+          isLegacyAuthDir: false,
+        }),
+      ).resolves.toBe("not-needed");
+      expect(fsSync.existsSync(credsPath)).toBe(true);
+      await expect(webAuthExists(authDir)).resolves.toBe(true);
     });
   });
 

@@ -10,6 +10,8 @@ vi.mock("./session.js", async () => {
   const sock = {
     ev,
     ws: { close: vi.fn() },
+    authState: { creds: { registered: false } },
+    requestPairingCode: vi.fn().mockResolvedValue("12345678"),
     sendPresenceUpdate: vi.fn(),
     sendMessage: vi.fn(),
   };
@@ -28,20 +30,54 @@ vi.mock("./auth-store.js", async () => {
   const actual = await vi.importActual<typeof import("./auth-store.js")>("./auth-store.js");
   return {
     ...actual,
+    clearStalePhoneCodePairingAuthIfNeeded: vi.fn(async () => "not-needed"),
     restoreCredsFromBackupIfNeeded: vi.fn(async () => false),
   };
 });
 
 import type { waitForWaConnection } from "./session.js";
 let loginWeb: typeof import("./login.js").loginWeb;
+let loginWebWithPhoneCode: typeof import("./login.js").loginWebWithPhoneCode;
+let normalizeWhatsAppPairingPhoneNumber: typeof import("./login.js").normalizeWhatsAppPairingPhoneNumber;
 let createWaSocket: typeof import("./session.js").createWaSocket;
+let WHATSAPP_PHONE_CODE_BROWSER: typeof import("./session.js").WHATSAPP_PHONE_CODE_BROWSER;
+let clearStalePhoneCodePairingAuthIfNeeded: typeof import("./auth-store.js").clearStalePhoneCodePairingAuthIfNeeded;
 let restoreCredsFromBackupIfNeeded: typeof import("./auth-store.js").restoreCredsFromBackupIfNeeded;
+
+function createPhoneCodeSocket(
+  pairingCode: string,
+  creds: Record<string, unknown> = { registered: false },
+) {
+  return {
+    ev: new EventEmitter(),
+    ws: { close: vi.fn() },
+    authState: { creds },
+    requestPairingCode: vi.fn().mockResolvedValue(pairingCode),
+    sendPresenceUpdate: vi.fn(),
+    sendMessage: vi.fn(),
+  };
+}
+
+function resolveSocketAfterImmediateQr(sock: ReturnType<typeof createPhoneCodeSocket>) {
+  return async (_printQr: boolean, _verbose: boolean, opts?: { onQr?: (qr: string) => void }) => {
+    opts?.onQr?.("ready");
+    return sock as never;
+  };
+}
+
+async function flushAsyncTurns(count = 8): Promise<void> {
+  for (let index = 0; index < count; index += 1) {
+    await Promise.resolve();
+  }
+}
 
 describe("web login", () => {
   beforeAll(async () => {
-    ({ loginWeb } = await import("./login.js"));
-    ({ createWaSocket } = await import("./session.js"));
-    ({ restoreCredsFromBackupIfNeeded } = await import("./auth-store.js"));
+    ({ loginWeb, loginWebWithPhoneCode, normalizeWhatsAppPairingPhoneNumber } =
+      await import("./login.js"));
+    ({ createWaSocket, WHATSAPP_PHONE_CODE_BROWSER } = await import("./session.js"));
+    ({ clearStalePhoneCodePairingAuthIfNeeded, restoreCredsFromBackupIfNeeded } =
+      await import("./auth-store.js"));
   });
 
   beforeEach(() => {
@@ -82,6 +118,175 @@ describe("web login", () => {
       success("✅ Recovered from creds.json.bak; web session ready."),
     );
     consoleLog.mockRestore();
+  });
+
+  it("normalizes phone-code login numbers for Baileys", () => {
+    expect(normalizeWhatsAppPairingPhoneNumber("+1 (555) 123-4567")).toBe("15551234567");
+    expect(() => normalizeWhatsAppPairingPhoneNumber("+44 (0) 20 7946 0958")).toThrow(
+      "must omit optional trunk prefixes",
+    );
+  });
+
+  it("requests a phone pairing code and waits for the existing login result flow", async () => {
+    const sock = createPhoneCodeSocket("12345678");
+    vi.mocked(createWaSocket).mockImplementationOnce(resolveSocketAfterImmediateQr(sock));
+    const waiter: typeof waitForWaConnection = vi.fn().mockResolvedValue(undefined);
+    const runtime = {
+      log: vi.fn(),
+      error: vi.fn(),
+      exit: vi.fn(),
+    };
+
+    const loginPromise = loginWebWithPhoneCode(
+      false,
+      "+1 (555) 123-4567",
+      waiter,
+      runtime as never,
+    );
+    await loginPromise;
+
+    expect(sock.requestPairingCode).toHaveBeenCalledWith("15551234567");
+    expect(vi.mocked(createWaSocket).mock.calls[0]?.[2]).toEqual(
+      expect.objectContaining({ browser: WHATSAPP_PHONE_CODE_BROWSER }),
+    );
+    expect(waiter).toHaveBeenCalled();
+    expect(runtime.log).toHaveBeenCalledWith(success("WhatsApp pairing code: 1234 5678"));
+    expect(runtime.log).toHaveBeenCalledWith(
+      success("✅ Linked with phone code! Credentials saved for future sends."),
+    );
+  });
+
+  it("fails before socket creation when stale phone-code creds could not be cleared", async () => {
+    vi.mocked(clearStalePhoneCodePairingAuthIfNeeded).mockResolvedValueOnce("stale-not-cleared");
+    const waiter: typeof waitForWaConnection = vi.fn().mockResolvedValue(undefined);
+    const runtime = {
+      log: vi.fn(),
+      error: vi.fn(),
+      exit: vi.fn(),
+    };
+
+    await expect(
+      loginWebWithPhoneCode(false, "+1 (555) 123-4567", waiter, runtime as never),
+    ).rejects.toThrow("Previous WhatsApp phone-code login left partial credentials");
+
+    expect(createWaSocket).not.toHaveBeenCalled();
+    expect(waiter).not.toHaveBeenCalled();
+  });
+
+  it("connects completed phone-code creds without waiting for a fresh QR", async () => {
+    const sock = createPhoneCodeSocket("12345678", {
+      registered: false,
+      pairingCode: "12345678",
+      me: { id: "15551234567@s.whatsapp.net" },
+      account: {},
+      signalIdentities: [{ identifier: { name: "15551234567", deviceId: 0 } }],
+    });
+    vi.mocked(createWaSocket).mockResolvedValueOnce(sock as never);
+    const waiter: typeof waitForWaConnection = vi.fn().mockResolvedValue(undefined);
+    const runtime = {
+      log: vi.fn(),
+      error: vi.fn(),
+      exit: vi.fn(),
+    };
+
+    await loginWebWithPhoneCode(false, "+1 (555) 123-4567", waiter, runtime as never);
+
+    expect(sock.requestPairingCode).not.toHaveBeenCalled();
+    expect(waiter).toHaveBeenCalledWith(sock, { timeout: "none" });
+    expect(runtime.log).toHaveBeenCalledWith(
+      success("✅ Linked with phone code! Credentials saved for future sends."),
+    );
+  });
+
+  it("rejects completed phone-code creds linked to a different requested number", async () => {
+    const sock = createPhoneCodeSocket("12345678", {
+      registered: false,
+      pairingCode: "12345678",
+      me: { id: "15551234567@s.whatsapp.net" },
+      account: {},
+      signalIdentities: [{ identifier: { name: "15551234567", deviceId: 0 } }],
+    });
+    vi.mocked(createWaSocket).mockResolvedValueOnce(sock as never);
+    const waiter: typeof waitForWaConnection = vi.fn().mockResolvedValue(undefined);
+    const runtime = {
+      log: vi.fn(),
+      error: vi.fn(),
+      exit: vi.fn(),
+    };
+
+    await expect(
+      loginWebWithPhoneCode(false, "+1 (666) 123-4567", waiter, runtime as never),
+    ).rejects.toThrow("Existing WhatsApp credentials are linked to +15551234567");
+
+    expect(sock.requestPairingCode).not.toHaveBeenCalled();
+    expect(waiter).not.toHaveBeenCalled();
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("not +16661234567"));
+  });
+
+  it("keeps LID-only completed phone-code creds when the linked phone cannot be proven different", async () => {
+    const sock = createPhoneCodeSocket("12345678", {
+      registered: false,
+      pairingCode: "12345678",
+      me: { lid: "12345@lid" },
+      account: {},
+      signalIdentities: [{ identifier: { name: "15551234567", deviceId: 0 } }],
+    });
+    vi.mocked(createWaSocket).mockResolvedValueOnce(sock as never);
+    const waiter: typeof waitForWaConnection = vi.fn().mockResolvedValue(undefined);
+    const runtime = {
+      log: vi.fn(),
+      error: vi.fn(),
+      exit: vi.fn(),
+    };
+
+    await loginWebWithPhoneCode(false, "+1 (555) 123-4567", waiter, runtime as never);
+
+    expect(sock.requestPairingCode).not.toHaveBeenCalled();
+    expect(waiter).toHaveBeenCalledWith(sock, { timeout: "none" });
+  });
+
+  it("requests a new phone pairing code after a timeout replacement socket", async () => {
+    const firstSock = createPhoneCodeSocket("11112222");
+    const secondSock = createPhoneCodeSocket("33334444");
+    vi.mocked(createWaSocket)
+      .mockImplementationOnce(resolveSocketAfterImmediateQr(firstSock))
+      .mockImplementationOnce(resolveSocketAfterImmediateQr(secondSock));
+    const timeoutError = Object.assign(new Error("timeout"), {
+      output: { statusCode: 408 },
+    });
+    const waiter: typeof waitForWaConnection = vi
+      .fn()
+      .mockRejectedValueOnce(timeoutError)
+      .mockResolvedValueOnce(undefined);
+    const runtime = {
+      log: vi.fn(),
+      error: vi.fn(),
+      exit: vi.fn(),
+    };
+
+    const loginPromise = loginWebWithPhoneCode(false, "+15551234567", waiter, runtime as never);
+    await flushAsyncTurns();
+    await loginPromise;
+
+    expect(firstSock.requestPairingCode).toHaveBeenCalledWith("15551234567");
+    expect(secondSock.requestPairingCode).toHaveBeenCalledWith("15551234567");
+    expect(vi.mocked(createWaSocket).mock.calls[0]?.[2]).toEqual(
+      expect.objectContaining({ browser: WHATSAPP_PHONE_CODE_BROWSER }),
+    );
+    expect(vi.mocked(createWaSocket).mock.calls[1]?.[2]).toEqual(
+      expect.objectContaining({ browser: WHATSAPP_PHONE_CODE_BROWSER }),
+    );
+    expect(clearStalePhoneCodePairingAuthIfNeeded).toHaveBeenCalledTimes(2);
+    const cleanupBeforeReplacement = vi.mocked(clearStalePhoneCodePairingAuthIfNeeded).mock
+      .invocationCallOrder[1];
+    const replacementCreate = vi.mocked(createWaSocket).mock.invocationCallOrder[1];
+    if (cleanupBeforeReplacement === undefined || replacementCreate === undefined) {
+      throw new Error("expected cleanup and replacement socket calls");
+    }
+    expect(cleanupBeforeReplacement).toBeLessThan(replacementCreate);
+    expect(runtime.log).toHaveBeenCalledWith(success("WhatsApp pairing code: 1111 2222"));
+    expect(runtime.log).toHaveBeenCalledWith(success("WhatsApp pairing code: 3333 4444"));
+    expect(waiter).toHaveBeenCalledTimes(2);
   });
 });
 
