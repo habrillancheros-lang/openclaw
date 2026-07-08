@@ -5,6 +5,7 @@
  * copies instead of reusing host-path snapshots.
  */
 import path from "node:path";
+import { resolveSkillsLimits } from "../../skills/loading/workspace.js";
 import type {
   SkillEligibilityContext,
   SkillEntry,
@@ -140,6 +141,8 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   sandbox?: SandboxSkillRuntimeContext | null;
   effectiveWorkspace: string;
   skillsSnapshot?: SkillSnapshot;
+  config?: import("../../config/types.openclaw.js").OpenClawConfig;
+  agentId?: string;
 }): {
   skillsEligibility?: SkillEligibilityContext;
   skillsPromptWorkspaceDir: string;
@@ -161,16 +164,19 @@ export function resolveSandboxSkillRuntimeInputs(params: {
     const sandboxSkillsSnapshot =
       params.sandbox.skipSkillsSync && params.skillsSnapshot?.resolvedSkills
         ? (() => {
-            const MAX_SKILLS_IN_PROMPT = 150;
-            const MAX_SKILLS_PROMPT_CHARS = 18_000;
-            const skills = params.skillsSnapshot!.resolvedSkills!.slice(0, MAX_SKILLS_IN_PROMPT);
+            const limits = resolveSkillsLimits(params.config, params.agentId);
+            const skills = params.skillsSnapshot!.resolvedSkills!.slice(
+              0,
+              limits.maxSkillsInPrompt,
+            );
             // Build name-only lines and respect the char limit
             const lines = ["<available_skills>"];
             for (const s of skills) {
               const line = `  <skill>\n    <name>${escapeXml(s.name)}</name>\n  </skill>`;
-              // Check if adding this line would exceed the limit (excluding outer tags)
+              // Check if adding this line would exceed the limit
               if (
-                [...lines, line, "</available_skills>"].join("\n").length > MAX_SKILLS_PROMPT_CHARS
+                [...lines, line, "</available_skills>"].join("\n").length >
+                limits.maxSkillsPromptChars
               ) {
                 break;
               }
