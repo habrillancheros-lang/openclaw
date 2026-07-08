@@ -52,10 +52,8 @@ import {
   MIN_AUDIO_FILE_BYTES,
 } from "./defaults.constants.js";
 import { fileExists } from "./fs.js";
-import {
-  normalizeImageDescriptionInput,
-  resolveImageDescriptionCompressionPolicy,
-} from "./image-input-normalize.js";
+import { resolveImageDescriptionCompressionPolicy } from "./image-compression-policy.js";
+import { normalizeImageDescriptionInput } from "./image-input-normalize.js";
 import { describeImageWithModel } from "./image-runtime.js";
 import { resolveOpenAiAudioAuthModelApi } from "./openai-audio-api.js";
 import { normalizeMediaExecutionProviderId } from "./provider-id.js";
@@ -786,7 +784,13 @@ export async function runProviderEntry(params: {
     const normalizedMedia = await normalizeImageDescriptionInput({
       buffer: media.buffer,
       fileName: media.fileName,
-      imageCompression: resolveImageDescriptionCompressionPolicy(cfg),
+      imageCompression: await resolveImageDescriptionCompressionPolicy({
+        cfg,
+        provider: requestProviderId,
+        model: modelId,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+      }),
       mime: media.mime,
       maxBytes,
     });
