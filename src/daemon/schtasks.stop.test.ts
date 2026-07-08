@@ -100,7 +100,9 @@ function expectGatewayTermination(pid: number) {
     expect(killProcessTree).not.toHaveBeenCalled();
     return;
   }
-  expect(killProcessTree).toHaveBeenCalledWith(pid, { graceMs: 300, detached: true });
+  // Gateway listener PIDs are resolved by argv/port ownership, not spawn-time detached facts,
+  // so they should use the leader-checked default without explicit detached override.
+  expect(killProcessTree).toHaveBeenCalledWith(pid, { graceMs: 300 });
 }
 
 async function withPreparedGatewayTask(
@@ -365,8 +367,8 @@ describe("Scheduled Task stop/restart cleanup", () => {
       await stopScheduledTask({ env, stdout });
 
       if (process.platform !== "win32") {
-        expect(killProcessTree).toHaveBeenNthCalledWith(1, 4242, { graceMs: 300, detached: true });
-        expect(killProcessTree).toHaveBeenNthCalledWith(2, 5252, { graceMs: 300, detached: true });
+        expect(killProcessTree).toHaveBeenNthCalledWith(1, 4242, { graceMs: 300 });
+        expect(killProcessTree).toHaveBeenNthCalledWith(2, 5252, { graceMs: 300 });
       } else {
         expect(killProcessTree).not.toHaveBeenCalled();
       }
