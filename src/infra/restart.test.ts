@@ -32,6 +32,7 @@ vi.mock("./ports-lsof.js", () => ({
 }));
 
 vi.mock("../config/paths.js", () => ({
+  STATE_DIR: "/tmp/openclaw-state",
   resolveGatewayPort: (...args: unknown[]) => resolveGatewayPortMock(...args),
   resolveStateDir: (env: NodeJS.ProcessEnv = process.env) =>
     env.OPENCLAW_STATE_DIR ?? "/tmp/openclaw-state",
@@ -44,6 +45,7 @@ const {
   scheduleGatewaySigusr1Restart,
   triggerOpenClawRestart,
 } = await import("./restart.js");
+const { requestSafeGatewayRestart } = await import("./restart-coordinator.js");
 const { closeOpenClawStateDatabase, openOpenClawStateDatabase } =
   await import("../state/openclaw-state-db.js");
 
@@ -158,6 +160,57 @@ describe("restart diagnostics", () => {
         expect(row.preflight_json).toContain('"authorization":"<redacted>"');
         expect(JSON.stringify(row)).not.toContain("1515157916540211291");
         expect(JSON.stringify(row)).not.toContain("secret-token-value");
+      });
+    } finally {
+      restartTesting.resetSigusr1State();
+      closeOpenClawStateDatabase();
+      rmSync(stateDir, { force: true, recursive: true });
+    }
+  });
+
+  it("keeps active task titles out of durable restart audit rows", () => {
+    const stateDir = mkdtempSync(path.join(os.tmpdir(), "openclaw-restart-audit-task-"));
+    const taskTitle = "Investigate private customer outage prompt";
+    try {
+      withEnv({ OPENCLAW_STATE_DIR: stateDir }, () => {
+        const result = requestSafeGatewayRestart({
+          delayMs: 60_000,
+          reason: "test restart audit task title redaction",
+          inspect: {
+            getQueueSize: () => 0,
+            getPendingReplies: () => 0,
+            getEmbeddedRuns: () => 0,
+            getCronRuns: () => 0,
+            getActiveTasks: () => 1,
+            getTaskBlockers: () => [
+              {
+                taskId: "task-privacy",
+                runId: "run-privacy",
+                status: "running",
+                runtime: "acp",
+                label: "investigation",
+                title: taskTitle,
+              },
+            ],
+          },
+        });
+
+        expect(result.preflight.summary).toContain(taskTitle);
+        const { db } = openOpenClawStateDatabase({ env: process.env });
+        const row = db
+          .prepare(
+            "SELECT audit_json, preflight_json FROM gateway_restart_audit ORDER BY created_at DESC LIMIT 1",
+          )
+          .get() as {
+          audit_json: string | null;
+          preflight_json: string | null;
+        };
+        closeOpenClawStateDatabase();
+        restartTesting.resetSigusr1State();
+
+        expect(row.audit_json).toContain("task-privacy");
+        expect(row.preflight_json).toContain("task-privacy");
+        expect(JSON.stringify(row)).not.toContain(taskTitle);
       });
     } finally {
       restartTesting.resetSigusr1State();

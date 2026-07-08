@@ -80,6 +80,52 @@ function formatTaskBlocker(task: ActiveTaskRestartBlocker): string {
     .join(" ");
 }
 
+function formatDurableTaskBlocker(task: ActiveTaskRestartBlocker): string {
+  return [
+    `taskId=${task.taskId}`,
+    task.runId ? `runId=${task.runId}` : null,
+    `status=${task.status}`,
+    `runtime=${task.runtime}`,
+    task.label ? `label=${task.label}` : null,
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join(" ");
+}
+
+function createAuditSafeRestartBlocker(
+  blocker: SafeGatewayRestartBlocker,
+): SafeGatewayRestartBlocker {
+  if (blocker.kind !== "task" || !blocker.task) {
+    return { ...blocker };
+  }
+  const task: ActiveTaskRestartBlocker = {
+    taskId: blocker.task.taskId,
+    status: blocker.task.status,
+    runtime: blocker.task.runtime,
+    ...(blocker.task.runId ? { runId: blocker.task.runId } : {}),
+    ...(blocker.task.label ? { label: blocker.task.label } : {}),
+  };
+  return {
+    ...blocker,
+    message: formatDurableTaskBlocker(task),
+    task,
+  };
+}
+
+function createAuditSafeGatewayRestartPreflight(
+  preflight: SafeGatewayRestartPreflight,
+): SafeGatewayRestartPreflight {
+  const blockers = preflight.blockers.map(createAuditSafeRestartBlocker);
+  return {
+    ...preflight,
+    blockers,
+    summary:
+      blockers.length === 0
+        ? "safe to restart now"
+        : `restart deferred: ${blockers.map((blocker) => blocker.message).join("; ")}`,
+  };
+}
+
 function createFallbackTaskBlocker(count: number): SafeGatewayRestartBlocker {
   return {
     kind: "task",
@@ -182,6 +228,7 @@ export function requestSafeGatewayRestart(
   } = {},
 ): SafeGatewayRestartRequestResult {
   const preflight = createSafeGatewayRestartPreflight(opts.inspect);
+  const auditPreflight = createAuditSafeGatewayRestartPreflight(preflight);
   const skipDeferral = opts.skipDeferral === true;
   const reason = opts.reason ?? "gateway.restart.safe";
   const restart = scheduleGatewaySigusr1Restart({
@@ -190,10 +237,10 @@ export function requestSafeGatewayRestart(
     audit: {
       source: "requestSafeGatewayRestart",
       ...opts.audit,
-      preflight,
+      preflight: auditPreflight,
       context: {
         ...opts.audit?.context,
-        preflightSummary: preflight.summary,
+        preflightSummary: auditPreflight.summary,
         preflightCounts: preflight.counts,
       },
     },

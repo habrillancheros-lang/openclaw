@@ -108,6 +108,54 @@ describe("safe gateway restart coordinator", () => {
     );
   });
 
+  it("keeps active task titles out of durable restart audit metadata", () => {
+    scheduleGatewaySigusr1Restart.mockReturnValueOnce({
+      ok: true,
+      pid: 123,
+      signal: "SIGUSR1",
+      delayMs: 0,
+      mode: "emit",
+      coalesced: false,
+      cooldownMsApplied: 0,
+    });
+    const taskTitle = "Build private customer branch";
+
+    const result = requestSafeGatewayRestart({
+      reason: "test.audit-safe-preflight",
+      inspect: {
+        getQueueSize: () => 0,
+        getPendingReplies: () => 0,
+        getEmbeddedRuns: () => 0,
+        getCronRuns: () => 0,
+        getActiveTasks: () => 1,
+        getTaskBlockers: () => [
+          {
+            taskId: "task-1",
+            runId: "run-1",
+            status: "running",
+            runtime: "acp",
+            label: "build",
+            title: taskTitle,
+          },
+        ],
+      },
+    });
+
+    expect(result.preflight.summary).toContain(taskTitle);
+    const scheduled = scheduleGatewaySigusr1Restart.mock.calls.at(-1)?.[0] as {
+      audit?: { context?: Record<string, unknown>; preflight?: { blockers?: unknown[] } };
+    };
+    const persistedAuditMetadata = JSON.stringify(scheduled.audit);
+    const auditBlocker = scheduled.audit?.preflight?.blockers?.[0] as
+      | { message?: string; task?: { title?: string } }
+      | undefined;
+    expect(persistedAuditMetadata).toContain("taskId=task-1");
+    expect(persistedAuditMetadata).not.toContain(taskTitle);
+    expect(String(scheduled.audit?.context?.preflightSummary)).not.toContain(taskTitle);
+    expect(auditBlocker?.message).not.toContain(taskTitle);
+    expect(auditBlocker?.task?.title).toBeUndefined();
+  });
+
   it("surfaces coalesced restart requests", () => {
     scheduleGatewaySigusr1Restart.mockReturnValueOnce({
       ok: true,
