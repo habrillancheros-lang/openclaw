@@ -160,12 +160,28 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         : (params.sandbox.containerWorkdir ?? skillsWorkspaceDir);
     const sandboxSkillsSnapshot =
       params.sandbox.skipSkillsSync && params.skillsSnapshot?.resolvedSkills
-        ? {
-            prompt: `<available_skills>\n${params.skillsSnapshot.resolvedSkills
-              .map((s) => `  <skill>\n    <name>${escapeXml(s.name)}</name>\n  </skill>`)
-              .join("\n")}\n</available_skills>`,
-            skills: params.skillsSnapshot.skills,
-          }
+        ? (() => {
+            const MAX_SKILLS_IN_PROMPT = 150;
+            const MAX_SKILLS_PROMPT_CHARS = 18_000;
+            const skills = params.skillsSnapshot!.resolvedSkills!.slice(0, MAX_SKILLS_IN_PROMPT);
+            // Build name-only lines and respect the char limit
+            const lines = ["<available_skills>"];
+            for (const s of skills) {
+              const line = `  <skill>\n    <name>${escapeXml(s.name)}</name>\n  </skill>`;
+              // Check if adding this line would exceed the limit (excluding outer tags)
+              if (
+                [...lines, line, "</available_skills>"].join("\n").length > MAX_SKILLS_PROMPT_CHARS
+              ) {
+                break;
+              }
+              lines.push(line);
+            }
+            lines.push("</available_skills>");
+            return {
+              prompt: lines.join("\n"),
+              skills: params.skillsSnapshot!.skills,
+            };
+          })()
         : undefined;
     return {
       ...(params.sandbox.skillsEligibility
