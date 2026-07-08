@@ -473,6 +473,7 @@ export const nl: TranslationMap = {
   nav: {
     chat: "Chat",
     settings: "Instellingen",
+    plugins: "Plug-ins",
     expand: "Zijbalk uitvouwen",
     collapse: "Zijbalk samenvouwen",
     resize: "Zijbalkgrootte aanpassen",

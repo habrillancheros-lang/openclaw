@@ -469,6 +469,7 @@ export const ar: TranslationMap = {
   nav: {
     chat: "الدردشة",
     settings: "الإعدادات",
+    plugins: "المكونات الإضافية",
     expand: "توسيع الشريط الجانبي",
     collapse: "طي الشريط الجانبي",
     resize: "تغيير حجم الشريط الجانبي",

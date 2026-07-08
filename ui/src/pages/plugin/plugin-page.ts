@@ -2,11 +2,12 @@ import { consume } from "@lit/context";
 import { html, LitElement, nothing } from "lit";
 import { property, state } from "lit/decorators.js";
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../../api/gateway.ts";
+import type { PluginsUiEntryPointLaunchResult } from "../../api/types.ts";
 import type { RouteId } from "../../app-route-paths.ts";
 import { applicationContext, type ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveEmbedSandbox } from "../../lib/chat/tool-display.ts";
-import { pluginTabKey } from "./route.ts";
+import { pluginEntryPointKey, pluginTabKey } from "./route.ts";
 
 /**
  * Bundled plugin tab views ship with the Control UI and render natively; every
@@ -41,13 +42,17 @@ export class PluginPage extends LitElement {
 
   @property({ attribute: false }) pluginId = "";
   @property({ attribute: false }) tabId = "";
+  @property({ attribute: false }) entryPointPath = "";
+  @property({ attribute: false }) entryPointLabel = "";
 
   @consume({ context: applicationContext, subscribe: false })
   private context?: ApplicationContext<RouteId>;
 
   @state() private bundledView: BundledPluginTabView | null = null;
+  @state() private entryPointFrameSrc = "";
 
   private bundledViewId: string | null = null;
+  private entryPointLaunchKey: string | null = null;
   private stopGatewaySubscription: (() => void) | undefined;
 
   override connectedCallback() {
@@ -67,7 +72,29 @@ export class PluginPage extends LitElement {
     return pluginTabKey({ pluginId: this.pluginId, id: this.tabId });
   }
 
+  private currentEntryPointKey(): string | null {
+    const path = this.entryPointPath.trim();
+    if (!path) {
+      return null;
+    }
+    return pluginEntryPointKey({ pluginId: this.pluginId, id: this.tabId, path });
+  }
+
   override willUpdate() {
+    const entryPointKey = this.currentEntryPointKey();
+    if (entryPointKey) {
+      this.stopBundledView();
+      if (this.entryPointLaunchKey !== entryPointKey) {
+        this.entryPointLaunchKey = entryPointKey;
+        this.entryPointFrameSrc = "";
+        void this.launchEntryPoint(entryPointKey);
+      }
+      return;
+    }
+    if (this.entryPointLaunchKey !== null) {
+      this.entryPointLaunchKey = null;
+      this.entryPointFrameSrc = "";
+    }
     const key = this.tabKey();
     const hasBundledDescriptor = this.tabInfo() !== undefined && key in BUNDLED_TAB_VIEWS;
     // Switching between plugin tabs reuses this element; the previous bundled
@@ -97,10 +124,64 @@ export class PluginPage extends LitElement {
     return tabs.find((tab) => tab.pluginId === this.pluginId && tab.id === this.tabId);
   }
 
+  private async launchEntryPoint(expectedKey: string): Promise<void> {
+    const context = this.context;
+    const path = this.entryPointPath.trim();
+    if (
+      !context ||
+      !context.gateway.snapshot.connected ||
+      !context.gateway.snapshot.client ||
+      !path
+    ) {
+      return;
+    }
+    const client = context.gateway.snapshot.client;
+    const activeSession = context.sessions.state.result?.sessions.find(
+      (row) => row.key === context.gateway.snapshot.sessionKey,
+    );
+    const contextTokens =
+      activeSession?.contextTokens ?? context.sessions.state.result?.defaults?.contextTokens;
+    try {
+      const result = (await client.request("plugins.uiEntryPointLaunch", {
+        id: this.tabId,
+        pluginId: this.pluginId,
+        path,
+        ...(context.gateway.snapshot.sessionKey
+          ? { sessionKey: context.gateway.snapshot.sessionKey }
+          : {}),
+        ...(typeof contextTokens === "number" && contextTokens > 0 ? { contextTokens } : {}),
+      })) as PluginsUiEntryPointLaunchResult;
+      if (this.currentEntryPointKey() === expectedKey) {
+        this.entryPointFrameSrc = result.path;
+      }
+    } catch {
+      if (this.currentEntryPointKey() === expectedKey) {
+        this.entryPointFrameSrc = path;
+      }
+    }
+  }
+
   override render() {
     const context = this.context;
     if (!context) {
       return nothing;
+    }
+    const entryPointKey = this.currentEntryPointKey();
+    if (entryPointKey) {
+      if (!this.entryPointFrameSrc) {
+        return nothing;
+      }
+      return html`
+        <section class="plugin-ui-entry-frame-shell">
+          <iframe
+            class="plugin-ui-entry-frame"
+            src=${this.entryPointFrameSrc}
+            title=${this.entryPointLabel || this.tabId}
+            sandbox=${resolveEmbedSandbox(context.config.current.embedSandboxMode)}
+            referrerpolicy="no-referrer"
+          ></iframe>
+        </section>
+      `;
     }
     // Only advertised tabs render: hello omits descriptors whose plugin is
     // inactive or whose required scopes the connection lacks.

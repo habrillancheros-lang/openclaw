@@ -471,6 +471,7 @@ export const fa: TranslationMap = {
   nav: {
     chat: "چت",
     settings: "تنظیمات",
+    plugins: "افزونه‌ها",
     expand: "گسترش نوار کناری",
     collapse: "جمع کردن نوار کناری",
     resize: "تغییر اندازه نوار کناری",

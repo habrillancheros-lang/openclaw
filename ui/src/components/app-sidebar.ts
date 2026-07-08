@@ -3,7 +3,12 @@ import { LitElement, html, nothing } from "lit";
 import { property, state } from "lit/decorators.js";
 import { keyed } from "lit/directives/keyed.js";
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../api/gateway.ts";
-import type { SessionsListResult } from "../api/types.ts";
+import type {
+  PluginControlUiEntryPoint,
+  PluginsUiEntryPointLaunchResult,
+  PluginsUiEntryPointsResult,
+  SessionsListResult,
+} from "../api/types.ts";
 import {
   cancelRoutePreload,
   DEFAULT_SIDEBAR_PINNED_ROUTES,
@@ -30,6 +35,11 @@ import { t } from "../i18n/index.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
 import { startHoverMarquee, stopHoverMarquee } from "../lib/hover-marquee.ts";
+import {
+  navigateReservedExternalWindow,
+  openExternalUrlSafe,
+  reserveExternalWindow,
+} from "../lib/open-external-url.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import {
   dissolveSessionGroup,
@@ -61,7 +71,12 @@ import {
 } from "../lib/sessions/session-options.ts";
 import { normalizeOptionalString } from "../lib/string-coerce.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
-import { pluginTabKey, pluginTabSearch } from "../pages/plugin/route.ts";
+import {
+  pluginEntryPointKey,
+  pluginEntryPointSearch,
+  pluginTabKey,
+  pluginTabSearch,
+} from "../pages/plugin/route.ts";
 import { icons, type IconName } from "./icons.ts";
 
 type SidebarRecentSession = {
@@ -171,6 +186,7 @@ class AppSidebar extends LitElement {
   @state() private sessionsResult: SessionsListResult | null = null;
   @state() private sessionsAgentId: string | null = null;
   @state() private sessionsLoading = false;
+  @state() private pluginUiEntryPoints: PluginControlUiEntryPoint[] = [];
 
   private stopSessionsSubscription: (() => void) | undefined;
   private stopSessionCreatedSubscription: (() => void) | undefined;
@@ -285,6 +301,26 @@ class AppSidebar extends LitElement {
     this.sessionRowsByAgent = {};
     this.sessionCreatedOrder.clear();
     this.gatewayClient = client;
+    this.pluginUiEntryPoints = [];
+    if (client) {
+      void this.loadPluginUiEntryPoints(client);
+    }
+  }
+
+  private async loadPluginUiEntryPoints(client: GatewayBrowserClient): Promise<void> {
+    try {
+      const result = (await client.request(
+        "plugins.uiEntryPoints",
+        {},
+      )) as PluginsUiEntryPointsResult;
+      if (this.gatewayClient === client) {
+        this.pluginUiEntryPoints = Array.isArray(result.entryPoints) ? result.entryPoints : [];
+      }
+    } catch {
+      if (this.gatewayClient === client) {
+        this.pluginUiEntryPoints = [];
+      }
+    }
   }
 
   private renderBrand() {
@@ -1250,6 +1286,97 @@ class AppSidebar extends LitElement {
       : link;
   }
 
+  private currentSessionContextTokens(): number | undefined {
+    const routeSessionKey = this.getRouteSessionKey();
+    const activeSession = this.sessionsResult?.sessions.find((row) => row.key === routeSessionKey);
+    const contextTokens =
+      activeSession?.contextTokens ?? this.sessionsResult?.defaults?.contextTokens;
+    return typeof contextTokens === "number" && contextTokens > 0 ? contextTokens : undefined;
+  }
+
+  private async launchPluginUiEntryPoint(
+    entryPoint: PluginControlUiEntryPoint,
+    reservedWindow?: WindowProxy | null,
+  ): Promise<string> {
+    const client = this.gatewayClient;
+    if (!client) {
+      return entryPoint.path;
+    }
+    const sessionKey = this.getRouteSessionKey();
+    const contextTokens = this.currentSessionContextTokens();
+    try {
+      const result = (await client.request("plugins.uiEntryPointLaunch", {
+        id: entryPoint.id,
+        pluginId: entryPoint.pluginId,
+        path: entryPoint.path,
+        ...(sessionKey ? { sessionKey } : {}),
+        ...(contextTokens ? { contextTokens } : {}),
+      })) as PluginsUiEntryPointLaunchResult;
+      return result.path;
+    } catch {
+      if (reservedWindow) {
+        reservedWindow.close();
+      }
+      return entryPoint.path;
+    }
+  }
+
+  private renderPluginUiEntryPoint(entryPoint: PluginControlUiEntryPoint) {
+    const search = pluginEntryPointSearch({
+      entryPoint: true,
+      pluginId: entryPoint.pluginId,
+      id: entryPoint.id,
+      path: entryPoint.path,
+      label: entryPoint.label,
+    });
+    const href = `${pathForRoute("plugin", this.basePath)}${search}`;
+    const active =
+      this.activeRouteId === "plugin" &&
+      this.activePluginTabId ===
+        pluginEntryPointKey({
+          pluginId: entryPoint.pluginId,
+          id: entryPoint.id,
+          path: entryPoint.path,
+        });
+    const link = html`
+      <a
+        href=${href}
+        class="nav-item nav-item--plugin ${active ? "nav-item--active" : ""}"
+        @click=${(event: MouseEvent) => {
+          if (!shouldHandleNavigationClick(event)) {
+            return;
+          }
+          event.preventDefault();
+          const openMode = entryPoint.openMode ?? "in-app";
+          if (openMode === "in-app") {
+            this.onNavigate?.("plugin", { search });
+            return;
+          }
+          const reservedWindow = openMode === "new-window" ? reserveExternalWindow() : null;
+          void this.launchPluginUiEntryPoint(entryPoint, reservedWindow).then((path) => {
+            if (openMode === "new-window") {
+              if (reservedWindow) {
+                navigateReservedExternalWindow(reservedWindow, path);
+              } else {
+                openExternalUrlSafe(path);
+              }
+              return;
+            }
+            window.location.assign(path);
+          });
+        }}
+      >
+        <span class="nav-item__icon" aria-hidden="true">${icons.puzzle}</span>
+        ${!this.collapsed
+          ? html`<span class="nav-item__text">${entryPoint.label}</span>`
+          : nothing}
+      </a>
+    `;
+    return this.collapsed
+      ? html`<openclaw-tooltip .content=${entryPoint.label}>${link}</openclaw-tooltip>`
+      : link;
+  }
+
   private renderRecentSession(session: SidebarRecentSession) {
     const rowClass = [
       "sidebar-recent-session",
@@ -1603,6 +1730,9 @@ class AppSidebar extends LitElement {
         <div class="nav-section__items">
           ${moreRoutes.map((routeId) => this.renderRoute(routeId))}
           ${this.pluginTabs().map((tab) => this.renderPluginTab(tab))}
+          ${this.pluginUiEntryPoints.map((entryPoint) =>
+            this.renderPluginUiEntryPoint(entryPoint),
+          )}
           <button
             type="button"
             class="nav-item nav-item--action"

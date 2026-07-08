@@ -470,6 +470,7 @@ export const vi: TranslationMap = {
   nav: {
     chat: "Trò chuyện",
     settings: "Cài đặt",
+    plugins: "Plugin",
     expand: "Mở rộng thanh bên",
     collapse: "Thu gọn thanh bên",
     resize: "Thay đổi kích thước thanh bên",

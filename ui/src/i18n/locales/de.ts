@@ -474,6 +474,7 @@ export const de: TranslationMap = {
   nav: {
     chat: "Chat",
     settings: "Einstellungen",
+    plugins: "Plugins",
     expand: "Seitenleiste ausklappen",
     collapse: "Seitenleiste einklappen",
     resize: "Seitenleiste in der Größe ändern",

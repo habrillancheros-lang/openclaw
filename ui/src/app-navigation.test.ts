@@ -16,7 +16,16 @@ import {
   routeIdFromPath,
   type RouteId,
 } from "./app-routes.ts";
-import { pluginTabKey, pluginTabRefFromSearch, pluginTabSearch } from "./pages/plugin/route.ts";
+import {
+  isPluginEntryPointRef,
+  pluginEntryPointKey,
+  pluginEntryPointSearch,
+  pluginNavigationKeyFromSearch,
+  pluginPageRefFromSearch,
+  pluginTabKey,
+  pluginTabRefFromSearch,
+  pluginTabSearch,
+} from "./pages/plugin/route.ts";
 
 /** All route identifiers derived from sidebar nav routes plus routed settings slices. */
 const ALL_ROUTES: RouteId[] = Array.from(
@@ -320,6 +329,21 @@ describe("plugin tabs route", () => {
     expect(pluginTabKey(ref)).toBe("logbook/logbook");
     // Distinct plugins with the same local tab id stay distinct.
     expect(pluginTabKey({ pluginId: "other", id: "logbook" })).not.toBe(pluginTabKey(ref));
+  });
+
+  it("round-trips a plugin entry point through the shared plugin route", () => {
+    const ref = {
+      entryPoint: true,
+      pluginId: "weather",
+      id: "radar",
+      path: "/plugins/weather/radar",
+      label: "Radar",
+    } as const;
+    const search = pluginEntryPointSearch(ref);
+    const parsed = pluginPageRefFromSearch(search);
+    expect(isPluginEntryPointRef(parsed)).toBe(true);
+    expect(parsed).toEqual(ref);
+    expect(pluginNavigationKeyFromSearch(search)).toBe(pluginEntryPointKey(ref));
   });
 
   it("stays out of the customizable static sidebar routes", () => {

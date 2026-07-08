@@ -468,6 +468,7 @@ export const en: TranslationMap = {
   nav: {
     chat: "Chat",
     settings: "Settings",
+    plugins: "Plugins",
     expand: "Expand sidebar",
     collapse: "Collapse sidebar",
     resize: "Resize sidebar",

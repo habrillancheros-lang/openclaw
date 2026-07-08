@@ -475,6 +475,7 @@ export const fr: TranslationMap = {
   nav: {
     chat: "Chat",
     settings: "Paramètres",
+    plugins: "Extensions",
     expand: "Développer la barre latérale",
     collapse: "Réduire la barre latérale",
     resize: "Redimensionner la barre latérale",

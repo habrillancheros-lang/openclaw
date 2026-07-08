@@ -17,6 +17,7 @@ class AppTopbar extends LitElement {
   @property({ attribute: false }) onboarding = false;
   @property({ attribute: false }) basePath = "";
   @property({ attribute: false }) agentLabel = "";
+  @property({ attribute: false }) currentLabel = "";
   @property({ attribute: false }) overviewHref = "";
   @property({ attribute: false }) onToggleDrawer?: (trigger: HTMLElement) => void;
   @property({ attribute: false }) onOpenPalette?: () => void;
@@ -67,6 +68,7 @@ class AppTopbar extends LitElement {
               .routeId=${this.routeId}
               .basePath=${this.basePath}
               .agentLabel=${this.agentLabel}
+              .currentLabel=${this.currentLabel}
               .overviewHref=${this.overviewHref}
               @navigate=${this.handleNavigate}
             ></dashboard-header>

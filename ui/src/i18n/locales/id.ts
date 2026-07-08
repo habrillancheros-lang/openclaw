@@ -471,6 +471,7 @@ export const id: TranslationMap = {
   nav: {
     chat: "Chat",
     settings: "Pengaturan",
+    plugins: "Plugin",
     expand: "Perluas bilah samping",
     collapse: "Ciutkan bilah samping",
     resize: "Ubah ukuran bilah samping",

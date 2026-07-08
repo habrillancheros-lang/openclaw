@@ -30,7 +30,11 @@ import { searchForSession } from "../lib/sessions/index.ts";
 import { resolveAgentIdFromSessionKey } from "../lib/sessions/session-key.ts";
 import { normalizeLowercaseStringOrEmpty, normalizeOptionalString } from "../lib/string-coerce.ts";
 import { renderDevicePairSetup } from "../pages/nodes/view-pairing.ts";
-import { pluginTabKey, pluginTabRefFromSearch } from "../pages/plugin/route.ts";
+import {
+  isPluginEntryPointRef,
+  pluginNavigationKeyFromSearch,
+  pluginPageRefFromSearch,
+} from "../pages/plugin/route.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import {
   applicationContext,
@@ -739,10 +743,16 @@ class OpenClawShell extends LitElement {
     }
     const activeRoute = this.routeState.routeId ?? "chat";
     // Plugin tabs share one route; the search picks the active item.
+    const pluginPageRef =
+      activeRoute === "plugin"
+        ? pluginPageRefFromSearch(this.routeState.location?.search ?? "")
+        : null;
     const activePluginTabId =
       activeRoute === "plugin"
-        ? pluginTabKey(pluginTabRefFromSearch(this.routeState.location?.search ?? ""))
+        ? pluginNavigationKeyFromSearch(this.routeState.location?.search ?? "")
         : "";
+    const currentLabel =
+      pluginPageRef && isPluginEntryPointRef(pluginPageRef) ? pluginPageRef.label : "";
     const navDrawerOpen = this.navDrawerOpen && !this.onboarding;
     // Drawer navigation always opens expanded; the desktop collapse preference
     // stays persisted for when the viewport returns to the desktop layout.
@@ -775,6 +785,7 @@ class OpenClawShell extends LitElement {
           .routeId=${activeRoute}
           .basePath=${context.basePath}
           .agentLabel=${this.agentLabel}
+          .currentLabel=${currentLabel}
           .overviewHref=${pathForRoute("overview", context.basePath)}
           .searchDisabled=${false}
           .navDrawerOpen=${navDrawerOpen}

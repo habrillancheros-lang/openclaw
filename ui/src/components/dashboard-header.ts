@@ -11,6 +11,7 @@ class DashboardHeader extends LitElement {
   @property() routeId?: NavigationRouteId;
   @property() basePath = "";
   @property() agentLabel = "";
+  @property() currentLabel = "";
   @property() overviewHref = "";
 
   private readonly handleOverviewClick = (event: MouseEvent) => {
@@ -31,7 +32,7 @@ class DashboardHeader extends LitElement {
   };
 
   override render() {
-    const label = this.routeId ? titleForRoute(this.routeId) : "";
+    const label = this.currentLabel.trim() || (this.routeId ? titleForRoute(this.routeId) : "");
     const rawAgentLabel = this.agentLabel.trim();
     // Skip the agent crumb when it repeats the brand crumb ("OpenClaw › OpenClaw › …").
     const agentLabel = rawAgentLabel.toLowerCase() === "openclaw" ? "" : rawAgentLabel;

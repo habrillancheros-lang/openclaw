@@ -471,6 +471,7 @@ export const pl: TranslationMap = {
   nav: {
     chat: "Czat",
     settings: "Ustawienia",
+    plugins: "Wtyczki",
     expand: "Rozwiń pasek boczny",
     collapse: "Zwiń pasek boczny",
     resize: "Zmień rozmiar paska bocznego",

@@ -468,6 +468,7 @@ export const th: TranslationMap = {
   nav: {
     chat: "แชต",
     settings: "การตั้งค่า",
+    plugins: "ปลั๊กอิน",
     expand: "ขยายแถบด้านข้าง",
     collapse: "ย่อแถบด้านข้าง",
     resize: "ปรับขนาดแถบด้านข้าง",

@@ -473,6 +473,7 @@ export const tr: TranslationMap = {
   nav: {
     chat: "Sohbet",
     settings: "Ayarlar",
+    plugins: "Eklentiler",
     expand: "Kenar çubuğunu genişlet",
     collapse: "Kenar çubuğunu daralt",
     resize: "Kenar çubuğunu yeniden boyutlandır",
