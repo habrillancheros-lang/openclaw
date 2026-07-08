@@ -5196,6 +5196,19 @@ Do not edit it by hand; run `pnpm docs:map:gen`.
   - H3: Git or GitHub connectivity fails
   - H2: Related
 
+## plugins/1password.md
+
+- Route: /plugins/1password
+- Headings:
+  - H2: Requirements
+  - H2: Status
+  - H2: Configure with the CLI
+  - H2: Manual Configure
+  - H2: Service Account Auth
+  - H2: Connect Auth
+  - H2: Troubleshooting
+  - H2: Related
+
 ## plugins/adding-capabilities.md
 
 - Route: /plugins/adding-capabilities
@@ -5735,6 +5748,15 @@ Do not edit it by hand; run `pnpm docs:map:gen`.
 - Route: /plugins/reference
 - Headings:
   - H1: Plugin reference
+
+## plugins/reference/1password.md
+
+- Route: /plugins/reference/1password
+- Headings:
+  - H1: 1password plugin
+  - H2: Distribution
+  - H2: Surface
+  - H2: Related docs
 
 ## plugins/reference/acpx.md
 

@@ -35,7 +35,7 @@ function runResolver(params: {
         CLAW_1PASSWORD_OP: "",
         CLAW_1PASSWORD_VAULT: "",
         CLAW_1PASSWORD_VALUES_JSON: "",
-        ...(params.env ?? {}),
+        ...params.env,
       },
     });
     let stdout = "";
@@ -90,7 +90,9 @@ describe("plugin manifest", () => {
     expect(integration?.passEnv).not.toContain("CLAW_1PASSWORD_VALUES_JSON");
     expect(integration).not.toHaveProperty("trustedDirs");
     expect(fs.readFileSync(resolverPath, "utf8")).toContain("#!/usr/bin/env node");
-    expect(fs.readFileSync(resolverPath, "utf8")).not.toContain("openclaw/plugin-sdk");
+    expect(fs.readFileSync(resolverPath, "utf8")).not.toContain(
+      ["openclaw", "plugin-sdk"].join("/"),
+    );
     expect(packageJson.openclaw?.build?.staticAssets).toContainEqual({
       source: "./onepassword-secret-ref-resolver.js",
       output: "onepassword-secret-ref-resolver.js",

@@ -89,6 +89,10 @@ function opMissingMessage(command) {
   return `1Password CLI "${command}" is not installed or is not on PATH. Install the official 1Password CLI v2, or set CLAW_1PASSWORD_OP to its absolute path.`;
 }
 
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function runOpRead(secretReference) {
   return new Promise((resolve, reject) => {
     const opCommand = resolveOpCommand();
@@ -111,7 +115,7 @@ function runOpRead(secretReference) {
         reject(new Error(opMissingMessage(opCommand)));
         return;
       }
-      reject(error);
+      reject(error instanceof Error ? error : new Error(String(error)));
     });
     child.on("exit", (code) => {
       if (code === 0) {
@@ -131,7 +135,7 @@ async function resolveFromOnePassword(ids) {
         response.values[id] = await runOpRead(resolveSecretReference(id));
       } catch (error) {
         response.errors[id] = {
-          message: error instanceof Error ? error.message : String(error),
+          message: errorMessage(error),
         };
       }
     }),
@@ -151,7 +155,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   writeResponse({
     protocolVersion: 1,
     values: {},
