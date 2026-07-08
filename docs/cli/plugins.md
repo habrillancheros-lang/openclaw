@@ -534,8 +534,14 @@ openclaw plugins marketplace refresh --expected-sha256 <sha256> --json
 
 `plugins marketplace refresh` refreshes the configured hosted feed snapshot and reports whether OpenClaw accepted hosted data, a hosted snapshot, or bundled fallback data. Use `--expected-sha256` when a caller needs the command to fail unless a fresh hosted payload matches a pinned checksum.
 
-The built-in `clawhub-public` profile can verify ClawHub's signed feed when
-the gateway process has both public trust-root env vars set:
+The built-in `clawhub-public` profile verifies ClawHub's signed feed with the
+ClawHub feed public key bundled in the OpenClaw release. Only the public key is
+bundled. ClawHub keeps the matching private key in its deployment secrets and
+uses it to sign ClawHub-hosted feeds.
+
+Operators can override the bundled public key for development, private ClawHub
+deployments, or emergency root replacement by setting both public trust-root env
+vars:
 
 ```bash
 OPENCLAW_CLAWHUB_FEED_TRUSTED_KEY_ID=clawhub-root-2026-01
@@ -545,10 +551,13 @@ OPENCLAW_CLAWHUB_FEED_TRUSTED_PUBLIC_KEY='<ed25519 public key PEM or base64url r
 These values are public verification material, not ClawHub's private signing
 key. ClawHub keeps the private key in its deployment secrets and publishes a
 DSSE/Ed25519 signed feed; OpenClaw only stores the key id and public key needed
-to verify that feed. If only one env var is set, OpenClaw fails closed before
-fetching the default feed. Operators can override `marketplaces.feeds.clawhub-public`
-in `openclaw.json` to pin a rotated key set, raise the signature threshold, or
-temporarily opt into unsigned verification during a controlled migration.
+to verify that feed. OpenClaw must not bootstrap this trust by fetching a
+public key from ClawHub at runtime; a ClawHub public-key endpoint can be useful
+for inspection, but not as the initial trust root. If only one env var is set,
+OpenClaw fails closed before fetching the default feed. Operators can override
+`marketplaces.feeds.clawhub-public` in `openclaw.json` to pin a rotated key set,
+raise the signature threshold, or temporarily opt into unsigned verification
+during a controlled migration.
 
 Marketplace `list` accepts a local marketplace path, a `marketplace.json` path, a GitHub shorthand like `owner/repo`, a GitHub repo URL, or a git URL. `--json` prints the resolved source label plus the parsed marketplace manifest and plugin entries.
 
