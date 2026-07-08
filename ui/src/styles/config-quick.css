@@ -89,7 +89,7 @@ openclaw-logs-page {
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--card) 82%, transparent);
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   font-weight: 550;
   text-decoration: none;
   transition:
@@ -265,7 +265,7 @@ openclaw-logs-page {
 }
 
 .qs-card__title {
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   font-weight: 650;
   letter-spacing: -0.01em;
   margin: 0;
@@ -297,7 +297,7 @@ openclaw-logs-page {
   gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   font-weight: 450;
   color: var(--text);
   white-space: nowrap;
@@ -309,7 +309,7 @@ openclaw-logs-page {
   justify-content: flex-end;
   gap: 8px;
   min-width: 0;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   color: var(--muted);
   text-align: right;
 }
@@ -325,7 +325,7 @@ openclaw-logs-page {
     border-color var(--duration-fast) var(--ease-out);
   color: var(--text);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
 }
 
 .qs-row__value--action:hover {
@@ -358,7 +358,7 @@ openclaw-logs-page {
 
 .qs-row__value--action code {
   font-family: var(--mono);
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   color: var(--accent);
 }
 
@@ -415,7 +415,7 @@ openclaw-logs-page {
   background: color-mix(in srgb, var(--bg) 80%, var(--bg-elevated) 20%);
   color: var(--text);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   padding: 8px 10px;
 }
 
@@ -449,7 +449,7 @@ openclaw-logs-page {
 
 .qs-identity-card__eyebrow {
   margin-bottom: 2px;
-  font-size: 0.65rem;
+  font-size: calc(0.65rem * var(--control-ui-text-scale));
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -458,7 +458,7 @@ openclaw-logs-page {
 
 .qs-identity-card__title {
   color: var(--text-strong);
-  font-size: 0.95rem;
+  font-size: calc(0.95rem * var(--control-ui-text-scale));
   font-weight: 650;
   line-height: 1.2;
   overflow-wrap: anywhere;
@@ -467,7 +467,7 @@ openclaw-logs-page {
 .qs-identity-card__sub {
   margin-top: 4px;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   line-height: 1.35;
 }
 
@@ -478,7 +478,7 @@ openclaw-logs-page {
   padding-top: 9px;
   border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
   color: var(--muted);
-  font-size: 0.64rem;
+  font-size: calc(0.64rem * var(--control-ui-text-scale));
   letter-spacing: 0.05em;
   text-transform: uppercase;
 }
@@ -486,7 +486,7 @@ openclaw-logs-page {
 .qs-identity-card__source code {
   color: var(--text);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--control-ui-text-scale));
   font-weight: 650;
   letter-spacing: normal;
   text-transform: none;
@@ -503,7 +503,7 @@ openclaw-logs-page {
   border-radius: 999px;
   background: color-mix(in srgb, var(--warning, #f7b955) 10%, transparent);
   color: color-mix(in srgb, var(--warning, #f7b955) 82%, var(--text) 18%);
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--control-ui-text-scale));
   font-weight: 650;
   line-height: 1.2;
 }
@@ -523,7 +523,7 @@ openclaw-logs-page {
 }
 
 .qs-identity-card__repair .qs-row__label {
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--control-ui-text-scale));
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -531,7 +531,7 @@ openclaw-logs-page {
 }
 
 .qs-identity-card__repair .qs-field__input {
-  font-size: 0.78rem;
+  font-size: calc(0.78rem * var(--control-ui-text-scale));
   padding: 6px 9px;
 }
 
@@ -542,14 +542,14 @@ openclaw-logs-page {
 }
 
 .qs-identity-card__repair .muted {
-  font-size: 0.68rem;
+  font-size: calc(0.68rem * var(--control-ui-text-scale));
   line-height: 1.35;
 }
 
 .qs-identity-card__error {
   margin-top: 8px;
   color: var(--danger, #ff6b78);
-  font-size: 0.7rem;
+  font-size: calc(0.7rem * var(--control-ui-text-scale));
   line-height: 1.35;
 }
 
@@ -572,7 +572,7 @@ openclaw-logs-page {
   place-items: center;
   background: var(--accent-subtle);
   color: var(--accent);
-  font-size: 0.875rem;
+  font-size: calc(0.875rem * var(--control-ui-text-scale));
   font-weight: 650;
 }
 
@@ -609,7 +609,7 @@ openclaw-logs-page {
 }
 
 .qs-segmented__btn {
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   font-weight: 550;
   padding: 4px 12px;
   border: none;
@@ -698,7 +698,7 @@ openclaw-logs-page {
 }
 
 .qs-toggle__hint {
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   color: var(--muted);
 }
 
@@ -707,7 +707,7 @@ openclaw-logs-page {
 .qs-badge {
   display: inline-flex;
   align-items: center;
-  font-size: 0.6875rem;
+  font-size: calc(0.6875rem * var(--control-ui-text-scale));
   font-weight: 600;
   padding: 3px 9px;
   border-radius: var(--radius-full);
@@ -747,7 +747,7 @@ openclaw-logs-page {
 
 .qs-masked {
   font-family: var(--mono);
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   letter-spacing: 1.5px;
   color: var(--muted);
 }
@@ -755,7 +755,7 @@ openclaw-logs-page {
 /* ── Link button ── */
 
 .qs-link-btn {
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   font-weight: 600;
   color: var(--accent);
   background: none;
@@ -784,7 +784,7 @@ openclaw-logs-page {
 
 .qs-empty {
   padding: 14px 16px;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   color: var(--muted);
 }
 
@@ -800,7 +800,7 @@ openclaw-logs-page {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   color: var(--muted);
 }
 
@@ -828,7 +828,7 @@ openclaw-logs-page {
   gap: 10px;
   width: 100%;
   padding: 12px 16px;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   font-weight: 650;
   letter-spacing: -0.01em;
   color: var(--text-strong);
@@ -880,7 +880,7 @@ openclaw-logs-page {
   gap: 8px;
   width: 100%;
   padding: 9px 16px 9px 40px;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   font-weight: 450;
   color: var(--muted);
   background: none;
@@ -923,7 +923,7 @@ openclaw-logs-page {
 .qs-profiles__intro {
   margin: 0;
   max-width: 78ch;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   line-height: 1.55;
   color: var(--muted);
   text-wrap: pretty;
@@ -954,13 +954,13 @@ openclaw-logs-page {
 }
 
 .qs-profiles__summary-label {
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--control-ui-text-scale));
   font-weight: 650;
   color: var(--text-strong);
 }
 
 .qs-profiles__summary-values {
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   color: var(--muted);
 }
 
@@ -973,7 +973,7 @@ openclaw-logs-page {
 }
 
 .qs-profiles__hint {
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   line-height: 1.4;
   max-width: 46ch;
 }
@@ -1046,20 +1046,20 @@ openclaw-logs-page {
 }
 
 .qs-preset__icon {
-  font-size: 1.45rem;
+  font-size: calc(1.45rem * var(--control-ui-text-scale));
   line-height: 1;
   flex: 0 0 auto;
 }
 
 .qs-preset__label {
-  font-size: 0.875rem;
+  font-size: calc(0.875rem * var(--control-ui-text-scale));
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text-strong);
 }
 
 .qs-preset__desc {
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--control-ui-text-scale));
   line-height: 1.45;
   color: var(--muted);
   text-wrap: pretty;
@@ -1069,7 +1069,7 @@ openclaw-logs-page {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 0.6875rem;
+  font-size: calc(0.6875rem * var(--control-ui-text-scale));
   color: var(--muted);
 }
 
