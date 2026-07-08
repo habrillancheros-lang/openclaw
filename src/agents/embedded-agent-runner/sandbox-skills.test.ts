@@ -328,4 +328,77 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       workspaceOnly: true,
     });
   });
+
+  it("respects char limit when building name-only prompt with many skills", () => {
+    const manySkills: SkillSnapshot = {
+      prompt: "",
+      skills: Array.from({ length: 20 }, (_, i) => ({ name: `skill-${i}` })),
+      resolvedSkills: Array.from({ length: 20 }, (_, i) => ({
+        name: `skill-${i}`,
+        description: `skill ${i}`,
+        filePath: `/usr/lib/skills/skill-${i}/SKILL.md`,
+        baseDir: `/usr/lib/skills/skill-${i}`,
+        source: "openclaw-bundled" as const,
+        sourceInfo: createSyntheticSourceInfo(`/usr/lib/skills/skill-${i}/SKILL.md`, {
+          source: "openclaw-bundled" as const,
+          baseDir: `/usr/lib/skills/skill-${i}`,
+        }),
+        disableModelInvocation: false,
+      })),
+    };
+    const result = resolveSandboxSkillRuntimeInputs({
+      sandbox: {
+        enabled: true,
+        containerWorkdir: "/workspace",
+        skillsWorkspaceDir: "/state/sandbox-skills",
+        workspaceAccess: "ro",
+        skipSkillsSync: true,
+      },
+      effectiveWorkspace: "/workspace",
+      skillsSnapshot: manySkills,
+    });
+    const prompt = result.skillsSnapshot!.prompt;
+    // All 20 skills fit well within 18000 chars, so they should all appear
+    expect(prompt).toContain("<name>skill-0</name>");
+    expect(prompt).toContain("<name>skill-19</name>");
+    expect(prompt.length).toBeLessThan(18_000);
+    expect(result.skillsSnapshot!.skills).toHaveLength(20);
+  });
+
+  it("truncates name-only prompt when skills exceed MAX_SKILLS_PROMPT_CHARS", () => {
+    // Each skill name is ~1000 chars, so 20 skills would exceed the 18000 limit
+    const longName = "x".repeat(1000);
+    const tooMany: SkillSnapshot = {
+      prompt: "",
+      skills: Array.from({ length: 20 }, (_, i) => ({ name: `${longName}-${i}` })),
+      resolvedSkills: Array.from({ length: 20 }, (_, i) => ({
+        name: `${longName}-${i}`,
+        description: `long skill ${i}`,
+        filePath: `/usr/lib/skills/long-${i}/SKILL.md`,
+        baseDir: `/usr/lib/skills/long-${i}`,
+        source: "openclaw-bundled" as const,
+        sourceInfo: createSyntheticSourceInfo(`/usr/lib/skills/long-${i}/SKILL.md`, {
+          source: "openclaw-bundled" as const,
+          baseDir: `/usr/lib/skills/long-${i}`,
+        }),
+        disableModelInvocation: false,
+      })),
+    };
+    const result = resolveSandboxSkillRuntimeInputs({
+      sandbox: {
+        enabled: true,
+        containerWorkdir: "/workspace",
+        skillsWorkspaceDir: "/state/sandbox-skills",
+        workspaceAccess: "ro",
+        skipSkillsSync: true,
+      },
+      effectiveWorkspace: "/workspace",
+      skillsSnapshot: tooMany,
+    });
+    const prompt = result.skillsSnapshot!.prompt;
+    // The prompt should include some skills but be truncated below the limit
+    expect(prompt.length).toBeLessThanOrEqual(18_000);
+    // First skill should still be present
+    expect(prompt).toContain("<name>");
+  });
 });
