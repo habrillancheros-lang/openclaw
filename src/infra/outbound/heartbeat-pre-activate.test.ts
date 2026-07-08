@@ -7,6 +7,7 @@ const KNOWN_CHANNELS = new Set(["telegram", "discord", "whatsapp"]);
 const mocks = vi.hoisted(() => ({
   normalizeChatChannelId: vi.fn(),
   isDeliverableMessageChannel: vi.fn(),
+  normalizeMessageChannel: vi.fn(),
   resolveOutboundChannelPlugin: vi.fn(),
 }));
 
@@ -16,6 +17,7 @@ vi.mock("../../channels/ids.js", () => ({
 
 vi.mock("../../utils/message-channel.js", () => ({
   isDeliverableMessageChannel: mocks.isDeliverableMessageChannel,
+  normalizeMessageChannel: mocks.normalizeMessageChannel,
 }));
 
 vi.mock("./channel-resolution.js", () => ({
@@ -30,6 +32,16 @@ describe("preactivateHeartbeatChannelPlugins", () => {
     // external plugin ids preserved by normalizeMessageChannel.
     mocks.isDeliverableMessageChannel.mockImplementation((value: string) => {
       return typeof value === "string" && value.trim().length > 0;
+    });
+    // normalizeMessageChannel lowercases the raw channel id so mixed-case
+    // external plugin targets are correctly classified. This mirrors the
+    // production contract in normalizeMessageChannel which calls
+    // normalizeOptionalLowercaseString.
+    mocks.normalizeMessageChannel.mockImplementation((value?: string | null) => {
+      if (!value) {
+        return undefined;
+      }
+      return value.trim().toLowerCase();
     });
     // Only built-in channel ids are recognized by the bundled catalog;
     // external plugin channel ids return null so isExternalPluginTarget
@@ -410,6 +422,28 @@ describe("preactivateHeartbeatChannelPlugins", () => {
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
     expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
       channel: "external-agent",
+      cfg: expect.anything(),
+      allowBootstrap: true,
+    });
+  });
+
+  it("pre-activates a mixed-case external plugin target", () => {
+    // Regression: config validation lowercases installed plugin channel ids
+    // before membership checks, so a mixed-case target like "Proof-Channel"
+    // passes validation. isExternalPluginTarget must normalize before
+    // deliverability classification so the target is not silently skipped.
+    preactivateHeartbeatChannelPlugins({
+      cfg: {
+        agents: {
+          defaults: {
+            heartbeat: { target: "Proof-Channel", to: "room:ops" },
+          },
+        },
+      } as any,
+    });
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveOutboundChannelPlugin).toHaveBeenCalledWith({
+      channel: "Proof-Channel",
       cfg: expect.anything(),
       allowBootstrap: true,
     });

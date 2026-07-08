@@ -3,7 +3,10 @@
 import { normalizeChatChannelId } from "../../channels/ids.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { isDeliverableMessageChannel } from "../../utils/message-channel.js";
+import {
+  isDeliverableMessageChannel,
+  normalizeMessageChannel,
+} from "../../utils/message-channel.js";
 import { resolveHeartbeatIntervalMs } from "../heartbeat-summary.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 
@@ -96,14 +99,16 @@ function isExternalPluginTarget(rawTarget: unknown): rawTarget is string {
   if (typeof rawTarget !== "string") {
     return false;
   }
-  // External plugin targets are deliverable channel ids that are NOT recognized
-  // as built-in chat channels. Standard channels (telegram, discord, etc.) are
-  // already in the bundled catalog and do not need bootstrap preactivation.
-  // normalizeDeliverableOutboundChannel is intentionally not used here because
-  // it preserves unknown plugin ids as deliverable (for external-plugin routing),
-  // which would cause isExternalPluginTarget to return false for external targets.
-  if (!isDeliverableMessageChannel(rawTarget)) {
+  // Config validation accepts heartbeat targets case-insensitively by
+  // lowercasing installed plugin channel ids before membership checks.
+  // Normalize before classification so a mixed-case target like
+  // "Proof-Channel" that passes validation is not silently skipped.
+  // normalizeDeliverableOutboundChannel is intentionally not used here
+  // because it preserves unknown plugin ids as deliverable (for
+  // external-plugin routing), which would invert the external check.
+  const normalized = normalizeMessageChannel(rawTarget);
+  if (!normalized || !isDeliverableMessageChannel(normalized)) {
     return false;
   }
-  return !normalizeChatChannelId(rawTarget);
+  return !normalizeChatChannelId(normalized);
 }
