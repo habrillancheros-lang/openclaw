@@ -755,6 +755,23 @@ function generateShrinkwrap(packageDir, options = {}) {
   }
 }
 
+function normalizeShrinkwrapForCheck(text) {
+  const shrinkwrap = JSON.parse(text);
+  const packages = shrinkwrap?.packages;
+  if (!packages || typeof packages !== "object") {
+    return text;
+  }
+  for (const metadata of Object.values(packages)) {
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+      continue;
+    }
+    // Registry deprecation notices can appear without dependency graph changes.
+    // Ignore them for freshness checks so unrelated PRs do not need lockfile churn.
+    delete metadata.deprecated;
+  }
+  return JSON.stringify(shrinkwrap, null, 2) + "\n";
+}
+
 function collectPnpmLockViolations(shrinkwrap, pnpmLockPackages = readPnpmLockPackages()) {
   const packages = shrinkwrap?.packages;
   if (!packages || typeof packages !== "object") {
@@ -1296,7 +1313,7 @@ function updateOrCheckPackage(packageDir, check, changedPaths = []) {
       `${label}: npm-shrinkwrap.json is missing. Run \`pnpm deps:shrinkwrap:generate\`.`,
     );
   }
-  if (current !== generated) {
+  if (normalizeShrinkwrapForCheck(current) !== normalizeShrinkwrapForCheck(generated)) {
     throw new Error(
       `${label}: npm-shrinkwrap.json is stale. Run \`pnpm deps:shrinkwrap:generate\`.`,
     );
