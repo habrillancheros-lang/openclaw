@@ -261,23 +261,26 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
     return details;
   };
-  const formatTaskBlocker = (task: ActiveTaskRestartBlocker) => {
+  const formatTaskBlocker = (
+    task: ActiveTaskRestartBlocker,
+    opts: { includeTitle?: boolean } = {},
+  ) => {
     const details = [
       `taskId=${task.taskId}`,
       task.runId ? `runId=${task.runId}` : null,
       `status=${task.status}`,
       `runtime=${task.runtime}`,
       task.label ? `label=${task.label}` : null,
-      task.title ? `title=${task.title.slice(0, 80)}` : null,
+      opts.includeTitle === false || !task.title ? null : `title=${task.title.slice(0, 80)}`,
     ].filter((value): value is string => Boolean(value));
     return details.join(" ");
   };
-  const formatTaskBlockers = () => {
+  const formatTaskBlockers = (opts: { includeTitle?: boolean } = {}) => {
     const blockers = getInspectableActiveTaskRestartBlockers();
     if (blockers.length === 0) {
       return null;
     }
-    const shown = blockers.slice(0, 8).map(formatTaskBlocker);
+    const shown = blockers.slice(0, 8).map((task) => formatTaskBlocker(task, opts));
     const omitted = blockers.length - shown.length;
     return omitted > 0 ? `${shown.join("; ")}; +${omitted} more` : shown.join("; ");
   };
@@ -285,7 +288,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     plan: GatewayReloadPlan,
     active: ReturnType<typeof getActiveCounts>,
   ) => {
-    const taskBlockers = formatTaskBlockers();
+    const taskBlockers = formatTaskBlockers({ includeTitle: false });
     const activeDetails = formatActiveDetails(active);
     const audit: RestartAuditInfo = {
       source: "config_reload",

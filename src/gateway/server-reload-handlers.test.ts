@@ -1,6 +1,9 @@
 /**
  * Gateway config reload handler tests.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConfigWriteNotification } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -11,7 +14,12 @@ import {
 } from "../plugins/runtime.js";
 import { createEmptyRuntimeWebToolsMetadata } from "../secrets/runtime-fast-path.js";
 import { activateSecretsRuntimeSnapshot, clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
+import {
+  closeOpenClawStateDatabase,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { diffConfigPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
@@ -1003,6 +1011,9 @@ describe("gateway restart deferral preflight", () => {
 
       expect(signalSpy).toHaveBeenCalledTimes(1);
       const emitEvent = events.find((event) => event.eventType === "emit_requested");
+      expect(logReload.warn).toHaveBeenCalledWith(
+        expect.stringContaining("title=refresh all accounts"),
+      );
       expect(emitEvent).toEqual(
         expect.objectContaining({
           eventType: "emit_requested",
@@ -1019,12 +1030,85 @@ describe("gateway restart deferral preflight", () => {
           }),
         }),
       );
+      expect(JSON.stringify(emitEvent?.preflight)).not.toContain("refresh all accounts");
     } finally {
       hoisted.activeTaskCount.value = 0;
       hoisted.activeTaskBlockers.length = 0;
       vi.useRealTimers();
       process.removeListener("SIGUSR1", signalSpy);
       restartTesting.resetSigusr1State();
+    }
+  });
+
+  it("keeps active task titles out of config reload restart audit rows", async () => {
+    const stateDir = mkdtempSync(path.join(os.tmpdir(), "openclaw-config-reload-audit-"));
+    const taskTitle = "refresh all accounts";
+    restartTesting.resetSigusr1State();
+    const logReload = { info: vi.fn(), warn: vi.fn() };
+    const { requestGatewayRestart } = createReloadHandlersForTest(logReload);
+    hoisted.activeTaskCount.value = 1;
+    hoisted.activeTaskBlockers.push({
+      taskId: "task-nightly",
+      runId: "run-nightly",
+      status: "running",
+      runtime: "cron",
+      label: "nightly sync",
+      title: taskTitle,
+    });
+    const signalSpy = vi.fn();
+    process.once("SIGUSR1", signalSpy);
+    vi.useFakeTimers();
+
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+        requestGatewayRestart(
+          {
+            changedPaths: ["gateway.port"],
+            restartGateway: true,
+            restartReasons: ["gateway.port"],
+            hotReasons: [],
+            reloadHooks: false,
+            restartGmailWatcher: false,
+            restartCron: false,
+            restartHeartbeat: false,
+            restartHealthMonitor: false,
+            reloadPlugins: false,
+            restartChannels: new Set(),
+            disposeMcpRuntimes: false,
+            noopPaths: [],
+          },
+          {
+            gateway: { reload: { deferralTimeoutMs: 1_000 } },
+          },
+        );
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.resolve();
+
+        expect(signalSpy).toHaveBeenCalledTimes(1);
+        const { db } = openOpenClawStateDatabase({ env: process.env });
+        const row = db
+          .prepare(
+            "SELECT audit_json, preflight_json FROM gateway_restart_audit ORDER BY created_at DESC LIMIT 1",
+          )
+          .get() as {
+          audit_json: string | null;
+          preflight_json: string | null;
+        };
+        closeOpenClawStateDatabase();
+
+        expect(row.audit_json).toContain("task-nightly");
+        expect(row.preflight_json).toContain("task-nightly");
+        expect(JSON.stringify(row)).not.toContain(taskTitle);
+      });
+    } finally {
+      hoisted.activeTaskCount.value = 0;
+      hoisted.activeTaskBlockers.length = 0;
+      vi.useRealTimers();
+      process.removeListener("SIGUSR1", signalSpy);
+      restartTesting.resetSigusr1State();
+      closeOpenClawStateDatabase();
+      rmSync(stateDir, { force: true, recursive: true });
     }
   });
 
