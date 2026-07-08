@@ -1,3 +1,8 @@
+"plugin: 1password":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/1password/**"
+          - "docs/plugins/1password.md"
 "plugin: azure-speech":
   - changed-files:
       - any-glob-to-any-file:
