@@ -1,6 +1,10 @@
 // Line plugin module implements monitor behavior.
 import type { webhook } from "@line/bot-sdk";
 import { hasFinalInboundReplyDispatch } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createMessageReceiveContext,
+  type MessageReceiveContext,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -43,6 +47,10 @@ import {
 } from "./send.js";
 import { buildTemplateMessageFromPayload } from "./template-messages.js";
 import type { LineChannelData, ResolvedLineAccount } from "./types.js";
+import {
+  logLineWebhookDispatchError,
+  waitForLineWebhookDispatchAcceptance,
+} from "./webhook-ack.js";
 import { createLineNodeWebhookHandler, readLineWebhookRequestBody } from "./webhook-node.js";
 import { parseLineWebhookBody, validateLineSignature } from "./webhook-utils.js";
 
@@ -384,6 +392,8 @@ export async function monitorLineProvider(
           return;
         }
 
+        let receiveContext: MessageReceiveContext<webhook.CallbackRequest> | undefined;
+        let errorRuntime = runtime;
         try {
           const signatureHeader = req.headers["x-line-signature"];
           const signature =
@@ -423,6 +433,7 @@ export async function monitorLineProvider(
             res.end(JSON.stringify({ error: "Ambiguous webhook target" }));
             return;
           }
+          errorRuntime = match.target.runtime;
 
           const body = parseLineWebhookBody(rawBody);
           if (!body) {
@@ -432,22 +443,40 @@ export async function monitorLineProvider(
             return;
           }
 
-          requestLifecycle.release();
-          res.statusCode = 200;
-          res.setHeader("Content-Type", "application/json");
-          res.end(JSON.stringify({ status: "ok" }));
+          receiveContext = createMessageReceiveContext({
+            id: `${Date.now()}:line:webhook`,
+            channel: "line",
+            message: body,
+            ackPolicy: "after_agent_dispatch",
+            onAck: () => {
+              res.statusCode = 200;
+              res.setHeader("Content-Type", "application/json");
+              res.end(JSON.stringify({ status: "ok" }));
+            },
+          });
 
-          if (body.events && body.events.length > 0) {
-            logVerbose(`line: received ${body.events.length} webhook events`);
-            void Promise.resolve()
-              .then(() => match.target.bot.handleWebhook(body))
-              .catch((err: unknown) => {
-                match.target.runtime.error?.(
-                  danger(`line webhook dispatch failed: ${String(err)}`),
-                );
-              });
+          requestLifecycle.release();
+          if (!body.events || body.events.length === 0) {
+            await receiveContext.ack();
+            return;
+          }
+
+          logVerbose(`line: received ${body.events.length} webhook events`);
+          const dispatch = Promise.resolve().then(() => match.target.bot.handleWebhook(body));
+          const acceptance = await waitForLineWebhookDispatchAcceptance(dispatch);
+          if (acceptance.status === "failed") {
+            throw acceptance.error;
+          }
+          if (acceptance.status === "pending") {
+            void dispatch.catch((err: unknown) =>
+              logLineWebhookDispatchError(match.target.runtime, err),
+            );
+          }
+          if (receiveContext.shouldAckAfter("agent_dispatch")) {
+            await receiveContext.ack();
           }
         } catch (err) {
+          await receiveContext?.nack(err);
           if (isRequestBodyLimitError(err, "PAYLOAD_TOO_LARGE")) {
             res.statusCode = 413;
             res.setHeader("Content-Type", "application/json");
@@ -460,7 +489,7 @@ export async function monitorLineProvider(
             res.end(JSON.stringify({ error: requestBodyErrorToText("REQUEST_BODY_TIMEOUT") }));
             return;
           }
-          runtime.error?.(danger(`line webhook error: ${String(err)}`));
+          errorRuntime.error?.(danger(`line webhook error: ${String(err)}`));
           if (!res.headersSent) {
             res.statusCode = 500;
             res.setHeader("Content-Type", "application/json");
