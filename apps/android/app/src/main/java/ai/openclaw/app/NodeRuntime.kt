@@ -1276,6 +1276,10 @@ class NodeRuntime private constructor(
     // state flow value is unchanged, so lazy TalkMode instances do not
     // stay on the default "main" session key.
     talkMode.setMainSessionKey(resolvedKey)
+    // Bind chat synchronously before the connected refresh can issue chat.history.
+    // The gateway session create/adopt request is allowed to finish later, but the
+    // first connected history refresh must already target the Android app session.
+    chat.applyMainSessionKey(resolvedKey)
     if (_mainSessionKey.value == resolvedKey) {
       ensureOpenClawAppSessionAsync(resolvedKey)
       return resolvedKey

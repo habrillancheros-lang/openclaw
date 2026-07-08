@@ -2188,7 +2188,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p proof /tmp/openclaw-app-session-proof
-          npm install --prefix /tmp/openclaw-app-session-proof ws@8
+          npm install --prefix /tmp/openclaw-app-session-proof --ignore-scripts --no-audit --no-fund --package-lock=false ws@8.21.0
           cat >/tmp/openclaw-app-session-proof/server.cjs <<'EOF'
           const fs = require('node:fs');
           const http = require('node:http');
