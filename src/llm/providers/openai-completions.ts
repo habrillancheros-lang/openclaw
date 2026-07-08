@@ -287,17 +287,19 @@ export const streamOpenAICompletions: StreamFunction<
           partial: output,
         });
       };
-      const appendThinkingDelta = (
-        thinkingSignature: string,
-        delta: string,
-        hasConcurrentContent: boolean,
-      ) => {
+      const appendRecoveredVisibleDelta = (delta: string) => {
+        for (const routedDelta of reasoningTagTextPartitioner.pushVisible(delta)) {
+          if (routedDelta.kind === "text") {
+            appendTextDelta(routedDelta.text);
+          }
+        }
+      };
+      const appendThinkingDelta = (thinkingSignature: string, delta: string) => {
         if (
-          !hasConcurrentContent &&
           reasoningTagTextPartitioner.isInsideUnclosedVisibleInlineCode() &&
           !reasoningTagTextPartitioner.isInsideReasoning()
         ) {
-          appendTextDelta(delta);
+          appendRecoveredVisibleDelta(delta);
           return;
         }
         const block = ensureThinkingBlock(thinkingSignature);
@@ -357,6 +359,11 @@ export const streamOpenAICompletions: StreamFunction<
             appendTextDelta(delta.text);
           }
         }
+      };
+      const textLeavesUnclosedVisibleInlineCode = (text: string) => {
+        const probe = createReasoningTagTextPartitioner();
+        probe.pushVisible(text);
+        return probe.isInsideUnclosedVisibleInlineCode();
       };
       const flushPartitionedContent = () => {
         for (const delta of reasoningTagTextPartitioner.flush()) {
@@ -423,6 +430,19 @@ export const streamOpenAICompletions: StreamFunction<
           if (foundReasoningField) {
             reasoningTagTextPartitioner.markStrict();
           }
+          const contentText =
+            typeof choice.delta.content === "string" && choice.delta.content.length > 0
+              ? choice.delta.content
+              : null;
+          const partitionConcurrentContentFirst = Boolean(
+            foundReasoningField &&
+            contentText &&
+            (reasoningTagTextPartitioner.isInsideUnclosedVisibleInlineCode() ||
+              (/`+$/.test(contentText) && textLeavesUnclosedVisibleInlineCode(contentText))),
+          );
+          if (partitionConcurrentContentFirst && contentText) {
+            appendPartitionedContent(contentText, true);
+          }
           if (shouldEmitReasoning && foundReasoningField) {
             const delta = deltaFields[foundReasoningField];
             if (typeof delta === "string" && delta.length > 0) {
@@ -430,17 +450,11 @@ export const streamOpenAICompletions: StreamFunction<
                 model.provider === "opencode-go" && foundReasoningField === "reasoning"
                   ? "reasoning_content"
                   : foundReasoningField;
-              const hasConcurrentContent =
-                typeof choice.delta.content === "string" && choice.delta.content.length > 0;
-              appendThinkingDelta(thinkingSignature, delta, hasConcurrentContent);
+              appendThinkingDelta(thinkingSignature, delta);
             }
           }
-          if (
-            choice.delta.content !== null &&
-            choice.delta.content !== undefined &&
-            choice.delta.content.length > 0
-          ) {
-            appendPartitionedContent(choice.delta.content, Boolean(foundReasoningField));
+          if (contentText && (!foundReasoningField || !partitionConcurrentContentFirst)) {
+            appendPartitionedContent(contentText, Boolean(foundReasoningField));
           }
 
           if (choice?.delta?.tool_calls) {
