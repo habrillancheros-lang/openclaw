@@ -1623,7 +1623,7 @@ function resolveSyncedSkillDestinationPath(params: {
   }).resolved;
 }
 
-async function prepareSyncedSkillsDirectory(targetSkillsDir: string): Promise<void> {
+export async function prepareSyncedSkillsDirectory(targetSkillsDir: string): Promise<void> {
   let stats: fs.Stats;
   try {
     stats = await fsp.lstat(targetSkillsDir);

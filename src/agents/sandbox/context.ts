@@ -4,6 +4,7 @@
  * Prepares workspace layout, backend handle, filesystem bridge, browser bridge, and registry state for one run.
  */
 import fs from "node:fs/promises";
+import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   ensureBrowserControlAuth,
@@ -129,6 +130,12 @@ async function ensureSandboxWorkspaceLayout(params: {
         rawSessionKey,
       });
       syncedSkills = { eligibility: skillsElig, skillUsagePaths: undefined };
+
+      // Clear stale synced skills from prior runs so the contract is clear:
+      // when skipSkillsSync is true, previously materialized skill files are
+      // not readable inside the sandbox.
+      const { prepareSyncedSkillsDirectory } = await import("../../skills/loading/workspace.js");
+      await prepareSyncedSkillsDirectory(path.join(sandboxWorkspaceDir, "skills"));
     } else {
       syncedSkills = await syncSandboxSkillsToWorkspace({
         sourceWorkspaceDir: agentWorkspaceDir,
@@ -147,6 +154,10 @@ async function ensureSandboxWorkspaceLayout(params: {
         rawSessionKey,
       });
       syncedSkills = { eligibility: skillsElig, skillUsagePaths: undefined };
+
+      // Clear stale materialized skills from prior runs when skipSkillsSync is enabled.
+      const { prepareSyncedSkillsDirectory } = await import("../../skills/loading/workspace.js");
+      await prepareSyncedSkillsDirectory(path.join(skillsWorkspaceDir, "skills"));
     } else {
       syncedSkills = await syncSandboxSkillsToWorkspace({
         sourceWorkspaceDir: agentWorkspaceDir,
