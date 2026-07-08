@@ -984,7 +984,9 @@ describe("resolveSessionDeliveryTarget", () => {
     // must honor params.allowBootstrap.
     mocks.normalizeDeliverableOutboundChannel.mockImplementation((value?: string | null) => {
       const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
-      if (normalized === "ext-plugin") return normalized;
+      if (normalized === "ext-plugin") {
+        return normalized;
+      }
       return ["alpha", "beta", "forum", "telegram"].includes(String(normalized))
         ? normalized
         : undefined;
@@ -1023,7 +1025,9 @@ describe("resolveSessionDeliveryTarget", () => {
   it("keeps bootstrap disabled on hot path for explicit external targets preserved by normalization", () => {
     mocks.normalizeDeliverableOutboundChannel.mockImplementation((value?: string | null) => {
       const normalized = typeof value === "string" ? value.trim().toLowerCase() : undefined;
-      if (normalized === "ext-plugin") return normalized;
+      if (normalized === "ext-plugin") {
+        return normalized;
+      }
       return ["alpha", "beta", "forum", "telegram"].includes(String(normalized))
         ? normalized
         : undefined;
