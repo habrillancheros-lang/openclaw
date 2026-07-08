@@ -2,12 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveSecretPlanTargetByPath } from "openclaw/plugin-sdk/secret-ref-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { parseDotPath, toDotPath } from "../../../src/secrets/shared.js";
-import {
-  resolveConfigSecretTargetByPath,
-  resolvePlanTargetAgainstRegistry,
-} from "../../../src/secrets/target-registry.js";
 
 type CommandLike = {
   command(name: string): CommandLike;
@@ -99,7 +95,6 @@ const SECRET_PROVIDER_ALIAS_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const MODEL_PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const EXEC_SECRET_REF_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$/;
 const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
-const AUTH_PROFILE_TARGET_TYPES = ["auth-profiles.api_key.key", "auth-profiles.token.token"];
 
 function writeLine(message = ""): void {
   process.stdout.write(`${message}\n`);
@@ -115,6 +110,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeOptionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function parseDotPath(pathname: string): string[] {
+  return pathname
+    .split(".")
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+}
+
+function toDotPath(segments: string[]): string {
+  return segments.join(".");
 }
 
 function assertValidProviderAlias(value: string): void {
@@ -218,7 +224,10 @@ function parseTargetSpecifier(value: string): {
   agentId?: string;
 } {
   if (value.startsWith("auth-profiles:")) {
-    const [, agentId, targetPath] = value.split(":");
+    const remainder = value.slice("auth-profiles:".length);
+    const separatorIndex = remainder.indexOf(":");
+    const agentId = separatorIndex >= 0 ? remainder.slice(0, separatorIndex) : "";
+    const targetPath = separatorIndex >= 0 ? remainder.slice(separatorIndex + 1) : "";
     if (!agentId || !targetPath) {
       throw new Error(`Invalid --target auth-profiles target: ${value}`);
     }
@@ -227,16 +236,6 @@ function parseTargetSpecifier(value: string): {
   return {
     path: value.startsWith("openclaw:") ? value.slice("openclaw:".length) : value,
   };
-}
-
-function resolveAuthProfileSecretTargetByPath(pathSegments: string[]) {
-  for (const type of AUTH_PROFILE_TARGET_TYPES) {
-    const resolved = resolvePlanTargetAgainstRegistry({ type, pathSegments });
-    if (resolved) {
-      return resolved;
-    }
-  }
-  return null;
 }
 
 function createConfigSecretTarget(params: {
@@ -254,14 +253,15 @@ function createConfigSecretTarget(params: {
   ) {
     throw new Error(`Invalid --target config path: ${params.path}`);
   }
-  const resolved = params.agentId
-    ? resolveAuthProfileSecretTargetByPath(pathSegments)
-    : resolveConfigSecretTargetByPath(pathSegments);
+  const resolved = resolveSecretPlanTargetByPath({
+    configFile: params.agentId ? "auth-profiles.json" : "openclaw.json",
+    pathSegments,
+  });
   if (!resolved) {
     throw new Error(`Unknown or unsupported 1Password setup target path: ${params.path}`);
   }
   return {
-    type: resolved.entry.targetType,
+    type: resolved.targetType,
     path: normalizedPath,
     pathSegments,
     ...(params.agentId ? { agentId: params.agentId } : {}),
