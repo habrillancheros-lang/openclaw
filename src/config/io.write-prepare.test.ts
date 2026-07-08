@@ -2,8 +2,10 @@
 import { describe, expect, it } from "vitest";
 import {
   collectChangedPaths,
-  formatConfigValidationFailure,
   applyUnsetPathsForWrite,
+  createMergePatch,
+  formatConfigValidationFailure,
+  projectSourceOntoRuntimeShape,
   restoreEnvRefsFromMap,
   resolvePersistCandidateForWrite,
   resolveWriteEnvSnapshotForPath,
@@ -12,6 +14,37 @@ import {
 import type { OpenClawConfig } from "./types.js";
 
 describe("config io write prepare", () => {
+  it("ignores prototype-chain keys when building merge patches", () => {
+    const base = Object.create({
+      constructor: { inherited: true },
+      toString: { inherited: "base" },
+    }) as Record<string, unknown>;
+    base.safe = { mode: "local" };
+
+    const target = Object.create({
+      constructor: { inherited: true },
+      toString: { inherited: "target" },
+    }) as Record<string, unknown>;
+    target.safe = { mode: "cloud" };
+
+    expect(createMergePatch(base, target)).toEqual({
+      safe: { mode: "cloud" },
+    });
+  });
+
+  it("preserves authored keys whose names match Object.prototype members", () => {
+    const source = {
+      commands: {
+        toString: { enabled: true },
+      },
+    };
+    const runtime = {
+      commands: {},
+    };
+
+    expect(projectSourceOntoRuntimeShape(source, runtime)).toEqual(source);
+  });
+
   it("persists caller changes onto resolved config without leaking runtime defaults", () => {
     const persisted = resolvePersistCandidateForWrite({
       runtimeConfig: {
@@ -1044,6 +1077,25 @@ describe("config io write prepare", () => {
         { id: "a", token: "${TOKEN_A}" },
       ],
     });
+  });
+
+  it("ignores prototype-chain keys when collecting changed paths", () => {
+    const base = Object.create({
+      constructor: { inherited: true },
+      toString: { inherited: "base" },
+    }) as Record<string, unknown>;
+    base.safe = { mode: "local" };
+
+    const target = Object.create({
+      constructor: { inherited: true },
+      toString: { inherited: "target" },
+    }) as Record<string, unknown>;
+    target.safe = { mode: "cloud" };
+
+    const changedPaths = new Set<string>();
+    collectChangedPaths(base, target, "", changedPaths);
+
+    expect([...changedPaths]).toEqual(["safe.mode"]);
   });
 
   it("does not overwrite identity-restored escaped refs with positional map entries", () => {
