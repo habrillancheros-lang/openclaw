@@ -227,10 +227,12 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     this.outputQueue.play(base64, this.outputContext, this.session.audio.outputSampleRateHz);
   }
 
-  private stopOutput(): void {
+  private stopOutput(options: { releaseDelayedToolResults?: boolean } = {}): void {
     this.outputQueue.stop(this.outputContext);
     this.speechFramesDuringPlayback = 0;
-    this.flushDelayedToolResults();
+    if (options.releaseDelayedToolResults ?? true) {
+      this.flushDelayedToolResults();
+    }
   }
 
   private scheduleMarkAck(): void {
@@ -409,7 +411,8 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       return;
     }
     this.cancelRequestedForPlayback = true;
-    this.stopOutput();
+    this.discardDelayedToolResults();
+    this.stopOutput({ releaseDelayedToolResults: false });
     void this.ctx.client.request("talk.session.cancelOutput", {
       sessionId: this.session.relaySessionId,
       reason: "barge-in",
