@@ -16,6 +16,7 @@ export type PluginRuntimeGatewayRequestScope = {
   pluginOrigin?: PluginOrigin;
   pluginTrustedOfficialInstall?: boolean;
   gatewayMethodDispatchAllowed?: boolean;
+  pluginHttpRoute?: boolean;
 };
 
 export type PluginRuntimePluginScope = {
