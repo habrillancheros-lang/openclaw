@@ -479,6 +479,7 @@ export const tr: TranslationMap = {
     more: "Daha fazla",
     customize: "Kenar çubuğunu özelleştir",
     customizeReset: "Varsayılanlara sıfırla",
+    backToOpenClaw: "OpenClaw'a dön",
   },
   terminal: {
     title: "Terminal",

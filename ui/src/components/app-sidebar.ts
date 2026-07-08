@@ -12,6 +12,7 @@ import {
   scheduleRoutePreload,
   type NavigationRouteId,
   SIDEBAR_NAV_ROUTES,
+  SETTINGS_NAVIGATION_GROUPS,
   type SidebarNavRoute,
   sidebarMoreRoutes,
   titleForRoute,
@@ -141,10 +142,12 @@ class AppSidebar extends LitElement {
     DEFAULT_SIDEBAR_PINNED_ROUTES;
   @property({ attribute: false }) sidebarMoreExpanded = false;
   @property({ attribute: false }) themeMode: ThemeMode = "system";
+  @property({ attribute: false }) settingsBackHref = "";
   @property({ attribute: false }) onOpenPalette?: () => void;
   @property({ attribute: false }) onToggleMore?: () => void;
   @property({ attribute: false }) onUpdatePinnedRoutes?: (routes: SidebarNavRoute[]) => void;
   @property({ attribute: false }) onPairMobile?: () => void;
+  @property({ attribute: false }) onSettingsBack?: () => void;
   @property({ attribute: false })
   onNavigate?: (routeId: NavigationRouteId, options?: ApplicationNavigationOptions) => void;
   @property({ attribute: false }) onPreloadRoute?: (routeId: NavigationRouteId) => Promise<void>;
@@ -1605,12 +1608,92 @@ class AppSidebar extends LitElement {
     `;
   }
 
+  private renderSettingsRoute(routeId: NavigationRouteId) {
+    const active = this.activeRouteId === routeId;
+    const href = pathForRoute(routeId as RouteId, this.basePath);
+    const title = titleForRoute(routeId);
+    return html`
+      <a
+        href=${href}
+        class="settings-sidebar-link ${active ? "settings-sidebar-link--active" : ""}"
+        aria-current=${active ? "page" : nothing}
+        @focus=${(event: Event) => this.preloadRoute(routeId, event)}
+        @blur=${this.cancelPreload}
+        @pointerenter=${(event: Event) => this.preloadRoute(routeId, event)}
+        @pointerleave=${this.cancelPreload}
+        @touchstart=${(event: TouchEvent) => this.preloadRoute(routeId, event, true)}
+        @click=${(event: MouseEvent) => {
+          if (!shouldHandleNavigationClick(event)) {
+            return;
+          }
+          event.preventDefault();
+          this.onNavigate?.(routeId);
+        }}
+      >
+        <span class="settings-sidebar-link__icon" aria-hidden="true"
+          >${icons[navigationIconForRoute(routeId)]}</span
+        >
+        <span class="settings-sidebar-link__text">${title}</span>
+      </a>
+    `;
+  }
+
+  private renderSettingsSidebar() {
+    return html`
+      <aside class="sidebar sidebar--settings">
+        <div class="sidebar-shell sidebar-shell--settings">
+          <div class="settings-sidebar-header">
+            <a
+              href=${this.settingsBackHref || pathForRoute("chat", this.basePath)}
+              class="settings-sidebar-back"
+              @click=${(event: MouseEvent) => {
+                if (!shouldHandleNavigationClick(event)) {
+                  return;
+                }
+                event.preventDefault();
+                if (this.onSettingsBack) {
+                  this.onSettingsBack();
+                  return;
+                }
+                this.onNavigate?.("chat");
+              }}
+            >
+              <span class="settings-sidebar-back__icon" aria-hidden="true"
+                >${icons.chevronRight}</span
+              >
+              <span>${t("nav.backToOpenClaw")}</span>
+            </a>
+          </div>
+          <nav class="settings-sidebar-nav" aria-label=${t("common.settingsSections")}>
+            ${SETTINGS_NAVIGATION_GROUPS.map((group) => {
+              const routes = group.routes.filter((routeId) => this.isRouteEnabled(routeId));
+              if (!routes.length) {
+                return nothing;
+              }
+              return html`
+                <section class="settings-sidebar-section">
+                  <div class="settings-sidebar-section__label">${t(group.titleKey)}</div>
+                  <div class="settings-sidebar-section__items">
+                    ${routes.map((routeId) => this.renderSettingsRoute(routeId))}
+                  </div>
+                </section>
+              `;
+            })}
+          </nav>
+        </div>
+      </aside>
+    `;
+  }
+
   override render() {
     const gatewayStatus = t("chat.gatewayStatus", {
       status: this.connected ? t("common.online") : t("common.offline"),
     });
     const settingsActive =
       this.activeRouteId !== undefined && isSettingsNavigationRoute(this.activeRouteId);
+    if (settingsActive) {
+      return this.renderSettingsSidebar();
+    }
     return html`
       <aside class="sidebar ${this.collapsed ? "sidebar--collapsed" : ""}">
         <!-- macOS app only (CSS-gated on html.openclaw-native-macos): use the

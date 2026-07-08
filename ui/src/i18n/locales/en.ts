@@ -474,6 +474,7 @@ export const en: TranslationMap = {
     more: "More",
     customize: "Customize sidebar",
     customizeReset: "Reset to defaults",
+    backToOpenClaw: "Back to OpenClaw",
   },
   terminal: {
     title: "Terminal",

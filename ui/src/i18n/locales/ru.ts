@@ -480,6 +480,7 @@ export const ru: TranslationMap = {
     more: "Ещё",
     customize: "Настроить боковую панель",
     customizeReset: "Сбросить настройки",
+    backToOpenClaw: "Вернуться к OpenClaw",
   },
   terminal: {
     title: "Терминал",

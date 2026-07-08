@@ -476,6 +476,7 @@ export const vi: TranslationMap = {
     more: "Thêm",
     customize: "Tùy chỉnh thanh bên",
     customizeReset: "Đặt lại về mặc định",
+    backToOpenClaw: "Quay lại OpenClaw",
   },
   terminal: {
     title: "Terminal",

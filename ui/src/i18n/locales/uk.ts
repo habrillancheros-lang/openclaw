@@ -477,6 +477,7 @@ export const uk: TranslationMap = {
     more: "Більше",
     customize: "Налаштувати бічну панель",
     customizeReset: "Скинути до типових налаштувань",
+    backToOpenClaw: "Повернутися до OpenClaw",
   },
   terminal: {
     title: "Terminal",

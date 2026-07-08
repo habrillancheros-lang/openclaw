@@ -477,6 +477,7 @@ export const pl: TranslationMap = {
     more: "Więcej",
     customize: "Dostosuj pasek boczny",
     customizeReset: "Przywróć ustawienia domyślne",
+    backToOpenClaw: "Wróć do OpenClaw",
   },
   terminal: {
     title: "Terminal",

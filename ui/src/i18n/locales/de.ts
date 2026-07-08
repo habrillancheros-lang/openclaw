@@ -480,6 +480,7 @@ export const de: TranslationMap = {
     more: "Mehr",
     customize: "Seitenleiste anpassen",
     customizeReset: "Auf Standardwerte zurücksetzen",
+    backToOpenClaw: "Zurück zu OpenClaw",
   },
   terminal: {
     title: "Terminal",
