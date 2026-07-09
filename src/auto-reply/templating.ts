@@ -19,6 +19,7 @@ export type MentionSource =
   | "explicit_bot"
   | "subteam"
   | "mention_pattern"
+  | "native"
   | "implicit_thread"
   | "command_bypass"
   | "none";
@@ -279,6 +280,14 @@ export type MsgContext = {
   WasMentioned?: boolean;
   /** Effective channel-owned mention policy before any plugin-binding bypass. */
   GroupRequireMention?: boolean;
+  /** True when this channel can decide whether the current bot target was mentioned. */
+  CanDetectMention?: boolean;
+  /** True when provider mention metadata or mention-pattern text was present. */
+  HasAnyMention?: boolean;
+  /** Final mention decision after native/text detection and policy fallback. */
+  EffectiveWasMentioned?: boolean;
+  /** True when require-mention policy skipped this group turn. */
+  MentionShouldSkip?: boolean;
   /** True when this turn explicitly mentioned the current bot target. */
   ExplicitlyMentionedBot?: boolean;
   /** Provider-native explicit user mention ids present on this turn. */
