@@ -363,7 +363,11 @@ function shouldAllowTailscaleHeaderAuth(authSurface: GatewayAuthSurface): boolea
   return authSurface === "ws-control-ui" || authSurface === "http-control-ui";
 }
 
-function authorizeHttpBrowserOrigin(params: {
+// NOTE: keep this function name — security/opengrep/precise.yml's
+// GHSA-5wcw-8jjv-m286 regression rule pattern-matches on it at the
+// trusted-proxy call site. It now guards both the trusted-proxy and the
+// tokenless-Tailscale HTTP surfaces (distinct failureReason per caller).
+function authorizeTrustedProxyBrowserOrigin(params: {
   authSurface: GatewayAuthSurface;
   browserOriginPolicy?: AuthorizeGatewayConnectParams["browserOriginPolicy"];
   failureReason: string;
@@ -509,7 +513,7 @@ async function authorizeGatewayConnectCore(
     });
 
     if ("user" in result) {
-      const originResult = authorizeHttpBrowserOrigin({
+      const originResult = authorizeTrustedProxyBrowserOrigin({
         authSurface,
         browserOriginPolicy: params.browserOriginPolicy,
         failureReason: "trusted_proxy_origin_not_allowed",
@@ -559,7 +563,7 @@ async function authorizeGatewayConnectCore(
       // reads: a cross-origin page in the operator's browser could otherwise
       // ride the ambient Tailscale identity. Enforce the same Control UI
       // browser-origin policy the WS surface applies before auth.
-      const originResult = authorizeHttpBrowserOrigin({
+      const originResult = authorizeTrustedProxyBrowserOrigin({
         authSurface,
         browserOriginPolicy: params.browserOriginPolicy,
         failureReason: "tailscale_origin_not_allowed",
