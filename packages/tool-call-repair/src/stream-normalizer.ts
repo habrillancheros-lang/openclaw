@@ -285,6 +285,163 @@ function couldStillBeHarmonyStandaloneToolCall(
   return text[cursor] === "{";
 }
 
+// JSON object keys that signal a tool-call shape during streaming buffering.
+// Used only for incomplete/partial JSON — once the object is balanced, the full
+// shape is validated via hasJsonToolCallPrefix (same requirements as the payload parser).
+const JSON_TOOL_CALL_KEYS = new Set([
+  "arguments",
+  "args",
+  "function",
+  "function_name",
+  "input",
+  "name",
+  "parameters",
+  "tool",
+  "toolCalls",
+  "tool_calls",
+  "tool_name",
+  "type",
+]);
+
+/** True while streamed JSON text could still become a tool call. Once the JSON
+ *  object is balanced, validates the full tool-call shape (same requirements as
+ *  the payload parser) so ordinary JSON prose like `{"name":"John","age":30}`
+ *  is not held back during streaming. */
+function couldStillBeJsonToolCall(text: string, matcher: PlainTextToolCallNameMatcher): boolean {
+  const trimmed = text.trimStart();
+  if (trimmed.length === 0 || trimmed[0] !== "{") {
+    return false;
+  }
+  // Just the opening brace — any JSON object is still possible.
+  if (trimmed.length === 1) {
+    return true;
+  }
+
+  // If the JSON object is already balanced, validate it with the same shape
+  // requirements as the payload parser. This prevents buffering ordinary JSON
+  // prose that happens to start with a key like "name" or "arguments".
+  const jsonEnd = findJsonObjectEnd(trimmed, 0);
+  if (jsonEnd !== null) {
+    return hasJsonToolCallPrefix(trimmed.slice(0, jsonEnd), matcher);
+  }
+
+  // Partial JSON — check the first key against known tool-call keys.
+  let cursor = 1;
+  while (cursor < trimmed.length && /\s/.test(trimmed[cursor] ?? "")) {
+    cursor += 1;
+  }
+  if (cursor >= trimmed.length) {
+    return true;
+  }
+
+  // JSON tool-call objects always start with a string key.
+  if (trimmed[cursor] !== '"') {
+    return false;
+  }
+
+  // Extract the first key.
+  cursor += 1;
+  const keyStart = cursor;
+  let escaped = false;
+  while (cursor < trimmed.length) {
+    const ch = trimmed[cursor]!;
+    if (escaped) {
+      escaped = false;
+      cursor += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      cursor += 1;
+      continue;
+    }
+    if (ch === '"') {
+      break;
+    }
+    cursor += 1;
+  }
+
+  if (cursor >= trimmed.length) {
+    // Partial key — check if any known tool-call key starts with this prefix.
+    const partial = trimmed.slice(keyStart, cursor);
+    return [...JSON_TOOL_CALL_KEYS].some((k) => k.startsWith(partial));
+  }
+
+  const key = trimmed.slice(keyStart, cursor);
+  return JSON_TOOL_CALL_KEYS.has(key);
+}
+
+function readJsonToolName(record: Record<string, unknown>): string | undefined {
+  const name = record.name;
+  if (typeof name === "string" && name.trim()) {
+    return name.trim();
+  }
+  const alt = record.tool_name ?? record.tool ?? record.function_name;
+  if (typeof alt === "string" && alt.trim()) {
+    return alt.trim();
+  }
+  return undefined;
+}
+
+/** Detects a complete JSON tool-call object prefix and extracts the tool name for matcher checks. */
+function hasJsonToolCallPrefix(text: string, matcher: PlainTextToolCallNameMatcher): boolean {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("{")) {
+    return false;
+  }
+
+  const jsonEnd = findJsonObjectEnd(trimmed, 0);
+  if (jsonEnd === null) {
+    return false;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed.slice(0, jsonEnd));
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return false;
+  }
+  const record = parsed as Record<string, unknown>;
+
+  // OpenAI-style tool_calls wrapper.
+  const toolCalls = record.tool_calls ?? record.toolCalls;
+  if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+    const first = toolCalls[0];
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const tc = first as Record<string, unknown>;
+      const fn = tc.function;
+      if (fn && typeof fn === "object" && !Array.isArray(fn)) {
+        const name = readJsonToolName(fn as Record<string, unknown>);
+        if (name && matcher.hasExactName(name)) {
+          return true;
+        }
+      }
+      const name = readJsonToolName(tc);
+      if (name && matcher.hasExactName(name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // function wrapper.
+  const fn = record.function;
+  if (fn && typeof fn === "object" && !Array.isArray(fn)) {
+    const name = readJsonToolName(fn as Record<string, unknown>);
+    if (name && matcher.hasExactName(name)) {
+      return true;
+    }
+    return false;
+  }
+
+  // Flat format: {"name": "...", "arguments": {...}} or {"name": "...", "type": "tool_call", ...}.
+  const name = readJsonToolName(record);
+  return Boolean(name && matcher.hasExactName(name));
+}
+
 function hasExactSerializedToolCallPrefix(
   text: string,
   matcher: PlainTextToolCallNameMatcher,
@@ -299,7 +456,10 @@ function hasExactSerializedToolCallPrefix(
   }
   const harmony =
     /^(?:<\|channel\|>)?(?:commentary|analysis|final)\s+to=([A-Za-z0-9_-]+)\s+code\b/.exec(text);
-  return Boolean(harmony?.[1] && matcher.hasExactName(harmony[1]));
+  if (harmony?.[1] && matcher.hasExactName(harmony[1])) {
+    return true;
+  }
+  return hasJsonToolCallPrefix(text, matcher);
 }
 
 function stripCompleteSerializedToolCallPrefix(
@@ -314,14 +474,22 @@ function stripCompleteSerializedToolCallPrefix(
     return text.slice(xmlishEnd);
   }
   const jsonStart = findBracketedJsonPayloadStart(text) ?? findHarmonyJsonPayloadStart(text);
-  if (jsonStart === null) {
-    return null;
+  if (jsonStart !== null) {
+    const jsonEnd = findJsonObjectEnd(text, jsonStart);
+    if (jsonEnd === null) {
+      return null;
+    }
+    return text.slice(consumeJsonToolClosingMarker(text, jsonEnd));
   }
-  const jsonEnd = findJsonObjectEnd(text, jsonStart);
-  if (jsonEnd === null) {
-    return null;
+  // Standalone JSON tool call: the JSON object itself is the tool-call prefix.
+  if (matcher && text.trimStart().startsWith("{")) {
+    const trimmed = text.trimStart();
+    const jsonEnd = findJsonObjectEnd(trimmed, 0);
+    if (jsonEnd !== null) {
+      return trimmed.slice(consumeJsonToolClosingMarker(trimmed, jsonEnd));
+    }
   }
-  return text.slice(consumeJsonToolClosingMarker(text, jsonEnd));
+  return null;
 }
 
 function stripSerializedToolCallPrefixes(
@@ -358,7 +526,8 @@ function getPlainTextToolCallBufferState(
   const toolCallLike =
     couldStillBeBracketedStandaloneToolCall(trimmed, matcher) ||
     couldStillBeXmlishFunctionToolCall(trimmed, matcher) ||
-    couldStillBeHarmonyStandaloneToolCall(trimmed, matcher);
+    couldStillBeHarmonyStandaloneToolCall(trimmed, matcher) ||
+    couldStillBeJsonToolCall(trimmed, matcher);
   if (!toolCallLike) {
     return "impossible";
   }

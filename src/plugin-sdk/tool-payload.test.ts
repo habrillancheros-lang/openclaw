@@ -1,6 +1,10 @@
 // Tool payload tests cover model tool-call schema conversion and compatibility payloads.
 import { describe, expect, it } from "vitest";
 import {
+  normalizePlainTextToolCallStreamEvents,
+  type PlainTextToolCallNameMatcher,
+} from "../../packages/tool-call-repair/src/index.js";
+import {
   extractToolPayload,
   parseStandalonePlainTextToolCallBlocks,
   stripPlainTextToolCallBlocks,
@@ -278,6 +282,143 @@ describe("parseStandalonePlainTextToolCallBlocks", () => {
 
     expect(blocks).toBeNull();
   });
+
+  // JSON-format plain-text tool calls
+
+  it("parses flat JSON tool calls with name + arguments", () => {
+    const raw = '{"name":"get_weather","arguments":{"location":"Paris"}}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("parses JSON tool calls with function wrapper", () => {
+    const raw = '{"function":{"name":"get_weather","arguments":{"location":"Paris"}}}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("parses JSON tool calls with type field", () => {
+    const raw = '{"name":"get_weather","type":"tool_call","parameters":{"location":"Paris"}}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("parses OpenAI-style tool_calls array wrapper", () => {
+    const raw = JSON.stringify({
+      tool_calls: [{ function: { name: "get_weather", arguments: { location: "Paris" } } }],
+    });
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("promotes every entry in a multi-call OpenAI-style tool_calls wrapper", () => {
+    const raw = JSON.stringify({
+      tool_calls: [
+        { function: { name: "get_weather", arguments: { location: "Paris" } } },
+        { function: { name: "get_time", arguments: { timezone: "UTC" } } },
+      ],
+    });
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toHaveLength(2);
+    expect(blocks![0]).toEqual({
+      name: "get_weather",
+      arguments: { location: "Paris" },
+      start: 0,
+      end: raw.length,
+      raw,
+    });
+    expect(blocks![1]).toEqual({
+      name: "get_time",
+      arguments: { timezone: "UTC" },
+      start: 0,
+      end: raw.length,
+      raw,
+    });
+  });
+
+  it("parses JSON tool calls with stringified arguments", () => {
+    const raw = '{"name":"get_weather","arguments":"{\\"location\\":\\"Paris\\"}"}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("rejects JSON tool calls not in allowedToolNames", () => {
+    expect(
+      parseStandalonePlainTextToolCallBlocks(
+        '{"name":"get_weather","arguments":{"location":"Paris"}}',
+        { allowedToolNames: ["read"] },
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects mixed JSON + prose text", () => {
+    expect(
+      parseStandalonePlainTextToolCallBlocks(
+        'Hello, let me call {"name":"get_weather","arguments":{"location":"Paris"}} for you.',
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects plain JSON objects without tool-call shape", () => {
+    expect(parseStandalonePlainTextToolCallBlocks('{"foo":"bar"}')).toBeNull();
+  });
+
+  it("rejects JSON tool calls whose UTF-8 byte length exceeds the cap", () => {
+    // Each CJK character is 3 bytes in UTF-8; a small code-unit limit lets many
+    // multibyte characters slip past findJsonObjectEnd but should be caught by
+    // the Buffer.byteLength check in parseJsonToolCallBlocksAt.
+    const multibytePayload = "测".repeat(2_000);
+    const raw = JSON.stringify({ name: "get_weather", arguments: { location: multibytePayload } });
+    // 6_000 < raw.length (code units) so findJsonObjectEnd allows it,
+    // but Buffer.byteLength ≈ 6_000 + 3 × 2_000 = 12_000, well over 6k.
+    expect(parseStandalonePlainTextToolCallBlocks(raw, { maxPayloadBytes: 6_000 })).toBeNull();
+  });
 });
 
 describe("stripPlainTextToolCallBlocks", () => {
@@ -388,5 +529,141 @@ describe("stripPlainTextToolCallBlocks", () => {
     expect(stripPlainTextToolCallBlocks(["before", block, "after"].join("\n"))).toBe(
       "before\nafter",
     );
+  });
+
+  it("strips standalone JSON-format tool calls", () => {
+    expect(
+      stripPlainTextToolCallBlocks(
+        ["before", '{"name":"get_weather","arguments":{"location":"Paris"}}', "after"].join("\n"),
+      ),
+    ).toBe("before\nafter");
+  });
+
+  it("strips OpenAI-style tool_calls JSON wrapper", () => {
+    expect(
+      stripPlainTextToolCallBlocks(
+        [
+          "before",
+          JSON.stringify({
+            tool_calls: [{ function: { name: "get_weather", arguments: { location: "Paris" } } }],
+          }),
+          "after",
+        ].join("\n"),
+      ),
+    ).toBe("before\nafter");
+  });
+
+  it("strips multi-call OpenAI-style tool_calls JSON wrapper", () => {
+    expect(
+      stripPlainTextToolCallBlocks(
+        [
+          "before",
+          JSON.stringify({
+            tool_calls: [
+              { function: { name: "get_weather", arguments: { location: "Paris" } } },
+              { function: { name: "get_time", arguments: { timezone: "UTC" } } },
+            ],
+          }),
+          "after",
+        ].join("\n"),
+      ),
+    ).toBe("before\nafter");
+  });
+
+  it("preserves ordinary standalone JSON that is not a tool call", () => {
+    const text = ["before", '{"foo":"bar"}', "after"].join("\n");
+    expect(stripPlainTextToolCallBlocks(text)).toBe(text);
+  });
+
+  it("preserves JSON that looks like a tool call in mixed prose", () => {
+    const text = 'Here is some data: {"name":"get_weather","arguments":{"location":"Paris"}}';
+    expect(stripPlainTextToolCallBlocks(text)).toBe(text);
+  });
+});
+
+describe("normalizePlainTextToolCallStreamEvents JSON buffering", () => {
+  function createMatcher(toolNames: string[]): PlainTextToolCallNameMatcher {
+    const set = new Set(toolNames);
+    return {
+      hasExactName(name: string) {
+        return set.has(name);
+      },
+      hasNamePrefix(prefix: string) {
+        return toolNames.some((n) => n.startsWith(prefix));
+      },
+    };
+  }
+
+  // Yields text character-by-character as text_delta events, followed by text_end,
+  // to exercise the incremental stream buffering path where each byte arrives separately.
+  async function* textCharStream(text: string): AsyncIterable<unknown> {
+    for (const ch of text) {
+      yield { type: "text_delta", delta: ch, contentIndex: 0 };
+    }
+    yield { type: "text_end", contentIndex: 0 };
+  }
+
+  it("does not buffer ordinary complete JSON that is not a tool call", async () => {
+    const matcher = createMatcher(["get_weather", "read"]);
+    const source = textCharStream('{"name":"John"}');
+
+    const events: unknown[] = [];
+    for await (const event of normalizePlainTextToolCallStreamEvents(source, {
+      matcher,
+      createPromotedToolCallEvents: () => [],
+      normalizeDoneMessage: () => undefined,
+    })) {
+      events.push(event);
+    }
+
+    // The complete JSON `{"name":"John"}` is validated by hasJsonToolCallPrefix
+    // when '}' arrives: "John" is not a known tool name → "impossible" →
+    // buffered deltas are flushed immediately. Every character arrives as a
+    // text_delta event.
+    const textDeltas = events.filter((e) => (e as Record<string, unknown>).type === "text_delta");
+    const text = textDeltas.map((e) => (e as Record<string, unknown>).delta).join("");
+    expect(text).toBe('{"name":"John"}');
+  });
+
+  it("promotes valid JSON tool-call text at done without emitting raw text deltas", async () => {
+    const matcher = createMatcher(["get_weather"]);
+    const toolCallText = '{"name":"get_weather","arguments":{"location":"Paris"}}';
+
+    async function* sourceWithDone(): AsyncIterable<unknown> {
+      for (const ch of toolCallText) {
+        yield { type: "text_delta", delta: ch, contentIndex: 0 };
+      }
+      yield { type: "text_end", contentIndex: 0 };
+      yield {
+        type: "done",
+        reason: "stop",
+        message: { role: "assistant", content: toolCallText },
+      };
+    }
+
+    const textDeltas: string[] = [];
+    let promotedCount = 0;
+    for await (const event of normalizePlainTextToolCallStreamEvents(sourceWithDone(), {
+      matcher,
+      createPromotedToolCallEvents: () => {
+        promotedCount += 1;
+        return [];
+      },
+      normalizeDoneMessage: () => ({
+        kind: "promoted",
+        message: { role: "assistant", content: toolCallText },
+      }),
+    })) {
+      const record = event as Record<string, unknown>;
+      if (record.type === "text_delta" && typeof record.delta === "string") {
+        textDeltas.push(record.delta as string);
+      }
+    }
+
+    // The valid tool-call JSON stays "possible" in the buffer and is consumed
+    // by promotion at the done event. No raw text deltas leak, and
+    // createPromotedToolCallEvents is called once.
+    expect(textDeltas).toHaveLength(0);
+    expect(promotedCount).toBe(1);
   });
 });

@@ -388,6 +388,191 @@ function parseXmlishPlainTextToolCallBlockAt(
   };
 }
 
+// Recognizes a flat JSON object that carries a tool-name + arguments pair,
+// matching the same shapes that detectToolCallShapedText already classifies
+// as "json_tool_call".
+function readJsonToolName(record: Record<string, unknown>): string | undefined {
+  const name = record.name;
+  if (typeof name === "string" && name.trim()) {
+    return name.trim();
+  }
+  const alt = record.tool_name ?? record.tool ?? record.function_name;
+  if (typeof alt === "string" && alt.trim()) {
+    return alt.trim();
+  }
+  return undefined;
+}
+
+function hasJsonToolArgs(record: Record<string, unknown>): boolean {
+  return "arguments" in record || "args" in record || "input" in record || "parameters" in record;
+}
+
+function readJsonToolArguments(record: Record<string, unknown>): Record<string, unknown> | null {
+  for (const key of ["arguments", "args", "input", "parameters"]) {
+    const val = record[key];
+    if (val === undefined || val === null) {
+      continue;
+    }
+    if (typeof val === "string") {
+      try {
+        const parsed = JSON.parse(val);
+        if (parsed && typeof parsed === "object") {
+          return parsed as Record<string, unknown>;
+        }
+        return { _value: val };
+      } catch {
+        return { _value: val };
+      }
+    }
+    if (typeof val === "object") {
+      return val as Record<string, unknown>;
+    }
+  }
+  return null;
+}
+
+function extractJsonToolCallNameAndArgs(
+  record: Record<string, unknown>,
+  options?: PlainTextToolCallParseOptions,
+): { name: string; arguments: Record<string, unknown> }[] {
+  const allowedToolNames = options?.allowedToolNames
+    ? new Set(options.allowedToolNames)
+    : undefined;
+
+  // Format 1: {"tool_calls": [...]} — OpenAI wrapper.
+  // Produce one block per valid entry so multi-tool wrapper responses are not silently truncated.
+  const toolCalls = record.tool_calls ?? record.toolCalls;
+  if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+    const results: { name: string; arguments: Record<string, unknown> }[] = [];
+    for (const entry of toolCalls) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+      const tc = entry as Record<string, unknown>;
+      const fn = tc.function;
+      if (fn && typeof fn === "object" && !Array.isArray(fn)) {
+        const fnRecord = fn as Record<string, unknown>;
+        const name = readJsonToolName(fnRecord);
+        if (name && (!allowedToolNames || allowedToolNames.has(name))) {
+          const args = readJsonToolArguments(fnRecord);
+          if (args) {
+            results.push({ name, arguments: args });
+            continue;
+          }
+        }
+      }
+      const name = readJsonToolName(tc);
+      if (name && (!allowedToolNames || allowedToolNames.has(name))) {
+        const args = readJsonToolArguments(tc);
+        if (args) {
+          results.push({ name, arguments: args });
+        }
+      }
+    }
+    return results;
+  }
+
+  // Format 2: {"function": {"name": "...", "arguments": {...}}}
+  const functionRecord = record.function;
+  if (functionRecord && typeof functionRecord === "object" && !Array.isArray(functionRecord)) {
+    const fn = functionRecord as Record<string, unknown>;
+    const name = readJsonToolName(fn);
+    if (name && (!allowedToolNames || allowedToolNames.has(name))) {
+      const args = readJsonToolArguments(fn);
+      if (args) {
+        return [{ name, arguments: args }];
+      }
+    }
+  }
+
+  // Format 3: {"name": "...", "arguments": {...}}
+  const flatName = readJsonToolName(record);
+  if (flatName && hasJsonToolArgs(record)) {
+    if (!allowedToolNames || allowedToolNames.has(flatName)) {
+      const args = readJsonToolArguments(record);
+      if (args) {
+        return [{ name: flatName, arguments: args }];
+      }
+    }
+  }
+
+  // Format 4: {"name": "...", "type": "tool_call", ...}
+  const type = typeof record.type === "string" ? record.type.trim().toLowerCase() : "";
+  if (
+    flatName &&
+    (type === "tool_call" ||
+      type === "toolcall" ||
+      type === "tooluse" ||
+      type === "tool_use" ||
+      type === "function_call" ||
+      type === "functioncall")
+  ) {
+    if (!allowedToolNames || allowedToolNames.has(flatName)) {
+      const args = readJsonToolArguments(record);
+      if (args) {
+        return [{ name: flatName, arguments: args }];
+      }
+    }
+  }
+
+  return [];
+}
+
+function parseJsonToolCallBlocksAt(
+  text: string,
+  start: number,
+  options?: PlainTextToolCallParseOptions,
+): PlainTextToolCallBlock[] | null {
+  const cursor = skipWhitespace(text, start);
+  if (text[cursor] !== "{") {
+    return null;
+  }
+  const maxPayloadBytes = options?.maxPayloadBytes ?? DEFAULT_MAX_PLAIN_TEXT_TOOL_PAYLOAD_BYTES;
+  const jsonEnd = findJsonObjectEnd(text, cursor, maxPayloadBytes);
+  if (jsonEnd === null) {
+    return null;
+  }
+  // Enforce the UTF-8 byte limit on the raw payload before parsing so
+  // multibyte characters cannot smuggle a payload past the code-unit guard
+  // in findJsonObjectEnd.
+  const rawJson = text.slice(cursor, jsonEnd);
+  if (Buffer.byteLength(rawJson, "utf8") > maxPayloadBytes) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const results = extractJsonToolCallNameAndArgs(parsed as Record<string, unknown>, options);
+  if (results.length === 0) {
+    return null;
+  }
+  return results.map((result) => ({
+    arguments: result.arguments,
+    end: jsonEnd,
+    name: result.name,
+    raw: rawJson,
+    start: cursor,
+  }));
+}
+
+// Returns the exclusive end offset of a standalone JSON tool-call block, or null
+// when the JSON object at `start` is not an actual tool call. The stripper calls
+// this to decide whether a line-start JSON object should be removed from visible
+// text, so we must validate tool-call shape — ordinary JSON prose must survive.
+function parseJsonToolCallBlockEndAt(text: string, start: number): number | null {
+  const blocks = parseJsonToolCallBlocksAt(text, start);
+  if (!blocks || blocks.length === 0) {
+    return null;
+  }
+  return blocks[0]!.end;
+}
+
 export function parseStandalonePlainTextToolCallBlocks(
   text: string,
   options?: PlainTextToolCallParseOptions,
@@ -395,6 +580,16 @@ export function parseStandalonePlainTextToolCallBlocks(
   const blocks: PlainTextToolCallBlock[] = [];
   let cursor = skipWhitespace(text, 0);
   while (cursor < text.length) {
+    // Try JSON parser first — a single JSON object may produce multiple blocks
+    // for OpenAI-style tool_calls wrappers with more than one entry.
+    const jsonBlocks = parseJsonToolCallBlocksAt(text, cursor, options);
+    if (jsonBlocks) {
+      for (const block of jsonBlocks) {
+        blocks.push(block);
+      }
+      cursor = skipWhitespace(text, jsonBlocks[0]!.end);
+      continue;
+    }
     const block =
       parsePlainTextToolCallBlockAt(text, cursor, options) ??
       parseXmlishPlainTextToolCallBlockAt(text, cursor, options);
@@ -413,7 +608,8 @@ export function stripPlainTextToolCallBlocks(text: string): string {
     !text ||
     (!/\[(?:tool:)?[A-Za-z0-9_-]+\]/.test(text) &&
       !/(?:^|\n)\s*(?:<\|channel\|>)?(?:commentary|analysis|final)\s+to=/.test(text) &&
-      !/(?:^|\n)\s*<function=[A-Za-z0-9_.:-]{1,120}>/i.test(text))
+      !/(?:^|\n)\s*<function=[A-Za-z0-9_.:-]{1,120}>/i.test(text) &&
+      !/[{]/.test(text))
   ) {
     return text;
   }
@@ -428,7 +624,10 @@ export function stripPlainTextToolCallBlocks(text: string): string {
     }
     const blockStart = skipHorizontalWhitespace(text, index);
     const block = parsePlainTextToolCallBlockAt(text, blockStart);
-    const blockEnd = block?.end ?? parseXmlishPlainTextToolCallBlockEndAt(text, blockStart);
+    const blockEnd =
+      block?.end ??
+      parseXmlishPlainTextToolCallBlockEndAt(text, blockStart) ??
+      parseJsonToolCallBlockEndAt(text, blockStart);
     if (blockEnd === null) {
       index += 1;
       continue;
