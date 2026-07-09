@@ -1483,6 +1483,7 @@
                   "providers/inworld",
                   "providers/kilocode",
                   "providers/litellm",
+                  "providers/llmbase",
                   "providers/lmstudio",
                   "providers/longcat",
                   "providers/meta",
