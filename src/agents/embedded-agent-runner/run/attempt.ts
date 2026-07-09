@@ -1421,7 +1421,8 @@ export async function runEmbeddedAttempt(
             modelHasVision: params.model.input?.includes("image") ?? false,
             requireExplicitMessageTarget:
               params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
-            sourceReplyDeliveryMode:
+            sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+            promptSourceReplyDeliveryMode:
               params.promptSourceReplyDeliveryMode ?? params.sourceReplyDeliveryMode,
             taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
             inboundEventKind: params.currentInboundEventKind,

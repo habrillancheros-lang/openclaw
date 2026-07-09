@@ -335,7 +335,8 @@ describe("runEmbeddedAttempt context engine sessionKey forwarding", () => {
       0,
       "createOpenClawCodingTools options",
     );
-    expect(options.sourceReplyDeliveryMode).toBe("automatic");
+    expect(options.sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(options.promptSourceReplyDeliveryMode).toBe("automatic");
     expect(options.forceMessageTool).toBe(true);
   });
 

@@ -593,10 +593,12 @@ describe("createOpenClawCodingTools", () => {
       config: testConfig,
       forceMessageTool: true,
       sourceReplyDeliveryMode: "message_tool_only",
+      promptSourceReplyDeliveryMode: "automatic",
     });
 
     expect(createOpenClawToolsMock).toHaveBeenCalledTimes(1);
     expect(latestCreateOpenClawToolsOptions().sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(latestCreateOpenClawToolsOptions().promptSourceReplyDeliveryMode).toBe("automatic");
   });
 
   it("uses the canonical spawn workspace for follow-up task suggestions", () => {

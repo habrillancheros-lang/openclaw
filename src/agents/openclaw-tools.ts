@@ -177,6 +177,8 @@ export function createOpenClawTools(
     requireExplicitMessageTarget?: boolean;
     /** Visible source replies must be sent through the message tool when set to message_tool_only. */
     sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+    /** Session-stable delivery mode used only to shape the model-visible tool inventory. */
+    promptSourceReplyDeliveryMode?: SourceReplyDeliveryMode;
     /** Action sink available for model-proposed follow-up tasks. */
     taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
     inboundEventKind?: InboundEventKind;
@@ -440,9 +442,12 @@ export function createOpenClawTools(
     allowlist: explicitFactoryAllowlist,
     denylist: explicitFactoryDenylist,
   });
+  const promptSourceReplyDeliveryMode =
+    options?.promptSourceReplyDeliveryMode ?? options?.sourceReplyDeliveryMode;
   const includeMessageTool =
     !embedded ||
     options?.sourceReplyDeliveryMode === "message_tool_only" ||
+    promptSourceReplyDeliveryMode === "message_tool_only" ||
     messageExplicitlyAllowed;
   const includeSubagentSpawnTool = !embedded || options?.allowGatewaySubagentBinding === true;
   const effectiveCallGateway = embedded

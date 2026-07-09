@@ -508,6 +508,8 @@ export function createOpenClawCodingTools(options?: {
   requireExplicitMessageTarget?: boolean;
   /** Visible source replies must be sent through the message tool when set to message_tool_only. */
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  /** Session-stable delivery mode used only to shape the model-visible tool inventory. */
+  promptSourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   /** Action sink available for model-proposed follow-up tasks. */
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   inboundEventKind?: InboundEventKind;
@@ -650,13 +652,15 @@ export function createOpenClawCodingTools(options?: {
     const normalized = normalizeToolName(toolName);
     return normalized === "*" || normalized === "message";
   });
+  const promptSourceReplyDeliveryMode =
+    options?.promptSourceReplyDeliveryMode ?? options?.sourceReplyDeliveryMode;
   const localModelLeanPreserveToolNames = resolveLocalModelLeanPreserveToolNames({
     toolNames: capabilityProfile.policy.explicitToolOverrideAllowlist,
     forceMessageTool: options?.forceMessageTool,
-    sourceReplyDeliveryMode: options?.sourceReplyDeliveryMode,
+    sourceReplyDeliveryMode: promptSourceReplyDeliveryMode,
   });
   const runtimeProfileAlsoAllow = [
-    ...(options?.forceMessageTool || options?.sourceReplyDeliveryMode === "message_tool_only"
+    ...(options?.forceMessageTool || promptSourceReplyDeliveryMode === "message_tool_only"
       ? ["message"]
       : []),
     ...(runtimeToolAllowlistIncludesMessage ? ["message"] : []),
@@ -1048,6 +1052,7 @@ export function createOpenClawCodingTools(options?: {
           modelHasVision: options?.modelHasVision,
           requireExplicitMessageTarget: options?.requireExplicitMessageTarget,
           sourceReplyDeliveryMode: options?.sourceReplyDeliveryMode,
+          promptSourceReplyDeliveryMode,
           taskSuggestionDeliveryMode: options?.taskSuggestionDeliveryMode,
           inboundEventKind: options?.inboundEventKind,
           disableMessageTool: options?.disableMessageTool,

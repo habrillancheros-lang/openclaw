@@ -1479,7 +1479,8 @@ describe("Codex app-server dynamic tool build", () => {
     await expect(buildDynamicToolsForTest(params, workspaceDir)).resolves.toEqual([messageTool]);
     expect(factory).toHaveBeenCalledWith(
       expect.objectContaining({
-        sourceReplyDeliveryMode: "automatic",
+        sourceReplyDeliveryMode: "message_tool_only",
+        promptSourceReplyDeliveryMode: "automatic",
         forceMessageTool: true,
       }),
     );
