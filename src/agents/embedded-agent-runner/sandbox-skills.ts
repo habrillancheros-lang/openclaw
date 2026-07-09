@@ -170,7 +170,12 @@ export function resolveSandboxSkillRuntimeInputs(params: {
               limits.maxSkillsInPrompt,
             );
             // Build name-only lines and respect the char limit
-            const lines = ["<available_skills>"];
+            const lines: string[] = [];
+            const remoteNote = params.sandbox?.skillsEligibility?.remote?.note?.trim();
+            if (remoteNote) {
+              lines.push(remoteNote);
+            }
+            lines.push("<available_skills>");
             for (const s of skills) {
               const line = `  <skill>\n    <name>${escapeXml(s.name)}</name>\n  </skill>`;
               // Check if adding this line would exceed the limit

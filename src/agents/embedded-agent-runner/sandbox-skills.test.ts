@@ -401,4 +401,48 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     // First skill should still be present
     expect(prompt).toContain("<name>");
   });
+
+  it("preserves remote eligibility note in skip-mode name-only prompt", () => {
+    const remoteNote = "remote mac available via exec";
+    const eligSnapshot: SkillSnapshot = {
+      prompt: "",
+      skills: [{ name: "macskill" }],
+      resolvedSkills: [
+        {
+          name: "macskill",
+          description: "Mac-only skill",
+          filePath: "/usr/lib/skills/mac/SKILL.md",
+          baseDir: "/usr/lib/skills/mac",
+          source: "openclaw-bundled",
+          sourceInfo: createSyntheticSourceInfo("/usr/lib/skills/mac/SKILL.md", {
+            source: "openclaw-bundled",
+            baseDir: "/usr/lib/skills/mac",
+          }),
+          disableModelInvocation: false,
+        },
+      ],
+    };
+    const result = resolveSandboxSkillRuntimeInputs({
+      sandbox: {
+        enabled: true,
+        containerWorkdir: "/workspace",
+        skillsWorkspaceDir: "/state/sandbox-skills",
+        workspaceAccess: "ro",
+        skipSkillsSync: true,
+        skillsEligibility: {
+          remote: {
+            platforms: ["darwin"],
+            hasBin: () => false,
+            hasAnyBin: () => false,
+            note: remoteNote,
+          },
+        },
+      },
+      effectiveWorkspace: "/workspace",
+      skillsSnapshot: eligSnapshot,
+    });
+    const prompt = result.skillsSnapshot!.prompt;
+    expect(prompt).toContain(remoteNote);
+    expect(prompt).toContain("<name>macskill</name>");
+  });
 });
