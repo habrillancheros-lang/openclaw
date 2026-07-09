@@ -275,6 +275,8 @@ function couldStillBeHarmonyStandaloneToolCall(
 }
 
 // JSON object keys that signal a tool-call shape during streaming buffering.
+// Used only for incomplete/partial JSON — once the object is balanced, the full
+// shape is validated via hasJsonToolCallPrefix (same requirements as the payload parser).
 const JSON_TOOL_CALL_KEYS = new Set([
   "arguments",
   "args",
@@ -290,7 +292,11 @@ const JSON_TOOL_CALL_KEYS = new Set([
   "type",
 ]);
 
-function couldStillBeJsonToolCall(text: string): boolean {
+/** True while streamed JSON text could still become a tool call. Once the JSON
+ *  object is balanced, validates the full tool-call shape (same requirements as
+ *  the payload parser) so ordinary JSON prose like `{"name":"John","age":30}`
+ *  is not held back during streaming. */
+function couldStillBeJsonToolCall(text: string, matcher: PlainTextToolCallNameMatcher): boolean {
   const trimmed = text.trimStart();
   if (trimmed.length === 0 || trimmed[0] !== "{") {
     return false;
@@ -300,6 +306,15 @@ function couldStillBeJsonToolCall(text: string): boolean {
     return true;
   }
 
+  // If the JSON object is already balanced, validate it with the same shape
+  // requirements as the payload parser. This prevents buffering ordinary JSON
+  // prose that happens to start with a key like "name" or "arguments".
+  const jsonEnd = findJsonObjectEnd(trimmed, 0);
+  if (jsonEnd !== null) {
+    return hasJsonToolCallPrefix(trimmed.slice(0, jsonEnd), matcher);
+  }
+
+  // Partial JSON — check the first key against known tool-call keys.
   let cursor = 1;
   while (cursor < trimmed.length && /\s/.test(trimmed[cursor] ?? "")) {
     cursor += 1;
@@ -501,7 +516,7 @@ function getPlainTextToolCallBufferState(
     couldStillBeBracketedStandaloneToolCall(trimmed, matcher) ||
     couldStillBeXmlishFunctionToolCall(trimmed, matcher) ||
     couldStillBeHarmonyStandaloneToolCall(trimmed, matcher) ||
-    couldStillBeJsonToolCall(trimmed);
+    couldStillBeJsonToolCall(trimmed, matcher);
   if (!toolCallLike) {
     return "impossible";
   }

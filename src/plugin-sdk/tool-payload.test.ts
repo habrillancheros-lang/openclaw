@@ -1,6 +1,10 @@
 // Tool payload tests cover model tool-call schema conversion and compatibility payloads.
 import { describe, expect, it } from "vitest";
 import {
+  normalizePlainTextToolCallStreamEvents,
+  type PlainTextToolCallNameMatcher,
+} from "../../packages/tool-call-repair/src/index.js";
+import {
   extractToolPayload,
   parseStandalonePlainTextToolCallBlocks,
   stripPlainTextToolCallBlocks,
@@ -546,5 +550,92 @@ describe("stripPlainTextToolCallBlocks", () => {
   it("preserves JSON that looks like a tool call in mixed prose", () => {
     const text = 'Here is some data: {"name":"get_weather","arguments":{"location":"Paris"}}';
     expect(stripPlainTextToolCallBlocks(text)).toBe(text);
+  });
+});
+
+describe("normalizePlainTextToolCallStreamEvents JSON buffering", () => {
+  function createMatcher(toolNames: string[]): PlainTextToolCallNameMatcher {
+    const set = new Set(toolNames);
+    return {
+      hasExactName(name: string) {
+        return set.has(name);
+      },
+      hasNamePrefix(prefix: string) {
+        return toolNames.some((n) => n.startsWith(prefix));
+      },
+    };
+  }
+
+  // Yields text character-by-character as text_delta events, followed by text_end,
+  // to exercise the incremental stream buffering path where each byte arrives separately.
+  async function* textCharStream(text: string): AsyncIterable<unknown> {
+    for (const ch of text) {
+      yield { type: "text_delta", delta: ch, contentIndex: 0 };
+    }
+    yield { type: "text_end", contentIndex: 0 };
+  }
+
+  it("does not buffer ordinary complete JSON that is not a tool call", async () => {
+    const matcher = createMatcher(["get_weather", "read"]);
+    const source = textCharStream('{"name":"John"}');
+
+    const events: unknown[] = [];
+    for await (const event of normalizePlainTextToolCallStreamEvents(source, {
+      matcher,
+      createPromotedToolCallEvents: () => [],
+      normalizeDoneMessage: () => undefined,
+    })) {
+      events.push(event);
+    }
+
+    // The complete JSON `{"name":"John"}` is validated by hasJsonToolCallPrefix
+    // when '}' arrives: "John" is not a known tool name → "impossible" →
+    // buffered deltas are flushed immediately. Every character arrives as a
+    // text_delta event.
+    const textDeltas = events.filter((e) => (e as Record<string, unknown>).type === "text_delta");
+    const text = textDeltas.map((e) => (e as Record<string, unknown>).delta).join("");
+    expect(text).toBe('{"name":"John"}');
+  });
+
+  it("promotes valid JSON tool-call text at done without emitting raw text deltas", async () => {
+    const matcher = createMatcher(["get_weather"]);
+    const toolCallText = '{"name":"get_weather","arguments":{"location":"Paris"}}';
+
+    async function* sourceWithDone(): AsyncIterable<unknown> {
+      for (const ch of toolCallText) {
+        yield { type: "text_delta", delta: ch, contentIndex: 0 };
+      }
+      yield { type: "text_end", contentIndex: 0 };
+      yield {
+        type: "done",
+        reason: "stop",
+        message: { role: "assistant", content: toolCallText },
+      };
+    }
+
+    const textDeltas: string[] = [];
+    let promotedCount = 0;
+    for await (const event of normalizePlainTextToolCallStreamEvents(sourceWithDone(), {
+      matcher,
+      createPromotedToolCallEvents: () => {
+        promotedCount += 1;
+        return [];
+      },
+      normalizeDoneMessage: () => ({
+        kind: "promoted",
+        message: { role: "assistant", content: toolCallText },
+      }),
+    })) {
+      const record = event as Record<string, unknown>;
+      if (record.type === "text_delta" && typeof record.delta === "string") {
+        textDeltas.push(record.delta as string);
+      }
+    }
+
+    // The valid tool-call JSON stays "possible" in the buffer and is consumed
+    // by promotion at the done event. No raw text deltas leak, and
+    // createPromotedToolCallEvents is called once.
+    expect(textDeltas).toHaveLength(0);
+    expect(promotedCount).toBe(1);
   });
 });
