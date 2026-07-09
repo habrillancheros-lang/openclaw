@@ -15,8 +15,11 @@ import {
   fillChromeMcpElement,
   fillChromeMcpForm,
   hoverChromeMcpElement,
+  isChromeMcpDocumentToolError,
   pressChromeMcpKey,
   resizeChromeMcpPage,
+  withChromeMcpTargetSession,
+  type ChromeMcpDocumentBinding,
   type ChromeMcpOperationOptions,
   type ChromeMcpProfileOptions,
 } from "../chrome-mcp.js";
@@ -82,6 +85,7 @@ async function assertExistingSessionPostInteractionNavigationAllowed(
     ssrfPolicy?: BrowserNavigationPolicyOptions["ssrfPolicy"];
     listTabs: () => Promise<Array<{ targetId: string; url: string }>>;
     initialTabTargetIds: ReadonlySet<string>;
+    readLocation?: () => Promise<string>;
   },
 ): Promise<void> {
   const ssrfPolicyOpts = withBrowserNavigationPolicy(params.ssrfPolicy);
@@ -90,6 +94,7 @@ async function assertExistingSessionPostInteractionNavigationAllowed(
   }
   const listTabs = params.listTabs;
   const initialTabTargetIds = params.initialTabTargetIds;
+  const readLocation = params.readLocation ?? (() => readExistingSessionLocationHref(params));
 
   const assertNewTabsAllowed = async () => {
     const tabs = await listTabs();
@@ -112,7 +117,7 @@ async function assertExistingSessionPostInteractionNavigationAllowed(
     }
     let currentUrl: string;
     try {
-      currentUrl = await readExistingSessionLocationHref(params);
+      currentUrl = await readLocation();
     } catch {
       params.signal?.throwIfAborted();
       sawStableAllowedUrl = false;
@@ -145,7 +150,7 @@ async function assertExistingSessionPostInteractionNavigationAllowed(
       ];
     await sleep(lastDelay, undefined, { signal: params.signal });
     try {
-      const followUpUrl = await readExistingSessionLocationHref(params);
+      const followUpUrl = await readLocation();
       await assertBrowserNavigationResultAllowed({
         url: followUpUrl,
         ...ssrfPolicyOpts,
@@ -161,6 +166,19 @@ async function assertExistingSessionPostInteractionNavigationAllowed(
   }
 
   throw new Error("Unable to verify stable post-interaction navigation");
+}
+
+async function assertExistingSessionWaitUrlAllowed(
+  url: string,
+  ssrfPolicy?: BrowserNavigationPolicyOptions["ssrfPolicy"],
+): Promise<void> {
+  const ssrfPolicyOpts = withBrowserNavigationPolicy(ssrfPolicy);
+  if (ssrfPolicyOpts.ssrfPolicy) {
+    await assertBrowserNavigationResultAllowed({
+      url,
+      ...ssrfPolicyOpts,
+    });
+  }
 }
 
 async function runExistingSessionActionWithNavigationGuard<T>(params: {
@@ -186,7 +204,7 @@ async function runExistingSessionActionWithNavigationGuard<T>(params: {
   return result as T;
 }
 
-function buildExistingSessionWaitPredicate(params: {
+function buildExistingSessionWaitPredicateSource(params: {
   text?: string;
   textGone?: string;
   selector?: string;
@@ -195,13 +213,13 @@ function buildExistingSessionWaitPredicate(params: {
 }): string | null {
   const checks: string[] = [];
   if (params.text) {
-    checks.push(`Boolean(document.body?.innerText?.includes(${JSON.stringify(params.text)}))`);
+    checks.push(`!!document.body?.innerText?.includes(${JSON.stringify(params.text)})`);
   }
   if (params.textGone) {
     checks.push(`!document.body?.innerText?.includes(${JSON.stringify(params.textGone)})`);
   }
   if (params.selector) {
-    checks.push(`Boolean(document.querySelector(${JSON.stringify(params.selector)}))`);
+    checks.push(`!!document.querySelector(${JSON.stringify(params.selector)})`);
   }
   if (params.loadState === "domcontentloaded") {
     checks.push(`document.readyState === "interactive" || document.readyState === "complete"`);
@@ -209,12 +227,65 @@ function buildExistingSessionWaitPredicate(params: {
     checks.push(`document.readyState === "complete"`);
   }
   if (params.fn) {
-    checks.push(`Boolean(await (${params.fn})())`);
+    checks.push(`!!(await (${params.fn})())`);
   }
   if (checks.length === 0) {
     return null;
   }
-  return checks.length === 1 ? checks[0] : checks.map((check) => `(${check})`).join(" && ");
+  const expression =
+    checks.length === 1 ? checks[0] : checks.map((check) => `(${check})`).join(" && ");
+  return `async () => ${expression}`;
+}
+
+type ExistingSessionWaitPredicateResult =
+  | { kind: "navigation" }
+  | { kind: "result"; ready: boolean }
+  | { kind: "error"; message: string };
+
+function parseExistingSessionWaitPredicateResult(
+  value: unknown,
+): ExistingSessionWaitPredicateResult {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    throw new Error("Existing-session wait returned an invalid result");
+  }
+  if (value.kind === "navigation") {
+    return { kind: "navigation" };
+  }
+  if (value.kind === "result" && "ready" in value && typeof value.ready === "boolean") {
+    return { kind: "result", ready: value.ready };
+  }
+  if (value.kind === "error" && "message" in value && typeof value.message === "string") {
+    return { kind: "error", message: value.message };
+  }
+  throw new Error("Existing-session wait returned an invalid result");
+}
+
+function buildExistingSessionWaitEvaluation(params: {
+  allowedUrl: string;
+  predicateSource: string;
+}): string {
+  return `async (documentNode) => {
+    const boundDocument = documentNode?.nodeType === 9 ? documentNode : documentNode?.ownerDocument;
+    if (boundDocument !== document || window.location.href !== ${JSON.stringify(params.allowedUrl)}) {
+      return { kind: "navigation" };
+    }
+    try {
+      return { kind: "result", ready: !!(await (${params.predicateSource})()) };
+    } catch (error) {
+      return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+  }`;
+}
+
+function withExistingSessionWaitBudget(
+  deadline: number,
+  signal: AbortSignal,
+): ChromeMcpOperationOptions {
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    throw new Error("Timed out waiting for condition");
+  }
+  return { timeoutMs: remainingMs, signal };
 }
 
 async function waitForExistingSessionCondition(
@@ -226,40 +297,134 @@ async function waitForExistingSessionCondition(
     url?: string;
     loadState?: "load" | "domcontentloaded" | "networkidle";
     fn?: string;
+    ssrfPolicy?: BrowserNavigationPolicyOptions["ssrfPolicy"];
   },
 ): Promise<void> {
-  if (params.timeMs && params.timeMs > 0) {
-    await sleep(params.timeMs, undefined, { signal: params.signal });
-  }
-  const predicate = buildExistingSessionWaitPredicate(params);
-  if (!predicate && !params.url) {
+  const predicateSource = buildExistingSessionWaitPredicateSource({
+    ...params,
+    fn: params.fn ? normalizeBrowserEvaluateFunctionSource(params.fn) : undefined,
+  });
+  if (!params.timeMs && !predicateSource && !params.url) {
     return;
   }
-  const timeoutMs = Math.max(250, params.timeoutMs ?? 10_000);
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    let ready = true;
-    if (predicate) {
-      ready = Boolean(
-        await evaluateChromeMcpScript({
-          ...params,
-          fn: `async () => ${predicate}`,
-        }),
-      );
+  const targetParams: ExistingSessionOperation = {
+    profileName: params.profileName,
+    profile: params.profile,
+    userDataDir: params.userDataDir,
+    targetId: params.targetId,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal,
+  };
+  await withChromeMcpTargetSession(targetParams, async (target) => {
+    const baseOptions = { timeoutMs: params.timeoutMs, signal: params.signal };
+    const initialUrl = await target.probeUrl(baseOptions);
+    await assertExistingSessionWaitUrlAllowed(initialUrl, params.ssrfPolicy);
+    const initialTabs = await target.listTabs(baseOptions);
+    const initialTabTargetIds = new Set(initialTabs.map((tab) => tab.targetId));
+    if (params.timeMs && params.timeMs > 0) {
+      await sleep(params.timeMs, undefined, { signal: params.signal });
     }
-    if (ready && params.url) {
-      const currentUrl = await evaluateChromeMcpScript({
-        ...params,
-        fn: "() => window.location.href",
+
+    const timeoutMs = Math.max(250, params.timeoutMs ?? 10_000);
+    const deadline = Date.now() + timeoutMs;
+    const deadlineController = new AbortController();
+    const deadlineError = new Error("Timed out waiting for condition");
+    const deadlineId = setTimeout(() => deadlineController.abort(deadlineError), timeoutMs);
+    const signal = params.signal
+      ? AbortSignal.any([params.signal, deadlineController.signal])
+      : deadlineController.signal;
+    const budget = () => withExistingSessionWaitBudget(deadline, signal);
+    const probeAllowedTarget = async () => {
+      const url = await target.probeUrl(budget());
+      await assertExistingSessionWaitUrlAllowed(url, params.ssrfPolicy);
+      return url;
+    };
+    const captureAllowedDocument = async () => {
+      for (;;) {
+        await probeAllowedTarget();
+        try {
+          const captured = await target.captureDocument(budget());
+          await assertExistingSessionWaitUrlAllowed(captured.url, params.ssrfPolicy);
+          return captured;
+        } catch (error) {
+          if (!isChromeMcpDocumentToolError(error)) {
+            throw error;
+          }
+        }
+      }
+    };
+    const guardCompletedWait = async () => {
+      await assertExistingSessionPostInteractionNavigationAllowed({
+        ...targetParams,
+        ...budget(),
+        ssrfPolicy: params.ssrfPolicy,
+        initialTabTargetIds,
+        readLocation: async () => await target.probeUrl(budget()),
+        listTabs: async () => await target.listTabs(budget()),
       });
-      ready = typeof currentUrl === "string" && matchBrowserUrlPattern(params.url, currentUrl);
+    };
+
+    let documentBinding: ChromeMcpDocumentBinding | undefined;
+    let allowedUrl = "";
+    try {
+      while (Date.now() < deadline) {
+        let ready = true;
+        if (predicateSource) {
+          if (!documentBinding) {
+            const captured = await captureAllowedDocument();
+            documentBinding = captured.binding;
+            allowedUrl = captured.url;
+          }
+          let rawOutcome: unknown;
+          try {
+            rawOutcome = await target.evaluateDocument(
+              documentBinding,
+              buildExistingSessionWaitEvaluation({ allowedUrl, predicateSource }),
+              budget(),
+            );
+          } catch (error) {
+            if (!isChromeMcpDocumentToolError(error)) {
+              throw error;
+            }
+            const previousUid = documentBinding.uid;
+            const captured = await captureAllowedDocument();
+            if (captured.binding.uid === previousUid) {
+              throw error;
+            }
+            documentBinding = captured.binding;
+            allowedUrl = captured.url;
+            continue;
+          }
+          const outcome = parseExistingSessionWaitPredicateResult(rawOutcome);
+          if (outcome.kind === "navigation") {
+            documentBinding = undefined;
+            continue;
+          }
+          if (outcome.kind === "error") {
+            await guardCompletedWait();
+            throw new Error(outcome.message);
+          }
+          ready = outcome.ready;
+        }
+        if (ready && params.url) {
+          ready = matchBrowserUrlPattern(params.url, await probeAllowedTarget());
+        }
+        if (ready) {
+          await guardCompletedWait();
+          return;
+        }
+        await sleep(250, undefined, { signal });
+      }
+      throw deadlineError;
+    } catch (error) {
+      if (deadlineController.signal.aborted && !params.signal?.aborted) {
+        throw deadlineError;
+      }
+      throw error;
+    } finally {
+      clearTimeout(deadlineId);
     }
-    if (ready) {
-      return;
-    }
-    await sleep(250, undefined, { signal: params.signal });
-  }
-  throw new Error("Timed out waiting for condition");
+  });
 }
 
 const SELECTOR_ALLOWED_KINDS: ReadonlySet<string> = new Set([
@@ -604,6 +769,7 @@ export function registerBrowserAgentActRoutes(
                   url: action.url,
                   loadState: action.loadState,
                   fn: action.fn,
+                  ssrfPolicy,
                 });
                 return await jsonOk();
               case "evaluate": {

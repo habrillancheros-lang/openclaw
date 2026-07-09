@@ -11,15 +11,18 @@ import {
   decodeChromeMcpStderrTail,
   ensureChromeMcpAvailable,
   evaluateChromeMcpScript,
+  isChromeMcpDocumentToolError,
   listChromeMcpTabs,
   navigateChromeMcpPage,
   openChromeMcpTab,
+  resolveDefaultChromeMcpArgsForTest,
   resolveChromeMcpNavigateCallTimeoutMs,
   resetChromeMcpSessionsForTest,
   setChromeMcpProcessCleanupDepsForTest,
   setChromeMcpSessionFactoryForTest,
   takeChromeMcpScreenshot,
   takeChromeMcpSnapshot,
+  withChromeMcpTargetSession,
 } from "./chrome-mcp.js";
 
 type ToolCall = {
@@ -160,6 +163,182 @@ describe("chrome MCP page parsing", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+  });
+
+  function createDocumentBindingSession(
+    snapshot: Record<string, unknown>,
+    server: { name: string; version: string } | null = {
+      name: "chrome_devtools",
+      version: "1.5.0",
+    },
+  ): {
+    session: ChromeMcpSession;
+    callTool: ReturnType<typeof vi.fn>;
+  } {
+    const callTool = vi.fn(async ({ name }: ToolCall) => {
+      if (name === "take_snapshot") {
+        return { structuredContent: { snapshot } };
+      }
+      if (name === "evaluate_script") {
+        return { content: [{ type: "text", text: '```json\n"https://example.com"\n```' }] };
+      }
+      throw new Error(`unexpected tool ${name}`);
+    });
+    return {
+      session: {
+        client: {
+          callTool,
+          getServerVersion: vi.fn(() => server ?? undefined),
+          listTools: vi.fn().mockResolvedValue({ tools: [] }),
+          close: vi.fn().mockResolvedValue(undefined),
+          connect: vi.fn().mockResolvedValue(undefined),
+        },
+        transport: { pid: 123 },
+        ready: Promise.resolve(),
+      } as unknown as ChromeMcpSession,
+      callTool,
+    };
+  }
+
+  it("captures a verbose top-level document binding", async () => {
+    const { session, callTool } = createDocumentBindingSession({
+      id: "1_0",
+      role: "RootWebArea",
+    });
+    setChromeMcpSessionFactoryForTest(async () => session);
+
+    const captured = await withChromeMcpTargetSession(
+      { profileName: "chrome-live", targetId: "1" },
+      async (target) => await target.captureDocument(),
+    );
+
+    expect(captured.binding.uid).toBe("1_0");
+    expect(callTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "take_snapshot",
+        arguments: { pageId: 1, verbose: true },
+      }),
+    );
+  });
+
+  it("pins the default Chrome MCP package to the reviewed document-binding version", () => {
+    expect(resolveDefaultChromeMcpArgsForTest()).toContain("chrome-devtools-mcp@1.5.0");
+  });
+
+  it("rejects a snapshot without a top-level document identity", async () => {
+    const { session } = createDocumentBindingSession({ role: "RootWebArea" });
+    setChromeMcpSessionFactoryForTest(async () => session);
+
+    await expect(
+      withChromeMcpTargetSession(
+        { profileName: "chrome-live", targetId: "1" },
+        async (target) => await target.captureDocument(),
+      ),
+    ).rejects.toThrow(/top-level document uid/);
+  });
+
+  it("does not reuse a target transaction across MCP session epochs", async () => {
+    const first = createDocumentBindingSession({ id: "1_0", role: "RootWebArea" });
+    setChromeMcpSessionFactoryForTest(async () => first.session);
+    const replacement = createDocumentBindingSession({ id: "1_0", role: "RootWebArea" });
+    await expect(
+      withChromeMcpTargetSession({ profileName: "chrome-live", targetId: "1" }, async (target) => {
+        await target.captureDocument();
+        await resetChromeMcpSessionsForTest();
+        setChromeMcpSessionFactoryForTest(async () => replacement.session);
+        return await target.probeUrl();
+      }),
+    ).rejects.toThrow(/session changed/);
+    expect(replacement.callTool).not.toHaveBeenCalled();
+  });
+
+  it("brands only document-bound MCP tool errors for replacement recovery", async () => {
+    const { session, callTool } = createDocumentBindingSession({
+      id: "1_0",
+      role: "RootWebArea",
+    });
+    callTool
+      .mockResolvedValueOnce({
+        structuredContent: { snapshot: { id: "1_0", role: "RootWebArea" } },
+      })
+      .mockResolvedValueOnce({
+        content: [{ type: "text", text: '```json\n"https://example.com"\n```' }],
+      })
+      .mockResolvedValueOnce({ isError: true, content: [{ type: "text", text: "stale uid" }] });
+    setChromeMcpSessionFactoryForTest(async () => session);
+
+    let error: unknown;
+    await withChromeMcpTargetSession(
+      { profileName: "chrome-live", targetId: "1" },
+      async (target) => {
+        const { binding } = await target.captureDocument();
+        try {
+          await target.evaluateDocument(binding, "() => true");
+        } catch (caught) {
+          error = caught;
+        }
+      },
+    );
+
+    expect(isChromeMcpDocumentToolError(error)).toBe(true);
+
+    await resetChromeMcpSessionsForTest();
+    const transportFailure = createDocumentBindingSession({ id: "1_0", role: "RootWebArea" });
+    transportFailure.callTool
+      .mockResolvedValueOnce({
+        structuredContent: { snapshot: { id: "1_0", role: "RootWebArea" } },
+      })
+      .mockResolvedValueOnce({
+        content: [{ type: "text", text: '```json\n"https://example.com"\n```' }],
+      })
+      .mockRejectedValueOnce(new Error("transport closed"));
+    setChromeMcpSessionFactoryForTest(async () => transportFailure.session);
+
+    error = undefined;
+    await withChromeMcpTargetSession(
+      { profileName: "chrome-live", targetId: "1" },
+      async (target) => {
+        const { binding } = await target.captureDocument();
+        try {
+          await target.evaluateDocument(binding, "() => true");
+        } catch (caught) {
+          error = caught;
+        }
+      },
+    );
+    expect(error).toEqual(new Error("transport closed"));
+    expect(isChromeMcpDocumentToolError(error)).toBe(false);
+  });
+
+  it("fails document-bound waits closed on an unreviewed server version", async () => {
+    const { session } = createDocumentBindingSession(
+      { id: "1_0", role: "RootWebArea" },
+      { name: "chrome_devtools", version: "1.6.0" },
+    );
+    setChromeMcpSessionFactoryForTest(async () => session);
+
+    await expect(
+      withChromeMcpTargetSession(
+        { profileName: "chrome-live", targetId: "1" },
+        async (target) => await target.captureDocument(),
+      ),
+    ).rejects.toThrow(/require chrome_devtools 1\.5\.0.*received chrome_devtools 1\.6\.0/);
+    await expect(
+      withChromeMcpTargetSession(
+        { profileName: "chrome-live", targetId: "1" },
+        async (target) => await target.probeUrl(),
+      ),
+    ).resolves.toBe("https://example.com");
+
+    const unidentified = createDocumentBindingSession({ id: "1_0", role: "RootWebArea" }, null);
+    await resetChromeMcpSessionsForTest();
+    setChromeMcpSessionFactoryForTest(async () => unidentified.session);
+    await expect(
+      withChromeMcpTargetSession(
+        { profileName: "chrome-live", targetId: "1" },
+        async (target) => await target.captureDocument(),
+      ),
+    ).rejects.toThrow(/unidentified MCP server/);
   });
 
   it("parses list_pages text responses when structuredContent is missing", async () => {

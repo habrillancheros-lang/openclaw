@@ -9,6 +9,13 @@ import { createBrowserRouteApp, createBrowserRouteResponse } from "./test-helper
 
 const routeState = existingSessionRouteState;
 
+const chromeMcpTargetMocks = vi.hoisted(() => ({
+  captureDocument: vi.fn(),
+  evaluateDocument: vi.fn(),
+  listTabs: vi.fn(async () => [{ targetId: "7", url: "https://example.com/" }]),
+  probeUrl: vi.fn(async () => "https://example.com/"),
+}));
+
 const chromeMcpMocks = vi.hoisted(() => ({
   clickChromeMcpCoords: vi.fn(async () => {}),
   clickChromeMcpElement: vi.fn(async () => {}),
@@ -24,6 +31,10 @@ const chromeMcpMocks = vi.hoisted(() => ({
     name: "Example",
     children: [{ id: "btn-1", role: "button", name: "Continue" }],
   })),
+  withChromeMcpTargetSession: vi.fn(
+    async (_params: unknown, task: (target: typeof chromeMcpTargetMocks) => Promise<unknown>) =>
+      await task(chromeMcpTargetMocks),
+  ),
 }));
 
 const navigationGuardMocks = vi.hoisted(() => ({
@@ -41,11 +52,13 @@ vi.mock("../chrome-mcp.js", () => ({
   fillChromeMcpElement: chromeMcpMocks.fillChromeMcpElement,
   fillChromeMcpForm: vi.fn(async () => {}),
   hoverChromeMcpElement: vi.fn(async () => {}),
+  isChromeMcpDocumentToolError: vi.fn(() => false),
   navigateChromeMcpPage: chromeMcpMocks.navigateChromeMcpPage,
   pressChromeMcpKey: vi.fn(async () => {}),
   resizeChromeMcpPage: vi.fn(async () => {}),
   takeChromeMcpScreenshot: chromeMcpMocks.takeChromeMcpScreenshot,
   takeChromeMcpSnapshot: chromeMcpMocks.takeChromeMcpSnapshot,
+  withChromeMcpTargetSession: chromeMcpMocks.withChromeMcpTargetSession,
 }));
 
 vi.mock("../cdp.js", () => ({
@@ -152,6 +165,9 @@ describe("existing-session browser routes", () => {
     chromeMcpMocks.navigateChromeMcpPage.mockClear();
     chromeMcpMocks.takeChromeMcpScreenshot.mockClear();
     chromeMcpMocks.takeChromeMcpSnapshot.mockClear();
+    chromeMcpMocks.withChromeMcpTargetSession.mockClear();
+    chromeMcpTargetMocks.listTabs.mockClear();
+    chromeMcpTargetMocks.probeUrl.mockReset().mockResolvedValue("https://example.com/");
     navigationGuardMocks.assertBrowserNavigationAllowed.mockClear();
     navigationGuardMocks.assertBrowserNavigationResultAllowed.mockClear();
     navigationGuardMocks.withBrowserNavigationPolicy.mockClear();
@@ -391,12 +407,6 @@ describe("existing-session browser routes", () => {
   });
 
   it("supports glob URL waits for existing-session profiles", async () => {
-    chromeMcpMocks.evaluateChromeMcpScript.mockReset();
-    chromeMcpMocks.evaluateChromeMcpScript.mockImplementation(
-      async ({ fn }: { fn: string }) =>
-        (fn === "() => window.location.href" ? "https://example.com/" : true) as never,
-    );
-
     const handler = getActPostHandler();
     const response = createBrowserRouteResponse();
     await handler?.(
@@ -412,15 +422,15 @@ describe("existing-session browser routes", () => {
     const body = requireRecord(response.body, "response body");
     expect(body.ok).toBe(true);
     expect(body.targetId).toBe("7");
-    const evaluateParams = requireRecord(
-      callArg(chromeMcpMocks.evaluateChromeMcpScript, 0, 0, "evaluate params"),
-      "evaluate params",
+    const transactionParams = requireRecord(
+      callArg(chromeMcpMocks.withChromeMcpTargetSession, 0, 0, "transaction params"),
+      "transaction params",
     );
-    expect(evaluateParams.profileName).toBe("chrome-live");
-    expectExistingSessionProfile(evaluateParams.profile);
-    expect(evaluateParams.userDataDir).toBeUndefined();
-    expect(evaluateParams.targetId).toBe("7");
-    expect(evaluateParams.fn).toBe("() => window.location.href");
+    expect(transactionParams.profileName).toBe("chrome-live");
+    expectExistingSessionProfile(transactionParams.profile);
+    expect(transactionParams.userDataDir).toBeUndefined();
+    expect(transactionParams.targetId).toBe("7");
+    expect(chromeMcpTargetMocks.probeUrl).toHaveBeenCalledTimes(2);
   });
 
   it("forwards click timeoutMs to the existing-session click executor", async () => {

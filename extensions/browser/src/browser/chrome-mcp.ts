@@ -56,6 +56,15 @@ type ChromeMcpSession = {
   ownsProcessTree?: boolean;
 };
 
+/** Opaque root-document identity tied to one Chrome MCP session epoch. */
+export type ChromeMcpDocumentBinding = Readonly<{ uid: string }>;
+
+class ChromeMcpDocumentToolError extends Error {}
+
+export function isChromeMcpDocumentToolError(error: unknown): boolean {
+  return error instanceof ChromeMcpDocumentToolError;
+}
+
 export type ChromeMcpOperationOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -70,6 +79,8 @@ type ChromeMcpTargetOperation = ChromeMcpOperationOptions & {
 
 type ChromeMcpCallOptions = ChromeMcpOperationOptions & {
   ephemeral?: boolean;
+  expectedSession?: ChromeMcpSession;
+  brandDocumentToolErrors?: boolean;
 };
 
 const MCP_REQUEST_TIMEOUT_CODE: number = ErrorCode.RequestTimeout;
@@ -133,7 +144,13 @@ type ChromeMcpProcessCleanupDeps = {
 };
 
 const DEFAULT_CHROME_MCP_COMMAND = "npx";
-const DEFAULT_CHROME_MCP_PACKAGE_ARGS = ["-y", "chrome-devtools-mcp@latest"];
+// Document guards rely on 1.5.0's loader/backend-node UID mapping (upstream 913308263bdc).
+// Keep launch and gate versions coupled until upstream exposes an atomic document-id contract.
+const CHROME_MCP_DOCUMENT_BINDING_SERVER = { name: "chrome_devtools", version: "1.5.0" } as const;
+const DEFAULT_CHROME_MCP_PACKAGE_ARGS = [
+  "-y",
+  `chrome-devtools-mcp@${CHROME_MCP_DOCUMENT_BINDING_SERVER.version}`,
+];
 const DEFAULT_CHROME_MCP_FEATURE_ARGS = [
   "--no-usage-statistics",
   // Direct chrome-devtools-mcp launches do not enable structuredContent by default.
@@ -466,6 +483,10 @@ function buildChromeMcpArgsFromOptions(options: NormalizedChromeMcpProfileOption
     ...buildChromeMcpUserDataDirArgs(options),
     ...options.extraArgs,
   ];
+}
+
+export function resolveDefaultChromeMcpArgsForTest(): string[] {
+  return buildChromeMcpArgsFromOptions(normalizeChromeMcpOptions());
 }
 
 function drainStderr(transport: StdioClientTransport): () => string {
@@ -1224,6 +1245,12 @@ async function callTool(
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const lease = await leaseSession(profileName, normalizedProfileOptions, options);
+    if (options.expectedSession && lease.session !== options.expectedSession) {
+      if (lease.temporary) {
+        await closeChromeMcpSessionHandle(lease.session);
+      }
+      throw new Error("Chrome MCP session changed while the document was being verified.");
+    }
     // SDK-owned cancellation removes its request correlation entry. An outer race would return
     // early while leaving the underlying MCP request pending after a target-browser crash.
     const request = { name, arguments: args };
@@ -1281,14 +1308,16 @@ async function callTool(
           continue;
         }
       }
-      throw new Error(
-        formatChromeMcpToolErrorMessage({
-          profileName,
-          options: normalizedProfileOptions,
-          toolName: name,
-          message,
-        }),
-      );
+      const errorMessage = formatChromeMcpToolErrorMessage({
+        profileName,
+        options: normalizedProfileOptions,
+        toolName: name,
+        message,
+      });
+      if (options.brandDocumentToolErrors) {
+        throw new ChromeMcpDocumentToolError(errorMessage);
+      }
+      throw new Error(errorMessage);
     }
     return result;
   }
@@ -1506,6 +1535,118 @@ export async function takeChromeMcpSnapshot(
     pageId: parsePageId(params.targetId),
   });
   return extractSnapshot(result);
+}
+
+function assertChromeMcpDocumentBindingServer(session: ChromeMcpSession): void {
+  const server = session.client.getServerVersion?.();
+  if (
+    server?.name !== CHROME_MCP_DOCUMENT_BINDING_SERVER.name ||
+    server.version !== CHROME_MCP_DOCUMENT_BINDING_SERVER.version
+  ) {
+    const actual = server ? `${server.name} ${server.version}` : "an unidentified MCP server";
+    throw new Error(
+      `Document-bound existing-session waits require ${CHROME_MCP_DOCUMENT_BINDING_SERVER.name} ${CHROME_MCP_DOCUMENT_BINDING_SERVER.version}; received ${actual}. Use the default launcher or point mcpCommand at the reviewed chrome-devtools-mcp version.`,
+    );
+  }
+}
+
+/** Run a multi-step target transaction without changing MCP session-local page identity. */
+export async function withChromeMcpTargetSession<T>(
+  params: ChromeMcpTargetOperation,
+  task: (target: {
+    probeUrl: (options?: ChromeMcpOperationOptions) => Promise<string>;
+    listTabs: (options?: ChromeMcpOperationOptions) => Promise<BrowserTab[]>;
+    captureDocument: (
+      options?: ChromeMcpOperationOptions,
+    ) => Promise<{ binding: ChromeMcpDocumentBinding; url: string }>;
+    evaluateDocument: (
+      binding: ChromeMcpDocumentBinding,
+      fn: string,
+      options?: ChromeMcpOperationOptions,
+    ) => Promise<unknown>;
+  }) => Promise<T>,
+): Promise<T> {
+  const profileOptions = chromeMcpProfileOptionsFromParams(params);
+  const session = await getSession(
+    params.profileName,
+    profileOptions,
+    params.timeoutMs,
+    params.signal,
+  );
+  const bindings = new Set<ChromeMcpDocumentBinding>();
+  const call = async (
+    name: string,
+    args: Record<string, unknown>,
+    options: ChromeMcpOperationOptions = {},
+    brandDocumentToolErrors = false,
+  ) =>
+    await callTool(params.profileName, profileOptions, name, args, {
+      ...options,
+      expectedSession: session,
+      brandDocumentToolErrors,
+    });
+  const probeUrl = async (options?: ChromeMcpOperationOptions) => {
+    const value = extractJsonMessage(
+      await call(
+        "evaluate_script",
+        { pageId: parsePageId(params.targetId), function: "() => window.location.href" },
+        options,
+      ),
+    );
+    const url = typeof value === "string" ? value.trim() : "";
+    if (!url) {
+      throw new Error("Location probe returned an invalid URL");
+    }
+    return url;
+  };
+  const evaluateDocument = async (
+    binding: ChromeMcpDocumentBinding,
+    fn: string,
+    options?: ChromeMcpOperationOptions,
+  ) => {
+    if (!bindings.has(binding)) {
+      throw new Error("Chrome MCP document binding is no longer valid.");
+    }
+    return extractJsonMessage(
+      await call(
+        "evaluate_script",
+        { pageId: parsePageId(params.targetId), function: fn, args: [binding.uid] },
+        options,
+        true,
+      ),
+    );
+  };
+  const captureDocument = async (options?: ChromeMcpOperationOptions) => {
+    assertChromeMcpDocumentBindingServer(session);
+    const snapshot = extractSnapshot(
+      await call("take_snapshot", { pageId: parsePageId(params.targetId), verbose: true }, options),
+    );
+    const uid = typeof snapshot.id === "string" ? snapshot.id.trim() : "";
+    if (!uid || snapshot.role?.trim().toLowerCase() !== "rootwebarea") {
+      throw new Error("Chrome MCP snapshot did not contain a top-level document uid");
+    }
+    const binding = Object.freeze({ uid });
+    bindings.add(binding);
+    const url = await evaluateDocument(
+      binding,
+      `(documentNode) => {
+        const boundDocument = documentNode?.nodeType === 9 ? documentNode : documentNode?.ownerDocument;
+        return boundDocument === document ? window.location.href : null;
+      }`,
+      options,
+    );
+    if (typeof url !== "string" || !url.trim()) {
+      throw new Error("Chrome MCP document binding did not resolve a top-level URL");
+    }
+    return { binding, url: url.trim() };
+  };
+  return await task({
+    probeUrl,
+    listTabs: async (options) =>
+      toBrowserTabs(extractStructuredPages(await call("list_pages", {}, options))),
+    captureDocument,
+    evaluateDocument,
+  });
 }
 
 /** Take a screenshot via Chrome MCP and return the image bytes. */

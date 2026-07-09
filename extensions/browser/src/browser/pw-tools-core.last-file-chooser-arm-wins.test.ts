@@ -152,7 +152,7 @@ describe("pw-tools-core", () => {
     expect(waitForLoadState).toHaveBeenCalledWith("networkidle", {
       timeout: 1234,
     });
-    expect(waitForFunction).toHaveBeenCalledWith("window.ready===true", {
+    expect(waitForFunction).toHaveBeenCalledWith("window.ready===true", undefined, {
       timeout: 1234,
     });
   });
