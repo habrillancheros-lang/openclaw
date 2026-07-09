@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { BuildTelegramMessageContextParams, TelegramMediaRef } from "./bot-message-context.js";
+import type { TelegramAllowFromEntry } from "./allow-from.js";
 import { setTelegramTopicNameStoreFactoryForTest } from "./topic-name-cache.js";
 
 export const baseTelegramMessageContextConfig = {
@@ -29,6 +30,7 @@ type BuildTelegramMessageContextForTestParams = {
   cfg?: Record<string, unknown>;
   accountId?: string;
   dmPolicy?: BuildTelegramMessageContextParams["dmPolicy"];
+  allowFrom?: TelegramAllowFromEntry[];
   historyLimit?: number;
   groupHistories?: Map<string, import("openclaw/plugin-sdk/reply-history").HistoryEntry[]>;
   ackReactionScope?: BuildTelegramMessageContextParams["ackReactionScope"];
@@ -143,7 +145,7 @@ export async function buildTelegramMessageContextForTest(
     historyLimit: params.historyLimit ?? 0,
     groupHistories: params.groupHistories ?? new Map(),
     dmPolicy: params.dmPolicy ?? "open",
-    allowFrom: ["*"],
+    allowFrom: params.allowFrom ?? ["*"],
     groupAllowFrom: [],
     ackReactionScope: params.ackReactionScope ?? "off",
     logger: { info: vi.fn() },

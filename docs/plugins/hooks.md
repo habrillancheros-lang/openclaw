@@ -128,16 +128,17 @@ observation-only.
 
 **Messages and delivery**
 
-| Hook                            | Purpose                                                           |
-| ------------------------------- | ----------------------------------------------------------------- |
-| **`inbound_claim`**             | Claim an inbound message before agent routing (synthetic replies) |
-| **`channel_pairing_requested`** | Observe newly created DM pairing requests                         |
-| `message_received`              | Observe inbound content, sender, thread, and metadata             |
-| **`message_sending`**           | Rewrite outbound content or cancel delivery                       |
-| **`reply_payload_sending`**     | Mutate or cancel normalized reply payloads before delivery        |
-| `message_sent`                  | Observe outbound delivery success or failure                      |
-| **`before_dispatch`**           | Inspect or rewrite an outbound dispatch before channel handoff    |
-| **`reply_dispatch`**            | Participate in the final reply-dispatch pipeline                  |
+| Hook                            | Purpose                                                                                                          |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **`inbound_claim`**             | Claim an inbound message before agent routing (synthetic replies)                                                |
+| **`channel_pairing_requested`** | Observe newly created DM pairing requests                                                                        |
+| `message_pre_auth`              | Observe supported direct-message content from not-yet-admitted senders, without creating a session or reply path |
+| `message_received`              | Observe inbound content, sender, thread, and metadata                                                            |
+| **`message_sending`**           | Rewrite outbound content or cancel delivery                                                                      |
+| **`reply_payload_sending`**     | Mutate or cancel normalized reply payloads before delivery                                                       |
+| `message_sent`                  | Observe outbound delivery success or failure                                                                     |
+| **`before_dispatch`**           | Inspect or rewrite an outbound dispatch before channel handoff                                                   |
+| **`reply_dispatch`**            | Participate in the final reply-dispatch pipeline                                                                 |
 
 **Sessions and compaction**
 
@@ -501,6 +502,13 @@ runtime generation.
 
 Use message hooks for channel-level routing and delivery policy:
 
+- `message_pre_auth`: observe supported direct-message content from senders the
+  channel has not already admitted. It fires before the channel blocks the
+  message or sends any pairing challenge, and receives `channelId`, `senderId`,
+  `senderName`, `content`, account/conversation/message ids when available, and
+  provider metadata. It is observation-only: handlers cannot return a reply,
+  OpenClaw does not create an agent session, and the sender receives no
+  automatic response from this hook.
 - `message_received`: observe inbound content, sender, `threadId`,
   `messageId`, `senderId`, optional run/session correlation, and metadata.
 - `message_sending`: rewrite `content` or return `{ cancel: true }`.
@@ -519,7 +527,7 @@ per-turn model/usage/context snapshot. Durable delivery, recovered replay, and
 replies without exact run correlation omit it.
 
 Message hook contexts expose stable correlation fields when available:
-`ctx.sessionKey`, `ctx.runId`, `ctx.messageId`, `ctx.senderId`, `ctx.trace`,
+`ctx.sessionKey`, `ctx.runId`, `ctx.messageId`, `ctx.senderId`, `ctx.senderGroup`, `ctx.trace`,
 `ctx.traceId`, `ctx.spanId`, `ctx.parentSpanId`, and `ctx.callDepth`. Inbound
 and `before_dispatch` contexts also expose reply metadata when the channel
 has visibility-filtered quoted message data: `replyToId`, `replyToIdFull`,

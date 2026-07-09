@@ -39,10 +39,8 @@ function requireCreateJitiCall(
 }
 
 function normalizeModuleLoaderTarget(target: string): string {
-  if (target.startsWith("file:")) {
-    return fileURLToPath(target);
-  }
-  return target;
+  const targetPath = target.startsWith("file:") ? fileURLToPath(target) : target;
+  return fs.realpathSync.native(targetPath);
 }
 
 describe("channel plugin module loader helpers", () => {
@@ -109,6 +107,7 @@ describe("channel plugin module loader helpers", () => {
     const modulePath = path.join(rootDir, "extensions", "demo", "index.ts");
     fs.mkdirSync(path.dirname(modulePath), { recursive: true });
     fs.writeFileSync(modulePath, 'throw new Error("native source load failed");\n', "utf8");
+    const expectedJitiTarget = fs.realpathSync.native(modulePath);
 
     try {
       expect(
@@ -118,7 +117,7 @@ describe("channel plugin module loader helpers", () => {
         }),
       ).toEqual({
         loadedBy: "jiti",
-        target: fs.realpathSync.native(modulePath),
+        target: expectedJitiTarget,
       });
       expect(createJiti).toHaveBeenCalledOnce();
       const [loaderFilename, loaderOptions] = requireCreateJitiCall(createJiti);

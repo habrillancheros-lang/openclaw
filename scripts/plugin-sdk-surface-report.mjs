@@ -195,12 +195,12 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
-      10467,
+      10474,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS",
-      5223,
+      5226,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
@@ -242,9 +242,41 @@ function hasDeprecatedTag(symbol) {
   return symbol.getJsDocTags().some((tag) => tag.name === "deprecated");
 }
 
+function toRepoRelativePath(fileName) {
+  return path.relative(repoRoot, fileName).split(path.sep).join(path.posix.sep);
+}
+
+function getExportDeclaration(checker, symbol) {
+  const target = unwrapAlias(checker, symbol);
+  return target.valueDeclaration ?? target.declarations?.[0];
+}
+
+const generatedLlmCoreValidatorExports = new Set(["validateToolArguments", "validateToolCall"]);
+
+function isGeneratedLlmCoreValidatorDeclaration(exportName, declaration) {
+  if (!generatedLlmCoreValidatorExports.has(exportName)) {
+    return false;
+  }
+  const relativePath = toRepoRelativePath(declaration.getSourceFile().fileName);
+  // Build artifacts can make agent-core's package-name validator reexports look
+  // newly callable. Keep this source report independent of generated dist state.
+  return (
+    /\.d\.[cm]?ts$/u.test(relativePath) &&
+    (relativePath.includes("llm-core/dist/validation.d.") ||
+      relativePath.includes("dist/plugin-sdk/packages/llm-core/src/validation.d.") ||
+      relativePath.includes("packages/plugin-sdk/dist/packages/llm-core/src/validation.d."))
+  );
+}
+
+function shouldSkipGeneratedLlmCoreValidatorExport(checker, symbol) {
+  const declaration = getExportDeclaration(checker, symbol);
+  return declaration
+    ? isGeneratedLlmCoreValidatorDeclaration(symbol.getName(), declaration)
+    : false;
+}
+
 function isGeneratedPackageDeclaration(declaration) {
-  const relative = path.relative(repoRoot, declaration.getSourceFile().fileName);
-  const relativePath = relative.split(path.sep).join(path.posix.sep);
+  const relativePath = toRepoRelativePath(declaration.getSourceFile().fileName);
   // Package builds can make workspace package reexports look newly callable.
   // Source-surface counts must stay independent of generated dist state.
   return /^packages\/[^/]+\/dist\//u.test(relativePath);
@@ -315,12 +347,17 @@ function collectExportStats(entrypoints) {
     }
     const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
     const symbols = moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : [];
+    let exports = 0;
     let callableExports = 0;
     let deprecatedExports = 0;
     let deprecatedCallableExports = 0;
     const deprecatedEntrypoint = deprecatedPublicEntrypointSet.has(entrypoint);
     for (const symbol of symbols) {
+      if (shouldSkipGeneratedLlmCoreValidatorExport(checker, symbol)) {
+        continue;
+      }
       const exportName = `${entrypoint}:${symbol.getName()}`;
+      exports += 1;
       uniqueNames.add(exportName);
       const callable = isCallableExport(checker, symbol, sourceFile);
       const deprecated =
@@ -339,7 +376,7 @@ function collectExportStats(entrypoints) {
       }
     }
     byEntrypoint.set(entrypoint, {
-      exports: symbols.length,
+      exports,
       callableExports,
       deprecatedExports,
       deprecatedCallableExports,
