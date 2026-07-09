@@ -31,6 +31,32 @@ class ChatControllerReconnectRestoreTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun connectedRefreshAfterAppSessionBindingNeverUsesOldMainSession() =
+    runTest {
+      val appSessionKey = "agent:main:openclaw-app-device"
+      val gateway = ScriptedGateway(json)
+      gateway.respond("chat.history") { paramsJson ->
+        historyResponse(gateway.sessionKeyOf(paramsJson) ?: "missing", emptyList())
+      }
+      val controller = newController(gateway)
+
+      controller.applyMainSessionKey(appSessionKey)
+      runCurrent()
+      controller.onGatewayConnected()
+      runCurrent()
+
+      val historySessionKeys =
+        gateway.calls
+          .filter { it.method == "chat.history" }
+          .mapNotNull { gateway.sessionKeyOf(it.paramsJson) }
+
+      assertTrue(historySessionKeys.isNotEmpty())
+      assertEquals(appSessionKey, controller.sessionKey.value)
+      assertTrue(historySessionKeys.all { it == appSessionKey })
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun reconnectAdoptsInFlightRunAndConsumesLiveEvents() =
     runTest {
       val gateway = ScriptedGateway(json)

@@ -2116,6 +2116,263 @@ jobs:
               ;;
           esac
 
+  android-app-session-media-proof:
+    permissions:
+      contents: read
+    name: android-app-session-media-proof
+    needs: [preflight]
+    if: github.event_name == 'workflow_dispatch' && inputs.include_android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ needs.preflight.outputs.checkout_revision }}
+          fetch-depth: 1
+          fetch-tags: false
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Java
+        uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            apps/android/**/*.gradle*
+            apps/android/**/gradle-wrapper.properties
+            apps/android/gradle/libs.versions.toml
+
+      - name: Cache Android SDK
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: ~/.android-sdk
+          key: ${{ runner.os }}-android-proof-sdk-v1-cmdline-14742923-platform-37.0-build-tools-36.0.0-emulator-31
+          restore-keys: |
+            ${{ runner.os }}-android-proof-sdk-v1-
+            ${{ runner.os }}-android-sdk-v1-
+
+      - name: Setup Android SDK cmdline-tools
+        run: |
+          set -euo pipefail
+          ANDROID_SDK_ROOT="$HOME/.android-sdk"
+          CMDLINE_TOOLS_VERSION="14742923"
+          ARCHIVE="commandlinetools-linux-${CMDLINE_TOOLS_VERSION}_latest.zip"
+          URL="https://dl.google.com/android/repository/${ARCHIVE}"
+
+          if [ ! -x "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
+            curl -fsSL "$URL" -o "/tmp/${ARCHIVE}"
+            rm -rf "$ANDROID_SDK_ROOT/cmdline-tools/latest"
+            unzip -q "/tmp/${ARCHIVE}" -d "$ANDROID_SDK_ROOT/cmdline-tools"
+            mv "$ANDROID_SDK_ROOT/cmdline-tools/cmdline-tools" "$ANDROID_SDK_ROOT/cmdline-tools/latest"
+          fi
+
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --sdk_root="${ANDROID_SDK_ROOT}" --licenses >/dev/null
+          sdkmanager --sdk_root="${ANDROID_SDK_ROOT}" --install \
+            "platform-tools" \
+            "platforms;android-37.0" \
+            "build-tools;36.0.0"
+
+      - name: Start proof gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p proof /tmp/openclaw-app-session-proof
+          npm install --prefix /tmp/openclaw-app-session-proof --ignore-scripts --no-audit --no-fund --package-lock=false ws@8.21.0
+          cat >/tmp/openclaw-app-session-proof/server.cjs <<'EOF'
+          const fs = require('node:fs');
+          const http = require('node:http');
+          const path = require('node:path');
+          const { WebSocketServer } = require('ws');
+
+          const proofDir = path.resolve(process.cwd(), 'proof');
+          fs.mkdirSync(proofDir, { recursive: true });
+          const eventsPath = path.join(proofDir, 'gateway-events.jsonl');
+          const sessionCreatePath = path.join(proofDir, 'session-create.json');
+          const append = (entry) => fs.appendFileSync(eventsPath, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+          const respond = (ws, id, payload) => ws.send(JSON.stringify({ type: 'res', id, ok: true, payload }));
+          const server = http.createServer((_req, res) => {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('OpenClaw Android proof gateway\n');
+          });
+          const wss = new WebSocketServer({ server });
+
+          wss.on('connection', (ws) => {
+            append({ event: 'connection' });
+            ws.send(JSON.stringify({ type: 'event', event: 'connect.challenge', payload: { nonce: 'proof-nonce' } }));
+            ws.on('message', (message) => {
+              let frame;
+              try {
+                frame = JSON.parse(String(message));
+              } catch (error) {
+                append({ event: 'parse-error', error: String(error) });
+                return;
+              }
+              if (frame?.type !== 'req') return;
+              const { id, method, params = {} } = frame;
+              append({ event: 'request', method, params });
+              switch (method) {
+                case 'connect': {
+                  const role = params.role || 'node';
+                  respond(ws, id, {
+                    server: { host: 'Android proof gateway', version: 'proof' },
+                    auth: { deviceToken: `proof-${role}-token`, role, scopes: params.scopes || [] },
+                    snapshot: { sessionDefaults: { mainSessionKey: 'agent:main:main' }, updateAvailable: null },
+                    pluginSurfaceUrls: {},
+                  });
+                  break;
+                }
+                case 'sessions.create': {
+                  const proof = {
+                    method,
+                    key: params.key,
+                    label: params.label,
+                    agentId: params.agentId,
+                    hasParentSessionKey: Object.prototype.hasOwnProperty.call(params, 'parentSessionKey'),
+                    hasEmitCommandHooks: Object.prototype.hasOwnProperty.call(params, 'emitCommandHooks'),
+                    receivedAt: new Date().toISOString(),
+                  };
+                  fs.writeFileSync(sessionCreatePath, `${JSON.stringify(proof, null, 2)}\n`);
+                  respond(ws, id, { key: params.key, sessionKey: params.key, label: params.label, agentId: params.agentId });
+                  break;
+                }
+                case 'chat.history':
+                  respond(ws, id, { sessionKey: params.sessionKey, session: { key: params.sessionKey, label: 'OpenClaw App Proof Pixel' }, messages: [], pendingRuns: [] });
+                  break;
+                case 'sessions.list':
+                  respond(ws, id, { sessions: [{ key: 'agent:main:main', label: 'Main' }, { key: params.sessionKey || 'agent:main:openclaw-app-proof', label: 'OpenClaw App Proof Pixel' }] });
+                  break;
+                case 'agents.list':
+                  respond(ws, id, { defaultId: 'main', mainKey: 'agent:main:main', agents: [{ id: 'main', name: 'OpenClaw' }] });
+                  break;
+                case 'config.get':
+                  respond(ws, id, { config: { ui: { seamColor: '#1e88e5' } } });
+                  break;
+                case 'cron.status':
+                  respond(ws, id, { enabled: true, jobs: 0, nextWakeAtMs: null });
+                  break;
+                default:
+                  respond(ws, id, {});
+              }
+            });
+          });
+
+          server.listen(18789, '0.0.0.0', () => {
+            append({ event: 'listening', port: 18789 });
+            console.log('proof gateway listening on 18789');
+          });
+          EOF
+          cat >/tmp/openclaw-app-session-proof/run-emulator-proof.sh <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          set -x
+          cd "$GITHUB_WORKSPACE/apps/android"
+          ./gradlew --no-daemon --build-cache :app:assemblePlayDebug
+          cd "$GITHUB_WORKSPACE"
+          APK="$(find apps/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          test -f "$APK"
+          ls -lh "$APK"
+          adb devices
+          for _ in $(seq 1 60); do
+            if adb shell cmd package list packages >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          adb shell cmd package list packages >/dev/null
+          adb install -r "$APK"
+          adb shell pm clear ai.openclaw.app
+          adb reverse tcp:18789 tcp:18789
+          adb reverse --list
+          adb shell am force-stop ai.openclaw.app || true
+          cat >/tmp/openclaw.node.xml <<'PREFS'
+          <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+          <map>
+            <boolean name="onboarding.completed" value="true" />
+            <boolean name="gateway.manual.enabled" value="true" />
+            <string name="gateway.manual.host">127.0.0.1</string>
+            <int name="gateway.manual.port" value="18789" />
+            <boolean name="gateway.manual.tls" value="false" />
+            <string name="node.displayName">Proof Pixel</string>
+          </map>
+          PREFS
+          adb push /tmp/openclaw.node.xml /data/local/tmp/openclaw.node.xml
+          adb shell chmod 0644 /data/local/tmp/openclaw.node.xml
+          adb shell run-as ai.openclaw.app mkdir -p shared_prefs
+          adb shell run-as ai.openclaw.app cp /data/local/tmp/openclaw.node.xml shared_prefs/openclaw.node.xml
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell rm -f /sdcard/openclaw-app-session-proof.mp4
+          adb logcat -c || true
+          adb shell screenrecord --time-limit 20 /sdcard/openclaw-app-session-proof.mp4 >/tmp/openclaw-screenrecord.log 2>&1 &
+          adb shell am start -W -n ai.openclaw.app/.MainActivity
+          for _ in $(seq 1 300); do
+            if [ -s proof/session-create.json ]; then
+              break
+            fi
+            sleep 1
+          done
+          adb exec-out screencap -p > proof/openclaw-app-session-proof.png || true
+          adb logcat -d > proof/logcat-tail.txt || true
+          cp proof/gateway.log proof/gateway-start.log || true
+          cp "$APK" proof/openclaw-app-session-play-debug.apk
+          sleep 21 || true
+          adb pull /sdcard/openclaw-app-session-proof.mp4 proof/openclaw-app-session-proof.mp4 || true
+          test -s proof/session-create.json
+          cat proof/session-create.json
+          EOF
+          chmod +x /tmp/openclaw-app-session-proof/run-emulator-proof.sh
+          node /tmp/openclaw-app-session-proof/server.cjs >proof/gateway.log 2>&1 &
+          echo $! > proof/gateway.pid
+          sleep 2
+          cat proof/gateway.log
+
+      - name: Build and capture media proof on emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 31
+          target: default
+          arch: x86_64
+          profile: Nexus 6
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: /bin/bash /tmp/openclaw-app-session-proof/run-emulator-proof.sh
+
+      - name: Assert dedicated app session request
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s proof/session-create.json
+          node <<'EOF'
+          const fs = require('node:fs');
+          const proof = JSON.parse(fs.readFileSync('proof/session-create.json', 'utf8'));
+          if (!String(proof.key || '').startsWith('agent:main:openclaw-app-')) throw new Error(`unexpected key: ${proof.key}`);
+          if (!String(proof.label || '').startsWith('OpenClaw App')) throw new Error(`unexpected label: ${proof.label}`);
+          if (proof.hasParentSessionKey) throw new Error('session create unexpectedly carried parentSessionKey');
+          if (proof.hasEmitCommandHooks) throw new Error('session create unexpectedly carried emitCommandHooks');
+          EOF
+          cat proof/session-create.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload media proof
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-app-session-media-proof
+          path: proof/
+          if-no-files-found: warn
+
   ci-timings-summary:
     permissions:
       actions: read
