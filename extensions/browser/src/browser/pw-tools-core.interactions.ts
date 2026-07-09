@@ -1205,9 +1205,10 @@ function executeWaitPredicateInDocument(args: {
   }
   if (value && typeof (value as { then?: unknown }).then === "function") {
     state.pending = true;
+    const pendingValue = value as PromiseLike<unknown>;
     void (async () => {
       try {
-        if (await value) {
+        if (await pendingValue) {
           state.result = { kind: "ready" };
         }
       } catch (error) {
