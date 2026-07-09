@@ -484,6 +484,33 @@ test("sessions.create stores dashboard session model and parent linkage, and cre
   expect(header.id).toBe(created.payload?.sessionId);
 });
 
+test("sessions.create trims and stores labels", async () => {
+  const { storePath } = await createSessionStoreDir();
+
+  const created = await directSessionReq<{
+    key?: string;
+    sessionId?: string;
+    entry?: {
+      label?: string;
+    };
+  }>("sessions.create", {
+    key: "agent:main:dashboard:research-plan",
+    label: "  Research Plan  ",
+  });
+
+  expect(created.ok).toBe(true);
+  expect(created.payload?.key).toBe("agent:main:dashboard:research-plan");
+  expect(created.payload?.entry?.label).toBe("Research Plan");
+
+  const rawStore = JSON.parse(await fs.readFile(storePath, "utf-8")) as Record<
+    string,
+    {
+      label?: string;
+    }
+  >;
+  expect(rawStore["agent:main:dashboard:research-plan"]?.label).toBe("Research Plan");
+});
+
 test("sessions.create inherits parent runtime model selection without stale context metadata", async () => {
   const { storePath } = await createSessionStoreDir();
   await writeSessionStore({

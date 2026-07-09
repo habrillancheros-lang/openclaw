@@ -106,6 +106,15 @@ const UI_ONLY_COMMANDS: SlashCommandDef[] = [
     tier: "standard",
   },
   {
+    key: "label",
+    name: "label",
+    description: "Rename the current session",
+    args: "<name>",
+    category: "session",
+    executeLocal: true,
+    tier: "standard",
+  },
+  {
     key: "redirect",
     name: "redirect",
     description: "Abort and restart with a new message",

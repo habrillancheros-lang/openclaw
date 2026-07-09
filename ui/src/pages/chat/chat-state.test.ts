@@ -1,5 +1,6 @@
 import type { ReactiveController, ReactiveControllerHost } from "lit";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { SLASH_COMMANDS } from "../../lib/chat/commands.ts";
 import {
   applyRemoteSlashCommandsResult,
@@ -10,6 +11,7 @@ import {
   handleChatManualRefresh,
   refreshChatMetadata,
   resolveChatAvatarUrl,
+  resolveNewChatCurrentSessionKey,
   type ChatPageHost,
 } from "./chat-state.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
@@ -631,5 +633,92 @@ describe("refreshChatMetadata", () => {
 
     expect(SLASH_COMMANDS.some((command) => command.name === "other-command")).toBe(true);
     expect(SLASH_COMMANDS.some((command) => command.name === "work-command")).toBe(false);
+  });
+});
+
+function row(overrides: Partial<GatewaySessionRow>): GatewaySessionRow {
+  return {
+    key: "agent:main:main",
+    kind: "direct",
+    updatedAt: null,
+    ...overrides,
+  };
+}
+
+function sessionState(
+  rows: GatewaySessionRow[],
+): Pick<ChatPageHost, "agentsList" | "hello" | "sessionsResult"> {
+  return {
+    agentsList: undefined,
+    hello: undefined,
+    sessionsResult: { sessions: rows } as SessionsListResult,
+  } as unknown as Pick<ChatPageHost, "agentsList" | "hello" | "sessionsResult">;
+}
+
+describe("resolveNewChatCurrentSessionKey", () => {
+  it("does not use the unknown session as a parent", () => {
+    expect(resolveNewChatCurrentSessionKey(sessionState([]), "unknown")).toBeUndefined();
+  });
+
+  it("does not use an empty-list fallback main session as a parent", () => {
+    expect(resolveNewChatCurrentSessionKey(sessionState([]), "agent:main:main")).toBeUndefined();
+  });
+
+  it("does not use bare main as a parent when the session list is empty", () => {
+    expect(resolveNewChatCurrentSessionKey(sessionState([]), "main")).toBeUndefined();
+  });
+
+  it("does not use a synthetic current session row as a parent", () => {
+    const sessionKey = "agent:ops:dashboard:synthetic";
+
+    expect(
+      resolveNewChatCurrentSessionKey(
+        sessionState([
+          row({
+            key: sessionKey,
+            updatedAt: null,
+          }),
+        ]),
+        sessionKey,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("does not use an updatedAt-only current session row as a parent", () => {
+    const sessionKey = "agent:ops:dashboard:updated";
+
+    expect(
+      resolveNewChatCurrentSessionKey(
+        sessionState([
+          row({
+            key: sessionKey,
+            updatedAt: 123,
+          }),
+        ]),
+        sessionKey,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("uses a persisted current session row as a parent", () => {
+    const sessionKey = "agent:ops:dashboard:persisted";
+
+    expect(
+      resolveNewChatCurrentSessionKey(
+        sessionState([
+          row({
+            key: sessionKey,
+            sessionId: "session-1",
+          }),
+        ]),
+        sessionKey,
+      ),
+    ).toBe(sessionKey);
+  });
+
+  it("keeps the current session key when no row has loaded yet", () => {
+    const sessionKey = "agent:ops:dashboard:pending";
+
+    expect(resolveNewChatCurrentSessionKey(sessionState([]), sessionKey)).toBe(sessionKey);
   });
 });

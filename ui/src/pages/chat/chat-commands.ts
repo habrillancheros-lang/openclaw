@@ -51,7 +51,7 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
     chatModelCatalog: ModelCatalogEntry[];
     sessionsResult?: SessionsListResult | null;
     sessionsResultAgentId?: string | null;
-    createChatSession?: () => Promise<void>;
+    createChatSession?: (params?: { label?: string }) => Promise<void>;
     exportCurrentChat?: () => Promise<void> | void;
     refreshCurrentSessionTools?: () => Promise<void>;
     refreshCurrentChat?: () => Promise<void>;
@@ -187,7 +187,7 @@ export function resetChatSlashCommandMetadataForTest(): void {
 }
 
 export function shouldQueueLocalSlashCommand(name: string): boolean {
-  return !["stop", "export-session", "steer", "redirect", "new"].includes(name);
+  return !["stop", "export-session", "steer", "redirect", "new", "label"].includes(name);
 }
 
 export async function dispatchChatSlashCommand(
@@ -200,13 +200,19 @@ export async function dispatchChatSlashCommand(
     case "stop":
       await handleAbortChat(host);
       return;
-    case "new":
+    case "new": {
       if (!host.createChatSession) {
         setChatCommandError(host, "New Chat is unavailable.");
         return;
       }
-      await host.createChatSession();
+      const label = args.trim();
+      if (label) {
+        await host.createChatSession({ label });
+      } else {
+        await host.createChatSession();
+      }
       return;
+    }
     case "reset":
       await opts.sendResetMessage(args ? `/reset ${args}` : "/reset", opts);
       return;
@@ -216,6 +222,25 @@ export async function dispatchChatSlashCommand(
     case "export-session":
       await host.exportCurrentChat?.();
       return;
+    case "label": {
+      if (!host.client || !host.connected) {
+        setChatCommandError(host, "Gateway not connected");
+        return;
+      }
+      const label = args.trim();
+      if (!label) {
+        setChatCommandError(host, "Usage: /label <name>");
+        return;
+      }
+      try {
+        await host.sessions.patch(host.sessionKey, { label }, {
+          agentId: scopedAgentIdForSession(host, host.sessionKey),
+        });
+      } catch (err) {
+        setChatCommandError(host, String(err));
+      }
+      return;
+    }
   }
 
   if (!host.client || !host.connected) {

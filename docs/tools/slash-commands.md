@@ -183,11 +183,13 @@ plugins.
 
     <Note>
       Control UI intercepts typed `/new` to create and switch to a fresh
-      dashboard session, except when `session.dmScope: "main"` is configured
-      and the current parent is the agent's main session — in that case `/new`
-      resets the main session in place. Typed `/reset` still runs the Gateway's
-      in-place reset. Use `/model default` when you want to clear a pinned
-      session model selection.
+      dashboard session. When text follows `/new`, Control UI uses it as the
+      new session label; use `/model` when you want to change the session model.
+      Control UI also handles `/label <name>` locally to rename the current
+      session. When `session.dmScope: "main"` is configured and the current
+      parent is the agent's main session, typed `/new` resets the main session
+      in place. Typed `/reset` still runs the Gateway's in-place reset. Use
+      `/model default` when you want to clear a pinned session model selection.
     </Note>
 
   </Accordion>

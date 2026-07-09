@@ -732,7 +732,7 @@ test("sessions.create fences new parent work while rollover hooks run", async ()
 });
 
 test("sessions.create with emitCommandHooks=true resets parent in place when session.dmScope is 'main' (#77434)", async () => {
-  const { dir } = await createSessionStoreDir();
+  const { dir, storePath } = await createSessionStoreDir();
   const transcriptPath = await writeMessageTranscript({
     dir,
     sessionId: "sess-parent-dms",
@@ -757,15 +757,24 @@ test("sessions.create with emitCommandHooks=true resets parent in place when ses
       key: string;
       sessionId: string;
       runStarted: boolean;
+      entry: { label?: string };
     }>("sessions.create", {
       parentSessionKey: "main",
       emitCommandHooks: true,
+      label: "  Research Plan  ",
     });
     expect(result.ok).toBe(true);
     // Reset-in-place: response key matches the parent main key, NOT a dashboard child.
     expect(result.payload?.key).toBe("agent:main:main");
     expect(result.payload?.runStarted).toBe(false);
     expect(result.payload?.sessionId).not.toBe("sess-parent-dms");
+    expect(result.payload?.entry.label).toBe("Research Plan");
+
+    const rawStore = JSON.parse(await fs.readFile(storePath, "utf-8")) as Record<
+      string,
+      { label?: string }
+    >;
+    expect(rawStore["agent:main:main"]?.label).toBe("Research Plan");
 
     expect(sessionLifecycleHookMocks.runSessionEnd).toHaveBeenCalledTimes(1);
     expect(sessionLifecycleHookMocks.runSessionStart).toHaveBeenCalledTimes(1);
