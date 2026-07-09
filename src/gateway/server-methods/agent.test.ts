@@ -12,6 +12,7 @@ import {
   createAgentRunRestartAbortError,
   isAgentRunRestartAbortReason,
 } from "../../agents/run-termination.js";
+import { AgentSessionLaneBusyError } from "../../agents/session-lane-busy.js";
 import {
   getSubagentRunByChildSessionKey,
   resetSubagentRegistryForTests,
@@ -514,6 +515,22 @@ function backendGatewayClient(): AgentHandlerArgs["client"] {
         version: "test",
         platform: "test",
         mode: "backend",
+      },
+      scopes: ["operator.write"],
+    },
+  } as AgentHandlerArgs["client"];
+}
+
+function cliGatewayClient(): AgentHandlerArgs["client"] {
+  return {
+    connect: {
+      minProtocol: 1,
+      maxProtocol: 1,
+      client: {
+        id: "cli",
+        version: "test",
+        platform: "test",
+        mode: "cli",
       },
       scopes: ["operator.write"],
     },
@@ -4713,6 +4730,92 @@ describe("gateway agent handler", () => {
         );
       });
     });
+  });
+
+  it("returns structured lane-busy final replies for CLI agent runs", async () => {
+    await withTempDir({ prefix: "openclaw-gateway-agent-task-lane-busy-" }, async (root) => {
+      useTestStateDir(root);
+      resetTaskRegistryForTests();
+      primeMainAgentRun();
+      const laneBusyError = new AgentSessionLaneBusyError({
+        lane: "session:agent:hana:main",
+        waitedMs: 150_804,
+        warnAfterMs: 2_000,
+        queueAhead: 1,
+        activeAhead: 1,
+        activeNow: 0,
+        queueBehind: 0,
+      });
+      mocks.agentCommand.mockRejectedValueOnce(laneBusyError);
+      const context = makeContext();
+
+      await invokeAgent(
+        {
+          message: "background cli task",
+          sessionKey: "agent:main:main",
+          idempotencyKey: "task-registry-agent-run-lane-busy",
+        },
+        { client: cliGatewayClient(), context, reqId: "task-registry-agent-run-lane-busy" },
+      );
+
+      await waitForAssertion(() => {
+        expectRecordFields(findTaskByRunId("task-registry-agent-run-lane-busy"), {
+          runtime: "cli",
+          childSessionKey: "agent:main:main",
+          status: "failed",
+        });
+        const dedupeEntry = context.dedupe.get("agent:task-registry-agent-run-lane-busy");
+        expect(dedupeEntry?.ok).toBe(true);
+        const payload = expectRecordFields(dedupeEntry?.payload, {
+          runId: "task-registry-agent-run-lane-busy",
+          status: "error",
+          errorCode: "LANE_WAIT_EXCEEDED",
+        });
+        expectStringFieldContains(payload, "summary", "Error: session lane busy");
+        expectRecordFields(payload.laneWait, {
+          lane: "session:agent:hana:main",
+          waitedMs: 150_804,
+          queueAhead: 1,
+          activeAhead: 1,
+        });
+        expectRecordFields(readLastAgentCommandCall(), {
+          failOnSessionLaneWait: true,
+        });
+      });
+    });
+  });
+
+  it("does not opt non-CLI gateway agent calls into lane-busy rejection", async () => {
+    await withTempDir(
+      { prefix: "openclaw-gateway-agent-task-non-cli-lane-busy-" },
+      async (root) => {
+        useTestStateDir(root);
+        resetTaskRegistryForTests();
+        primeMainAgentRun();
+
+        await invokeAgent(
+          {
+            message: "background sdk task",
+            sessionKey: "agent:main:main",
+            idempotencyKey: "task-registry-agent-run-non-cli-lane-busy",
+          },
+          {
+            client: backendGatewayClient(),
+            reqId: "task-registry-agent-run-non-cli-lane-busy",
+          },
+        );
+
+        await waitForAssertion(() => {
+          expectRecordFields(findTaskByRunId("task-registry-agent-run-non-cli-lane-busy"), {
+            runtime: "cli",
+            childSessionKey: "agent:main:main",
+            status: "succeeded",
+          });
+          const call = readLastAgentCommandCall();
+          expect(call).not.toHaveProperty("failOnSessionLaneWait");
+        });
+      },
+    );
   });
 
   it("does not overwrite operator-cancelled async gateway agent tasks after late completion", async () => {

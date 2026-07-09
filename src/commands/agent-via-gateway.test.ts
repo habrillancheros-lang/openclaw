@@ -302,6 +302,8 @@ describe("agentCliCommand", () => {
       expect(request.mode).toBe("cli");
       expect(request).not.toHaveProperty("scopes");
       expect(request.params).toHaveProperty("cleanupBundleMcpOnRunEnd", true);
+      const laneBusyRejectionParam = ["sourceCli", "LaneBusyRejection"].join("");
+      expect(request.params).not.toHaveProperty(laneBusyRejectionParam);
       expect(agentCommand).not.toHaveBeenCalled();
       expect(agentModuleLoadCount).not.toHaveBeenCalled();
       expect(runtime.log).toHaveBeenCalledWith("hello");
@@ -1462,6 +1464,35 @@ describe("agentCliCommand", () => {
       await agentCliCommand({ message: "hi", to: "+1555" }, runtime);
 
       expect(runtime.log).toHaveBeenCalledWith("aborted");
+    });
+  });
+
+  it("renders session lane busy gateway replies and exits non-zero", async () => {
+    await withTempStore(async () => {
+      callGateway.mockResolvedValue({
+        runId: "idem-1",
+        status: "error",
+        errorCode: "LANE_WAIT_EXCEEDED",
+        summary: "busy",
+        laneWait: {
+          lane: "session:agent:hana:main",
+          waitedMs: 150_804,
+          warnAfterMs: 2_000,
+          queueAhead: 1,
+          activeAhead: 1,
+          activeNow: 0,
+          queueBehind: 0,
+        },
+        result: { payloads: [] },
+      });
+
+      await agentCliCommand({ message: "hi", to: "+1555" }, runtime);
+
+      expect(runtime.error).toHaveBeenCalledWith(
+        "Error: session lane busy (lane=session:agent:hana:main, waitedMs=150804ms, queueAhead=1, activeAhead=1, activeNow=0, queueBehind=0)\nSuggestion: wait for the current task to complete and retry.",
+      );
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(runtime.log).not.toHaveBeenCalledWith("busy");
     });
   });
 
