@@ -1,16 +1,11 @@
 {
-  "fallbackKeys": [
-    "dashboard.distribution.export",
-    "dashboard.distribution.exportTitle",
-    "dashboard.distribution.import",
-    "dashboard.distribution.importTitle"
-  ],
-  "generatedAt": "2026-07-07T23:42:49.455Z",
+  "fallbackKeys": [],
+  "generatedAt": "2026-07-09T21:48:24.961Z",
   "locale": "zh-CN",
-  "model": "claude-opus-4-8",
-  "provider": "anthropic",
-  "sourceHash": "f1f1d3546b39f0c430cd8e27f25aea6814e2ec72c9935a83cb5ea6550445b04b",
-  "totalKeys": 1689,
-  "translatedKeys": 1685,
+  "model": "gpt-5.5",
+  "provider": "openai",
+  "sourceHash": "14546c3e63a9382c2f3318f6a4c332c04cc3d36b991b6b55b41b43e97ebdff8c",
+  "totalKeys": 1825,
+  "translatedKeys": 1825,
   "workflow": 1
 }
