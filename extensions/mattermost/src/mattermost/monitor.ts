@@ -1702,6 +1702,12 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
         // after a successful turn does not make same-session follow-ups fetch.
         //
         // Best-effort — never blocks inbound dispatch.
+        const storePath = core.channel.session.resolveStorePath(cfg.session?.store, {
+          agentId: route.agentId,
+        });
+        const currentAgentSessionId =
+          normalizeOptionalString(getSessionEntry({ storePath, sessionKey })?.sessionId) ??
+          sessionKey;
         await backfillMattermostThreadHistoryForMonitor({
           client,
           post,
