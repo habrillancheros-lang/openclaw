@@ -3619,16 +3619,15 @@ class NodeRuntime private constructor(
         }
       val modelsRoot = json.parseToJsonElement(modelsRes).asObjectOrNull()
       val models = parseGatewayModels(modelsRoot?.get("models") as? JsonArray)
+      // Publish the authoritative config before optional readiness enrichment.
+      // A transient auth-status failure must not erase the last visible model IDs.
+      publishGatewayData(gatewayScope) { _providerModelCatalog.value = models }
       val authRes = requestGatewayData(gatewayScope, "models.authStatus", "{}")
       val authRoot = json.parseToJsonElement(authRes).asObjectOrNull()
       val providers = parseGatewayModelProviders(authRoot?.get("providers") as? JsonArray)
-      publishGatewayData(gatewayScope) {
-        _providerModelCatalog.value = models
-        _modelAuthProviders.value = providers
-      }
+      publishGatewayData(gatewayScope) { _modelAuthProviders.value = providers }
     } catch (_: Throwable) {
       publishGatewayData(gatewayScope) {
-        _providerModelCatalog.value = emptyList()
         _providerModelCatalogErrorText.value = "Could not load provider model config."
       }
     } finally {
