@@ -282,5 +282,6 @@ export function resolveSandboxConfigForAgent(
       globalPrune: agent?.prune,
       agentPrune: agentSandbox?.prune,
     }),
+    skipSkillsSync: agentSandbox?.skipSkillsSync ?? agent?.skipSkillsSync ?? false,
   };
 }

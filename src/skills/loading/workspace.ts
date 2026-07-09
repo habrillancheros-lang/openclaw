@@ -244,7 +244,10 @@ type SkillDiscoveryBudget = {
   truncated: boolean;
 };
 
-function resolveSkillsLimits(config?: OpenClawConfig, agentId?: string): ResolvedSkillsLimits {
+export function resolveSkillsLimits(
+  config?: OpenClawConfig,
+  agentId?: string,
+): ResolvedSkillsLimits {
   const limits = config?.skills?.limits;
   const agentSkillsLimits = resolveEffectiveAgentSkillsLimits(config, agentId);
   return {
@@ -1623,7 +1626,7 @@ function resolveSyncedSkillDestinationPath(params: {
   }).resolved;
 }
 
-async function prepareSyncedSkillsDirectory(targetSkillsDir: string): Promise<void> {
+export async function prepareSyncedSkillsDirectory(targetSkillsDir: string): Promise<void> {
   let stats: fs.Stats;
   try {
     stats = await fsp.lstat(targetSkillsDir);
