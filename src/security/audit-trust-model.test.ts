@@ -56,6 +56,22 @@ describe("security audit trust model findings", () => {
         },
       },
       {
+        name: "flags open groupPolicy when control-plane tools are exposed",
+        cfg: {
+          channels: { whatsapp: { groupPolicy: "open" } },
+          tools: { elevated: { enabled: false }, profile: "coding" },
+        } satisfies OpenClawConfig,
+        assert: (findings: ReturnType<typeof audit>) => {
+          expect(
+            findings.some(
+              (finding) =>
+                finding.checkId === "security.exposure.open_groups_with_control_plane" &&
+                finding.severity === "critical",
+            ),
+          ).toBe(true);
+        },
+      },
+      {
         name: "does not flag runtime/filesystem exposure for open groups when sandbox mode is all",
         cfg: {
           channels: { whatsapp: { groupPolicy: "open" } },
@@ -73,6 +89,11 @@ describe("security audit trust model findings", () => {
           expect(
             findings.some(
               (finding) => finding.checkId === "security.exposure.open_groups_with_runtime_or_fs",
+            ),
+          ).toBe(false);
+          expect(
+            findings.some(
+              (finding) => finding.checkId === "security.exposure.open_groups_with_control_plane",
             ),
           ).toBe(false);
         },
@@ -97,6 +118,24 @@ describe("security audit trust model findings", () => {
         },
       },
       {
+        name: "does not flag control-plane exposure when automation tools are denied",
+        cfg: {
+          channels: { whatsapp: { groupPolicy: "open" } },
+          tools: {
+            elevated: { enabled: false },
+            profile: "coding",
+            deny: ["group:automation"],
+          },
+        } satisfies OpenClawConfig,
+        assert: (findings: ReturnType<typeof audit>) => {
+          expect(
+            findings.some(
+              (finding) => finding.checkId === "security.exposure.open_groups_with_control_plane",
+            ),
+          ).toBe(false);
+        },
+      },
+      {
         name: "warns when config heuristics suggest a likely multi-user setup",
         cfg: {
           channels: {
@@ -111,7 +150,11 @@ describe("security audit trust model findings", () => {
               },
             },
           },
-          tools: { elevated: { enabled: false } },
+          tools: {
+            elevated: { enabled: false },
+            deny: ["group:runtime", "group:automation"],
+            fs: { workspaceOnly: true },
+          },
         } satisfies OpenClawConfig,
         assert: (findings: ReturnType<typeof audit>) => {
           const finding = requireMultiUserHeuristicFinding(findings);
@@ -120,6 +163,7 @@ describe("security audit trust model findings", () => {
             'channels.discord.groupPolicy="allowlist" with configured group targets',
           );
           expect(finding.detail).toContain("personal-assistant");
+          expect(finding.detail).toContain("No exposed control-plane contexts detected.");
           expect(finding.remediation).toContain('agents.defaults.sandbox.mode="all"');
         },
       },
