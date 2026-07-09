@@ -39,6 +39,23 @@ describe("engine/group/mention", () => {
       expect(detectWasMentioned({ content: "hi", mentionPatterns: ["[", "@bot"] })).toBe(false);
     });
 
+    it("rejects ReDoS patterns via compileSafeRegex guard", () => {
+      // "(a+)+" has nested repetition — catastrophic backtracking on long input.
+      // The guard must reject it (return false) rather than hang.
+      const longInput = "a".repeat(64);
+      expect(detectWasMentioned({ content: longInput, mentionPatterns: ["(a+)+$"] })).toBe(false);
+    });
+
+    it("still matches safe patterns after a rejected unsafe one", () => {
+      // Unsafe pattern is skipped; the next safe pattern should still match.
+      expect(
+        detectWasMentioned({
+          content: "hello @bot",
+          mentionPatterns: ["(a+)+$", "@bot"],
+        }),
+      ).toBe(true);
+    });
+
     it("matches case-insensitively", () => {
       expect(detectWasMentioned({ content: "Hello @Bot", mentionPatterns: ["@bot"] })).toBe(true);
     });

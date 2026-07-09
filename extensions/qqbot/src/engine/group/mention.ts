@@ -1,4 +1,5 @@
 // Qqbot plugin module implements mention behavior.
+import { compileSafeRegex } from "openclaw/plugin-sdk/security-runtime";
 export interface RawMention {
   is_you?: boolean;
   bot?: boolean;
@@ -40,11 +41,12 @@ export function detectWasMentioned(input: DetectWasMentionedInput): boolean {
       if (!pattern) {
         continue;
       }
-      try {
-        if (new RegExp(pattern, "i").test(content)) {
-          return true;
-        }
-      } catch {}
+      // compileSafeRegex rejects patterns with nested repetition (ReDoS risk)
+      // and invalid syntax; returns null for either so we skip the pattern.
+      const regex = compileSafeRegex(pattern, "i");
+      if (regex?.test(content)) {
+        return true;
+      }
     }
   }
 
