@@ -353,7 +353,9 @@ async function waitForExistingSessionCondition(
         }
       }
     };
+    let guardStarted = false;
     const guardCompletedWait = async () => {
+      guardStarted = true;
       await assertExistingSessionPostInteractionNavigationAllowed({
         ...targetParams,
         ...baseOptions,
@@ -401,7 +403,6 @@ async function waitForExistingSessionCondition(
             continue;
           }
           if (outcome.kind === "error") {
-            await guardCompletedWait();
             throw new Error(outcome.message);
           }
           ready = outcome.ready;
@@ -417,10 +418,14 @@ async function waitForExistingSessionCondition(
       }
       throw deadlineError;
     } catch (error) {
-      if (deadlineController.signal.aborted && !params.signal?.aborted) {
-        throw deadlineError;
+      const waitError =
+        !guardStarted && deadlineController.signal.aborted && !params.signal?.aborted
+          ? deadlineError
+          : error;
+      if (!guardStarted) {
+        await guardCompletedWait();
       }
-      throw error;
+      throw waitError;
     } finally {
       clearTimeout(deadlineId);
     }

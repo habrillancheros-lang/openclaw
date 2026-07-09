@@ -375,6 +375,27 @@ describe("existing-session interaction navigation guard", () => {
     );
   });
 
+  it("reports a blocked navigation before a predicate infrastructure failure", async () => {
+    const blockedUrl = "http://169.254.169.254/latest/meta-data/";
+    chromeMcpTargetMocks.probeUrl.mockResolvedValueOnce("https://example.com/start");
+    chromeMcpTargetMocks.evaluateDocument.mockImplementationOnce(async () => {
+      chromeMcpTargetMocks.probeUrl.mockResolvedValue(blockedUrl);
+      throw new Error("Chrome MCP timed out");
+    });
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementation(
+      async (opts?: { url: string }) => {
+        if (opts?.url === blockedUrl) {
+          throw new Error("blocked wait navigation");
+        }
+      },
+    );
+
+    await expectActionToThrow(
+      { kind: "wait", fn: "async () => await new Promise(() => {})" },
+      "blocked wait navigation",
+    );
+  });
+
   it("policy-checks URL-only and time-only waits inside the pinned session", async () => {
     const blockedUrl = "http://169.254.169.254/latest/meta-data/";
     chromeMcpTargetMocks.probeUrl
