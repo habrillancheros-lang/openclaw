@@ -1599,6 +1599,7 @@ function buildTurnScopedCollaborationInstructions(
     skillsCollaborationInstructions?: string;
     memoryCollaborationInstructions?: string;
     heartbeatCollaborationInstructions?: string;
+    dynamicTools?: readonly CodexDynamicToolSpec[];
   } = {},
 ): string | null {
   const contextInstructions = joinPresentSections(
