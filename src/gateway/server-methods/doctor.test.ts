@@ -254,7 +254,10 @@ describe("doctor.memory.status", () => {
     const close = vi.fn().mockResolvedValue(undefined);
     getMemorySearchManager.mockResolvedValue({
       manager: {
-        status: () => ({ provider: "gemini" }),
+        status: () => ({
+          provider: "gemini",
+          fts: { enabled: true, available: false, error: "no such module: fts5" },
+        }),
         probeEmbeddingAvailability: vi.fn().mockResolvedValue({ ok: true }),
         close,
       },
@@ -276,6 +279,7 @@ describe("doctor.memory.status", () => {
       agentId: "main",
       provider: "gemini",
       embedding: { ok: true },
+      fts: { enabled: true, available: false, error: "no such module: fts5" },
     });
     const dreaming = expectRecordFields(payload.dreaming, {
       enabled: false,
@@ -292,6 +296,32 @@ describe("doctor.memory.status", () => {
     expectRecordFields(phases.deep, {
       managedCronPresent: false,
     });
+    expect(close).toHaveBeenCalled();
+  });
+
+  it("ignores malformed gateway FTS status from the memory manager", async () => {
+    const close = vi.fn().mockResolvedValue(undefined);
+    getMemorySearchManager.mockResolvedValue({
+      manager: {
+        status: () => ({
+          provider: "gemini",
+          fts: { enabled: true, available: "false", error: "no such module: fts5" },
+        }),
+        probeEmbeddingAvailability: vi.fn().mockResolvedValue({ ok: true }),
+        close,
+      },
+    });
+    const respond = vi.fn();
+
+    await invokeDoctorMemoryStatus(respond, { params: { probe: true } });
+
+    const payload = respondPayload(respond);
+    expectRecordFields(payload, {
+      agentId: "main",
+      provider: "gemini",
+      embedding: { ok: true },
+    });
+    expect(payload).not.toHaveProperty("fts");
     expect(close).toHaveBeenCalled();
   });
 

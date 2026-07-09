@@ -243,7 +243,12 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: false, error: "node-llama-cpp not installed" },
+      gatewayMemoryProbe: {
+        checked: true,
+        ready: false,
+        skipped: false,
+        error: "node-llama-cpp not installed",
+      },
     });
 
     expect(note).toHaveBeenCalledTimes(1);
@@ -260,7 +265,7 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: true },
+      gatewayMemoryProbe: { checked: true, ready: true, skipped: false },
     });
 
     expect(note).not.toHaveBeenCalled();
@@ -318,6 +323,7 @@ describe("noteMemorySearchHealth", () => {
       gatewayMemoryProbe: {
         checked: false,
         ready: false,
+        skipped: false,
         error: "gateway memory probe timed out: gateway timeout after 8000ms",
       },
     });
@@ -444,7 +450,7 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: true },
+      gatewayMemoryProbe: { checked: true, ready: true, skipped: false },
     });
 
     expect(resolveApiKeyForProvider).not.toHaveBeenCalled();
@@ -479,7 +485,12 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: false, error: "memory search unavailable" },
+      gatewayMemoryProbe: {
+        checked: true,
+        ready: false,
+        skipped: false,
+        error: "memory search unavailable",
+      },
     });
 
     expect(resolveApiKeyForProvider).not.toHaveBeenCalled();
@@ -778,7 +789,7 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: true },
+      gatewayMemoryProbe: { checked: true, ready: true, skipped: false },
     });
 
     expect(note).not.toHaveBeenCalled();
@@ -792,7 +803,7 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: true },
+      gatewayMemoryProbe: { checked: true, ready: true, skipped: false },
     });
 
     expect(note).not.toHaveBeenCalled();
@@ -808,7 +819,7 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: true },
+      gatewayMemoryProbe: { checked: true, ready: true, skipped: false },
     });
 
     expect(note).not.toHaveBeenCalled();
@@ -823,7 +834,12 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: false, error: "connection refused" },
+      gatewayMemoryProbe: {
+        checked: true,
+        ready: false,
+        skipped: false,
+        error: "connection refused",
+      },
     });
 
     const message = firstNoteMessage();
@@ -839,7 +855,12 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: false, error: "LM API token missing" },
+      gatewayMemoryProbe: {
+        checked: true,
+        ready: false,
+        skipped: false,
+        error: "LM API token missing",
+      },
     });
 
     const message = firstNoteMessage();
@@ -1205,11 +1226,78 @@ describe("noteMemorySearchHealth", () => {
     });
 
     await noteMemorySearchHealth(cfg, {
-      gatewayMemoryProbe: { checked: true, ready: true },
+      gatewayMemoryProbe: { checked: true, ready: true, skipped: false },
     });
 
     const message = firstNoteMessage();
     expect(message).toContain("reports memory embeddings are ready");
+  });
+
+  it("warns when gateway probe reports FTS unavailable", async () => {
+    const noteFn = vi.fn();
+    resolveMemorySearchConfig.mockReturnValue({
+      provider: "openai",
+      local: {},
+      remote: { apiKey: "from-config" },
+    });
+
+    await noteMemorySearchHealth(cfg, {
+      gatewayMemoryProbe: {
+        checked: true,
+        ready: true,
+        skipped: false,
+        fts: { enabled: true, available: false, error: "no such module: fts5" },
+      },
+      noteFn,
+    });
+
+    expect(note).not.toHaveBeenCalled();
+    expect(noteFn).toHaveBeenCalledTimes(1);
+    const message = noteFn.mock.calls[0]?.[0] as string;
+    expect(message).toContain("FTS5");
+    expect(message).toContain("no such module: fts5");
+  });
+
+  it("does not warn when gateway probe reports FTS available", async () => {
+    const noteFn = vi.fn();
+    resolveMemorySearchConfig.mockReturnValue({
+      provider: "openai",
+      local: {},
+      remote: { apiKey: "from-config" },
+    });
+
+    await noteMemorySearchHealth(cfg, {
+      gatewayMemoryProbe: {
+        checked: true,
+        ready: true,
+        skipped: false,
+        fts: { enabled: true, available: true },
+      },
+      noteFn,
+    });
+
+    expect(noteFn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the disabled memory-search exit before gateway FTS warnings", async () => {
+    const noteFn = vi.fn();
+    resolveMemorySearchConfig.mockReturnValue(null);
+
+    await noteMemorySearchHealth(cfg, {
+      includeWorkspaceMemoryHealth: false,
+      gatewayMemoryProbe: {
+        checked: true,
+        ready: true,
+        skipped: false,
+        fts: { enabled: true, available: false, error: "no such module: fts5" },
+      },
+      noteFn,
+    });
+
+    expect(noteFn).toHaveBeenCalledTimes(1);
+    const message = noteFn.mock.calls[0]?.[0] as string;
+    expect(message).toContain("Memory search is explicitly disabled");
+    expect(message).not.toContain("FTS5");
   });
 
   it("uses model configure hint when gateway probe is unavailable and API key is missing", async () => {
@@ -1223,6 +1311,7 @@ describe("noteMemorySearchHealth", () => {
       gatewayMemoryProbe: {
         checked: true,
         ready: false,
+        skipped: false,
         error: "gateway memory probe unavailable: timeout",
       },
     });
