@@ -563,6 +563,8 @@ async function compactEmbeddedAgentSessionDirectOnce(
   const attempt = params.attempt ?? 1;
   const maxAttempts = params.maxAttempts ?? 1;
   const runId = params.runId ?? params.sessionId;
+  const promptSourceReplyDeliveryMode =
+    params.promptSourceReplyDeliveryMode ?? params.sourceReplyDeliveryMode;
   // Parent compaction model-call spans to the active run/harness trace when one
   // exists, otherwise start a fresh root. Compaction emits no intermediate span
   // of its own (unlike the run lifecycle, which backs its run trace with a
@@ -961,7 +963,7 @@ async function compactEmbeddedAgentSessionDirectOnce(
           spawnWorkspaceDir,
           config: params.config,
           abortSignal: runAbortController.signal,
-          sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+          sourceReplyDeliveryMode: promptSourceReplyDeliveryMode,
           modelProvider: model.provider,
           modelId,
           modelCompat: extractModelCompat(effectiveModel),
@@ -1187,7 +1189,7 @@ async function compactEmbeddedAgentSessionDirectOnce(
         sourcePath: openClawReferences.sourcePath ?? undefined,
         promptMode,
         promptSurface,
-        sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+        sourceReplyDeliveryMode: promptSourceReplyDeliveryMode,
         acpEnabled: isAcpRuntimeSpawnAvailable({
           config: params.config,
           sandboxed: sandboxInfo?.enabled === true,

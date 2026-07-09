@@ -349,6 +349,24 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     );
   });
 
+  it("uses the stable prompt delivery mode when rebuilding compaction tools and prompt", async () => {
+    await compactEmbeddedAgentSessionDirect({
+      sessionId: "session-1",
+      sessionKey: "agent:main:session-1",
+      sessionFile: "/tmp/session.jsonl",
+      workspaceDir: "/tmp/workspace",
+      sourceReplyDeliveryMode: "message_tool_only",
+      promptSourceReplyDeliveryMode: "automatic",
+    });
+
+    expect(createOpenClawCodingToolsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceReplyDeliveryMode: "automatic" }),
+    );
+    expect(buildEmbeddedSystemPromptMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceReplyDeliveryMode: "automatic" }),
+    );
+  });
+
   it("routes compaction through shared stream resolution and extra params", () => {
     const resolvedStreamFn = vi.fn();
     resolveEmbeddedAgentStreamFnMock.mockReturnValue(resolvedStreamFn);
@@ -1873,6 +1891,23 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
       model: "gpt-5.4",
       authProfileId: "openai:p1",
       currentTokenCount: 333,
+    });
+  });
+
+  it("forwards the stable prompt delivery mode to queued context-engine compaction", async () => {
+    await compactEmbeddedAgentSession(
+      wrappedCompactionArgs({
+        sourceReplyDeliveryMode: "message_tool_only",
+        promptSourceReplyDeliveryMode: "automatic",
+      }),
+    );
+
+    const compactArg = mockCallArg(contextEngineCompactMock) as {
+      runtimeContext?: Record<string, unknown>;
+    };
+    expectRecordFields(compactArg.runtimeContext, {
+      sourceReplyDeliveryMode: "message_tool_only",
+      promptSourceReplyDeliveryMode: "automatic",
     });
   });
 

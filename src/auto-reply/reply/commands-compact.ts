@@ -263,6 +263,9 @@ export const handleCompactCommand: CommandHandler = async (params) => {
     model: params.model,
     authProfileId: targetSessionEntry.authProfileOverride,
     contextTokenBudget,
+    sourceReplyDeliveryMode: params.opts?.sourceReplyDeliveryMode,
+    promptSourceReplyDeliveryMode:
+      params.promptSourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode,
     agentHarnessId:
       targetSessionEntry.sessionId === sessionId ? targetSessionEntry.agentHarnessId : undefined,
     thinkLevel: params.resolvedThinkLevel ?? (await params.resolveDefaultThinkingLevel()),

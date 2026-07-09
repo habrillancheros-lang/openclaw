@@ -100,6 +100,8 @@ export type CompactEmbeddedAgentSessionParams = {
   enqueue?: CommandQueueEnqueueFn;
   extraSystemPrompt?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  /** Session-stable delivery mode used to rebuild prompt and tool surfaces. */
+  promptSourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   ownerNumbers?: string[];
   abortSignal?: AbortSignal;
   onCompactionHookMessages?: (payload: {
