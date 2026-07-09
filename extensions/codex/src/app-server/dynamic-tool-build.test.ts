@@ -1465,6 +1465,26 @@ describe("Codex app-server dynamic tool build", () => {
     expect(shouldForceMessageTool(params)).toBe(false);
   });
 
+  it("uses prompt-facing delivery mode for Codex dynamic tool construction", async () => {
+    const messageTool = createRuntimeDynamicTool("message");
+    const factory = vi.fn(() => [messageTool]);
+    setOpenClawCodingToolsFactoryForTests(factory as never);
+    const workspaceDir = path.join(tempDir, "workspace");
+    const params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
+    params.disableTools = false;
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    params.sourceReplyDeliveryMode = "message_tool_only";
+    params.promptSourceReplyDeliveryMode = "automatic";
+
+    await expect(buildDynamicToolsForTest(params, workspaceDir)).resolves.toEqual([messageTool]);
+    expect(factory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceReplyDeliveryMode: "automatic",
+        forceMessageTool: true,
+      }),
+    );
+  });
+
   it("retains forced message policy for the registered schema override", () => {
     const workspaceDir = path.join(tempDir, "workspace");
     const params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);

@@ -103,6 +103,7 @@ export function buildEmbeddedRunBaseParams(params: {
     sourceReplyDeliveryMode: params.run.sourceReplyDeliveryMode,
     clientCaps: params.run.clientCaps,
     taskSuggestionDeliveryMode: params.run.taskSuggestionDeliveryMode,
+    promptSourceReplyDeliveryMode: params.run.promptSourceReplyDeliveryMode,
     provider: params.provider,
     model: params.model,
     modelFallbacksOverride,

@@ -1817,10 +1817,12 @@ function buildVisibleReplyInstruction(
   params: EmbeddedRunAttemptParams,
   dynamicTools: readonly CodexDynamicToolSpec[] | undefined,
 ): string {
+  const promptSourceReplyDeliveryMode =
+    params.promptSourceReplyDeliveryMode ?? params.sourceReplyDeliveryMode;
   const messageToolAvailable = dynamicTools
     ? flattenCodexDynamicToolFunctions(dynamicTools).some((tool) => tool.name.trim() === "message")
     : params.disableMessageTool !== true;
-  if (params.sourceReplyDeliveryMode === "message_tool_only" && messageToolAvailable) {
+  if (promptSourceReplyDeliveryMode === "message_tool_only" && messageToolAvailable) {
     return "Visible source replies are not automatically delivered for this run. Use `message(action=send)` for user-visible source-channel output. Do not repeat that visible content in your final answer.";
   }
   if (messageToolAvailable) {

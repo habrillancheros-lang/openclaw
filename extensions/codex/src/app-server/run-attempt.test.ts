@@ -1150,6 +1150,21 @@ describe("runCodexAppServerAttempt", () => {
     expect(automaticInstructions).not.toContain("message(action=send)");
   });
 
+  it("uses prompt-facing delivery mode for Codex developer reply instructions", () => {
+    const workspaceDir = path.join(tempDir, "workspace");
+    const params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
+    params.sourceReplyDeliveryMode = "message_tool_only";
+    params.promptSourceReplyDeliveryMode = "automatic";
+
+    const instructions = testing.buildDeveloperInstructions(params, {
+      dynamicTools: [createMessageDynamicTool("Message test tool")],
+    });
+
+    expect(instructions).toContain("reply normally in your final assistant message");
+    expect(instructions).not.toContain("Visible source replies are not automatically delivered");
+    expect(instructions).not.toContain("message(action=send)");
+  });
+
   it("includes Codex app-server scoped plugin command guidance in developer instructions", () => {
     registerPluginCommand("demo-plugin", {
       name: "codex_demo",

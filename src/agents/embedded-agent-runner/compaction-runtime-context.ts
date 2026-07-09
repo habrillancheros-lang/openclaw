@@ -51,6 +51,7 @@ type EmbeddedCompactionRuntimeContext = {
   bashElevated?: ExecElevatedDefaults;
   extraSystemPrompt?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  promptSourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   ownerNumbers?: string[];
   activeProcessSessions?: ActiveProcessSessionReference[];
 };
@@ -267,6 +268,7 @@ export function buildEmbeddedCompactionRuntimeContext(params: {
   bashElevated?: ExecElevatedDefaults;
   extraSystemPrompt?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  promptSourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   ownerNumbers?: string[];
   activeProcessSessions?: ActiveProcessSessionReference[];
 }): EmbeddedCompactionRuntimeContext {
@@ -312,6 +314,7 @@ export function buildEmbeddedCompactionRuntimeContext(params: {
     bashElevated: params.bashElevated,
     extraSystemPrompt: params.extraSystemPrompt,
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    promptSourceReplyDeliveryMode: params.promptSourceReplyDeliveryMode,
     ownerNumbers: params.ownerNumbers,
     ...(activeProcessSessions.length > 0 ? { activeProcessSessions } : {}),
   };

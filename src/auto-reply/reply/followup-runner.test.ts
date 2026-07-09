@@ -5509,12 +5509,14 @@ describe("createFollowupRunner messaging delivery and dedupe", () => {
         run: {
           ...queued.run,
           sourceReplyDeliveryMode: "message_tool_only",
+          promptSourceReplyDeliveryMode: "automatic",
         },
       } as FollowupRun,
     });
 
     const runArg = requireMockCallArg(runEmbeddedAgentMock, 0);
     expect(runArg.sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(runArg.promptSourceReplyDeliveryMode).toBe("automatic");
     expect(runArg.forceMessageTool).toBe(true);
     expect(routeReplyMock).not.toHaveBeenCalled();
     expect(onBlockReply).not.toHaveBeenCalled();

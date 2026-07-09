@@ -890,8 +890,11 @@ export function createOpenClawCodingTools(options?: {
           workspaceOnly: applyPatchWorkspaceOnly,
         });
   options?.recordToolPrepStage?.("shell-tools");
+  const useRoomEventSafeOwnerOnlyToolInventory = options?.inboundEventKind === "room_event";
   const ownerOnlyCoreToolDenylist =
-    options?.senderIsOwner === false ? [...GATEWAY_OWNER_ONLY_CORE_TOOLS] : [];
+    options?.senderIsOwner === false || useRoomEventSafeOwnerOnlyToolInventory
+      ? [...GATEWAY_OWNER_ONLY_CORE_TOOLS]
+      : [];
   const ownerOnlyCoreToolPolicy =
     ownerOnlyCoreToolDenylist.length > 0 ? { deny: ownerOnlyCoreToolDenylist } : undefined;
   const pluginToolAllowlist = capabilityProfile.policy.explicitToolAllowlist;
@@ -1116,6 +1119,8 @@ export function createOpenClawCodingTools(options?: {
   options?.recordToolPrepStage?.("model-provider-policy");
   // Sender identity is primarily command/action auth, with one Gateway parity exception:
   // explicit non-owner callers never receive owner-only control-plane core tools.
+  // Ambient room events use the same safe inventory so owner/non-owner room-event
+  // turns do not churn prompt-cache prefixes.
   const subagentFiltered = applyToolPolicyPipeline({
     tools: toolsForModelProvider,
     toolMeta: (tool) => getPluginToolMeta(tool),

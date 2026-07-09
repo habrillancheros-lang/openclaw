@@ -635,6 +635,26 @@ describe("createOpenClawCodingTools", () => {
     expect(latestCreateOpenClawToolsOptions().cwd).toBe("/task/repo");
   });
 
+  it("uses the non-owner owner-only core tool inventory for room events", () => {
+    const ownerDirectTools = createOpenClawCodingTools({ config: testConfig, senderIsOwner: true });
+    const ownerRoomEventTools = createOpenClawCodingTools({
+      config: testConfig,
+      senderIsOwner: true,
+      inboundEventKind: "room_event",
+    });
+    const nonOwnerTools = createOpenClawCodingTools({ config: testConfig, senderIsOwner: false });
+
+    for (const name of ["cron", "gateway", "nodes"]) {
+      expect(toolNameList(ownerDirectTools)).toContain(name);
+      expect(toolNameList(ownerRoomEventTools)).not.toContain(name);
+      expect(toolNameList(nonOwnerTools)).not.toContain(name);
+    }
+
+    expect(latestCreateOpenClawToolsOptions().pluginToolDenylist ?? []).toEqual(
+      expect.arrayContaining(["cron", "gateway", "nodes"]),
+    );
+  });
+
   it("skips unrelated tool families when construction is planned from a narrow allowlist", () => {
     const createOpenClawToolsMock = vi.mocked(createOpenClawTools);
     createOpenClawToolsMock.mockClear();
