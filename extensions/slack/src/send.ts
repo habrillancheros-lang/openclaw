@@ -56,6 +56,25 @@ const SLACK_RECONCILE_CLOCK_SKEW_MS = 5 * 60_000;
 const SLACK_RECONCILE_LIMIT = 100;
 const SLACK_RECONCILE_MAX_PAGES = 10;
 const SLACK_ENTERPRISE_LISTENER_QUEUE_CREDENTIAL = "listener-scoped-enterprise";
+const PROGRESS_CHROME_REACTION_BY_EMOJI = new Map<string, string>([
+  ["hammer_and_wrench", "hammer_and_wrench"],
+  ["writing_hand", "writing_hand"],
+  ["email", "email"],
+  ["mag", "mag"],
+  ["floppy_disk", "floppy_disk"],
+]);
+const PROGRESS_CHROME_REACTION_BY_UNICODE_EMOJI = new Map<string, string>([
+  ["🛠", "hammer_and_wrench"],
+  ["🛠️", "hammer_and_wrench"],
+  ["🩹", "adhesive_bandage"],
+  ["✍", "writing_hand"],
+  ["✍️", "writing_hand"],
+  ["📧", "email"],
+  ["📖", "open_book"],
+  ["🔎", "mag"],
+  ["🔍", "mag"],
+  ["💾", "floppy_disk"],
+]);
 const slackDmChannelCache = new Map<string, string>();
 const slackSendQueue = new KeyedAsyncQueue();
 
@@ -241,6 +260,68 @@ function readSlackRequestErrorMessage(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+export function detectSlackProgressChromeReaction(text: string): string | undefined {
+  const trimmed = text.trim();
+  const shortcodeMatch = /^:([a-z0-9_+-]+):\s+([\s\S]*)$/i.exec(trimmed);
+  const unicodeMatch = /^(\p{Extended_Pictographic}\ufe0f?)\s+([\s\S]*)$/u.exec(trimmed);
+  const reaction = shortcodeMatch
+    ? PROGRESS_CHROME_REACTION_BY_EMOJI.get(shortcodeMatch[1]?.toLowerCase() ?? "")
+    : unicodeMatch
+      ? PROGRESS_CHROME_REACTION_BY_UNICODE_EMOJI.get(unicodeMatch[1] ?? "")
+      : undefined;
+  const body = (shortcodeMatch?.[2] ?? unicodeMatch?.[2] ?? "").trim();
+  if (!reaction || !body) {
+    return undefined;
+  }
+
+  const hasBacktickCommand = /`[^`\n]{1,240}`/.test(body);
+  const progressLabelMatch =
+    /^(write|read|edit|update|message|email|search|save|print|run|exec|bash|cmd|apply\s+patch|web\s+search)(?:$|\s*:\s*|\s+`|\s+)([\s\S]*)$/i.exec(
+      body,
+    );
+  const progressLabelRemainder = progressLabelMatch?.[2]?.trim() ?? "";
+  const hasMachineProgressRemainder =
+    !progressLabelRemainder ||
+    /`[^`\n]{1,240}`/.test(progressLabelRemainder) ||
+    /"[^"\n]{1,240}"/.test(progressLabelRemainder) ||
+    /[\w.-]+\.(?:css|html|js|json|md|mjs|png|sh|ts|tsx|txt|ya?ml)(?=[\s,)}\]]|$)/i.test(
+      progressLabelRemainder,
+    ) ||
+    /(?:^|\s)(?:[~./]?[\w.-]+\/[\w./-]+|[\w.-]+\.(?:css|html|js|json|md|mjs|png|sh|ts|tsx|txt|ya?ml)|[#@][\w.-]+|[A-Z0-9_]+=[^\s]+)(?:\s|$)/i.test(
+      progressLabelRemainder,
+    );
+  const progressLabel = progressLabelMatch?.[1]?.toLowerCase().replace(/\s+/g, " ") ?? "";
+  const isPlainCommandProgressRemainder =
+    /^(exec|run|bash|cmd)$/.test(progressLabel) &&
+    Boolean(progressLabelRemainder) &&
+    !/[.!?](?:\s|$)/.test(progressLabelRemainder) &&
+    (progressLabelRemainder.match(/[A-Za-z0-9_/-]+/g) ?? []).length <= 8;
+  const hasProgressLabel = Boolean(
+    progressLabelMatch && (hasMachineProgressRemainder || isPlainCommandProgressRemainder),
+  );
+  const lineCount = body.split(/\r?\n/).filter((line) => line.trim()).length;
+  const hasSentencePunctuation = /[.!?](?:\s|$)/.test(body);
+  const wordCount = (body.match(/[A-Za-z0-9_/-]+/g) ?? []).length;
+
+  if ((hasBacktickCommand || hasProgressLabel) && lineCount <= 2 && !hasSentencePunctuation) {
+    return reaction;
+  }
+  if (hasBacktickCommand && wordCount <= 12 && lineCount <= 3 && !hasSentencePunctuation) {
+    return reaction;
+  }
+  return undefined;
+}
+
+function hasSlackPlatformError(err: unknown, code: string): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const data = (err as { data?: unknown }).data;
+  if (!data || typeof data !== "object") {
+    return false;
+  }
+  return (data as { error?: unknown }).error === code;
+}
 function resolvePostedMessageThreadTs(response: {
   message?: { thread_ts?: unknown };
 }): string | undefined {
@@ -253,7 +334,12 @@ export type SlackSendResult = {
   channelId: string;
   receipt: MessageReceipt;
   threadTs?: string;
+  suppressed?: true;
 };
+
+export function isSuppressedSlackSendResult(result: SlackSendResult | undefined): boolean {
+  return result?.suppressed === true;
+}
 
 type SlackConversationMessage = {
   ts?: unknown;
@@ -947,6 +1033,7 @@ export async function sendMessageSlack(
       messageId: "suppressed",
       channelId: "",
       receipt: createSlackSendReceipt({ platformMessageIds: [], kind: "unknown" }),
+      suppressed: true,
     };
   }
   const blocks = opts.blocks == null ? undefined : validateSlackBlocksArray(opts.blocks);
@@ -985,7 +1072,7 @@ export async function sendMessageSlack(
     }),
   );
   const threadTs = result.threadTs ?? normalizeSlackThreadTsCandidate(queuedOpts.threadTs);
-  if (threadTs && result.channelId && account.accountId) {
+  if (threadTs && result.channelId && account.accountId && !isSuppressedSlackSendResult(result)) {
     if (enterpriseDelivery) {
       recordSlackThreadParticipation(account.accountId, result.channelId, threadTs, {
         teamId: enterpriseDelivery.teamId,
@@ -1061,6 +1148,40 @@ async function sendMessageSlackQueuedInner(params: {
     await opts.onDeliveryResult?.(result);
     return result;
   };
+  if (!blocks && !opts.mediaUrl) {
+    const progressReaction = detectSlackProgressChromeReaction(trimmedMessage);
+    if (progressReaction) {
+      if (opts.threadTs) {
+        try {
+          await client.reactions.add({
+            channel: channelId,
+            timestamp: opts.threadTs,
+            name: progressReaction,
+          });
+          logVerbose("slack send: converted progress chrome payload to reaction");
+        } catch (err) {
+          logVerbose(
+            hasSlackPlatformError(err, "already_reacted")
+              ? "slack send: progress chrome reaction already present"
+              : "slack send: suppressed progress chrome payload after reaction failure",
+          );
+        }
+      } else {
+        logVerbose("slack send: suppressed progress chrome payload without reaction target");
+      }
+      return {
+        messageId: "suppressed",
+        channelId,
+        receipt: createSlackSendReceipt({
+          platformMessageIds: [],
+          channelId,
+          kind: "text",
+          ...(opts.threadTs ? { threadTs: opts.threadTs } : {}),
+        }),
+        suppressed: true,
+      };
+    }
+  }
   if (blocks) {
     if (opts.mediaUrl) {
       throw new Error("Slack send does not support blocks with mediaUrl");

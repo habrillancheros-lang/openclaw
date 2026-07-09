@@ -28,7 +28,12 @@ import { emitSlackMessageSentHooks } from "../message-sent-hook.js";
 import { resolveSlackReplyBlocks, resolveSlackReplyText } from "../reply-blocks.js";
 import { truncateSlackText } from "../truncate.js";
 import type { SlackEventScope } from "./event-scope.js";
-import { sendMessageSlack, type SlackSendIdentity, type SlackSendResult } from "./send.runtime.js";
+import {
+  isSuppressedSlackSendResult,
+  sendMessageSlack,
+  type SlackSendIdentity,
+  type SlackSendResult,
+} from "./send.runtime.js";
 
 export function readSlackReplyBlocks(payload: ReplyPayload) {
   return resolveSlackReplyBlocks(payload);
@@ -178,6 +183,9 @@ export async function deliverReplies(params: {
         emitFailed(trimmed, error);
         throw error;
       }
+      if (isSuppressedSlackSendResult(result)) {
+        continue;
+      }
       emitSent(trimmed, result);
       latestResult = result;
       params.runtime.log?.(`delivered reply to ${params.target}`);
@@ -230,7 +238,7 @@ export async function deliverReplies(params: {
       emitFailed(hookContent, error);
       throw error;
     }
-    if (delivered !== "empty") {
+    if (delivered !== "empty" && !isSuppressedSlackSendResult(lastResult)) {
       // Preserve the media hook contract even when a trailing block send has a
       // message `ts`; the logical payload still spans multiple Slack objects.
       emitSent(hookContent, reply.hasMedia ? undefined : lastResult);
