@@ -52,6 +52,28 @@ class ProviderModelStatusTest {
   }
 
   @Test
+  fun providerRowsPreserveReadyAuthProvidersWithoutConfiguredModels() {
+    val rows =
+      providerRows(
+        providers =
+          listOf(
+            GatewayModelProviderSummary(
+              id = "openai",
+              displayName = "OpenAI",
+              status = "ok",
+              profileCount = 1,
+            ),
+          ),
+        models = emptyList(),
+      )
+
+    assertEquals(listOf("openai"), rows.map { it.id })
+    assertTrue(rows.single().ready)
+    assertEquals(0, rows.single().modelCount)
+    assertTrue(rows.single().models.isEmpty())
+  }
+
+  @Test
   fun providerRowsMarkConfiguredProviderWithUnavailableModelsAsNeedsAttention() {
     val rows =
       providerRows(

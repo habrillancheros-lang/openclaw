@@ -2149,9 +2149,9 @@
       "kind": "ui-named-argument",
       "line": 102,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Provider-configured models",
+      "source": "Providers and configured models",
       "surface": "android",
-      "id": "native.android.2613c02cd677a439"
+      "id": "native.android.94ae9fc2db416d9d"
     },
     {
       "kind": "ui-named-argument",
@@ -2171,7 +2171,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 156,
+      "line": 157,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Needs attention",
       "surface": "android",
@@ -2179,7 +2179,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 203,
+      "line": 204,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Loading",
       "surface": "android",
@@ -2187,7 +2187,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 203,
+      "line": 204,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "No providers",
       "surface": "android",
@@ -2195,7 +2195,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 235,
+      "line": 236,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Ready",
       "surface": "android",
@@ -2203,7 +2203,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 236,
+      "line": 237,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Models",
       "surface": "android",
@@ -2211,7 +2211,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 237,
+      "line": 238,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Needs",
       "surface": "android",
@@ -2219,7 +2219,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 240,
+      "line": 241,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Connect your Gateway to view provider model config.",
       "surface": "android",
@@ -2227,7 +2227,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 240,
+      "line": 241,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refresh to load provider model config and readiness from your Gateway.",
       "surface": "android",
@@ -2235,7 +2235,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 244,
+      "line": 245,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refresh",
       "surface": "android",
@@ -2243,7 +2243,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 244,
+      "line": 245,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refreshing",
       "surface": "android",
@@ -2251,7 +2251,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 278,
+      "line": 279,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "${row.modelCount} provider models",
       "surface": "android",
@@ -2259,7 +2259,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 278,
+      "line": 279,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "No provider model IDs",
       "surface": "android",
@@ -2267,7 +2267,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 346,
+      "line": 347,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Available",
       "surface": "android",
@@ -2275,7 +2275,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 347,
+      "line": 348,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Unavailable",
       "surface": "android",
@@ -2283,7 +2283,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 348,
+      "line": 349,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Unknown",
       "surface": "android",

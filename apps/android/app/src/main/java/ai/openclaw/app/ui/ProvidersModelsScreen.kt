@@ -99,7 +99,7 @@ internal fun ProvidersModelsScreen(
         }
 
         item {
-          ProviderSectionLabel(title = "Provider-configured models")
+          ProviderSectionLabel(title = "Providers and configured models")
         }
 
         item {
@@ -142,8 +142,9 @@ internal fun providerRows(
   val providersById = providers.associateBy { it.id.trim().lowercase() }
   val sortedModelsByProvider = models.groupBy { it.provider.trim().lowercase() }.mapValues { (_, providerModels) -> providerModels.sortedWith(modelComparator) }
   val rows =
-    sortedModelsByProvider
-      .map { (provider, providerModels) ->
+    (providersById.keys + sortedModelsByProvider.keys)
+      .map { provider ->
+        val providerModels = sortedModelsByProvider[provider].orEmpty()
         val firstProvider = providerModels.firstOrNull()?.provider?.takeIf { it.isNotBlank() } ?: provider
         val authProvider = providersById[provider]
         val ready =
