@@ -52,6 +52,7 @@ const FINAL_CONFIG_VALIDATION_CHECK_ID = "core/doctor/final-config-validation";
 const GATEWAY_DAEMON_CHECK_ID = "core/doctor/gateway-daemon";
 const GATEWAY_HEALTH_CHECK_ID = "core/doctor/gateway-health";
 const GATEWAY_SERVICES_EXTRA_CHECK_ID = "core/doctor/gateway-services/extra";
+const SECRETREF_ENV_FALLBACK_CHECK_ID = "core/doctor/secretref-env-fallback";
 const SESSION_LOCKS_CHECK_ID = "core/doctor/session-locks";
 const SKILL_WORKSHOP_TOOL_POLICY_CHECK_ID = "core/doctor/skill-workshop-tool-policy";
 
@@ -274,6 +275,29 @@ export function buildGatewayTokenSecretRefFixHint(ref: SecretRef): string {
   }
   return "Resolve or rotate the external secret source, then rerun doctor.";
 }
+
+const secretRefEnvFallbackCheck: HealthCheck = {
+  id: SECRETREF_ENV_FALLBACK_CHECK_ID,
+  kind: "core",
+  description: "Configured SecretRefs are not silently falling back to provider env credentials.",
+  source: "doctor",
+  async detect(ctx) {
+    const { collectSecretRefEnvFallbackDiagnostics } =
+      await import("../secrets/secretref-env-fallback-diagnostics.js");
+    const diagnostics = await collectSecretRefEnvFallbackDiagnostics({
+      cfg: ctx.cfg,
+      env: process.env,
+    });
+    return diagnostics.map((entry) => ({
+      checkId: SECRETREF_ENV_FALLBACK_CHECK_ID,
+      severity: "warning",
+      message: entry.message,
+      path: entry.path,
+      fixHint:
+        "Resolve the configured SecretRef source or remove stale env fallback credentials so runtime uses the intended secret boundary.",
+    }));
+  },
+};
 
 const gatewayAuthCheck: HealthCheck = {
   id: "core/doctor/gateway-auth",
@@ -1120,6 +1144,7 @@ function createConvertedWorkflowChecks(
   return [
     claudeCliCheck,
     gatewayAuthCheck,
+    secretRefEnvFallbackCheck,
     legacyStateCheck,
     legacyWhatsAppCrontabCheck,
     legacyCronStoreCheck,

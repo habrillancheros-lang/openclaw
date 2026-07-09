@@ -1408,6 +1408,20 @@ export async function runSecurityAudit(opts: SecurityAuditOptions): Promise<Secu
   findings.push(...auditNonDeep.collectNodeDangerousAllowCommandFindings(cfg));
   findings.push(...auditNonDeep.collectMinimalProfileOverrideFindings(cfg));
   findings.push(...auditNonDeep.collectSecretsInConfigFindings(cfg));
+  findings.push(
+    ...(await auditNonDeep.collectPluginLoadPathFindings({
+      cfg,
+      env,
+      platform,
+      execIcacls: context.execIcacls,
+    })),
+  );
+  findings.push(
+    ...(await auditNonDeep.collectSecretRefEnvFallbackFindings({
+      cfg,
+      env,
+    })),
+  );
   findings.push(...auditNonDeep.collectModelHygieneFindings(cfg));
   findings.push(...auditNonDeep.collectSmallModelRiskFindings({ cfg, env }));
   findings.push(...auditNonDeep.collectExposureMatrixFindings(cfg));
