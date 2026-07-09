@@ -1,6 +1,6 @@
 // Verifies config merge patches reject prototype pollution inputs.
 import { describe, it, expect } from "vitest";
-import { allowConfigMergePatchBlockedObjectKey, applyMergePatch } from "./merge-patch.js";
+import { applyMergePatch } from "./merge-patch.js";
 
 describe("applyMergePatch prototype pollution guard", () => {
   it("ignores __proto__ keys in patch", () => {
@@ -41,66 +41,37 @@ describe("applyMergePatch prototype pollution guard", () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it.each(["constructor", "prototype"] as const)(
-    "allows %s only as a browser profile record key",
-    (profileName) => {
-      const result = applyMergePatch(
-        { browser: { profiles: {} } },
-        {
-          browser: {
-            profiles: {
-              [profileName]: {
-                cdpPort: 18801,
-                color: "#0066CC",
-                constructor: { polluted: true },
-                prototype: { polluted: true },
-              },
-            },
-          },
+  it("allows prototype-like names only as direct browser profile keys", () => {
+    const names = ["constructor", "prototype"] as const;
+    const profile = {
+      cdpPort: 18801,
+      color: "#0066CC",
+      constructor: { polluted: true },
+      prototype: { polluted: true },
+    };
+    const result = applyMergePatch(
+      { browser: { profiles: {} } },
+      {
+        constructor: { polluted: true },
+        browser: {
+          prototype: { polluted: true },
+          profiles: Object.fromEntries(names.map((name) => [name, profile])),
         },
-        { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
-      ) as {
-        browser?: { profiles?: Record<string, Record<string, unknown>> };
-      };
+      },
+    ) as { browser?: { profiles?: Record<string, Record<string, unknown>> } };
 
-      const profiles = result.browser?.profiles ?? {};
-      expect(Object.hasOwn(profiles, profileName)).toBe(true);
-      const profile = profiles[profileName];
-      expect(profile?.cdpPort).toBe(18801);
-      expect(Object.hasOwn(profile ?? {}, "constructor")).toBe(false);
-      expect(Object.hasOwn(profile ?? {}, "prototype")).toBe(false);
-      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-    },
-  );
-
-  it.each(["constructor", "prototype"] as const)(
-    "deletes %s browser profile record keys without allowing other paths",
-    (profileName) => {
-      const result = applyMergePatch(
-        {
-          browser: {
-            profiles: {
-              [profileName]: { cdpPort: 18801, color: "#0066CC" },
-            },
-          },
-        },
-        {
-          [profileName]: { polluted: true },
-          browser: {
-            [profileName]: { polluted: true },
-            profiles: {
-              [profileName]: null,
-            },
-          },
-        },
-        { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
-      ) as {
-        browser?: { profiles?: Record<string, unknown> };
-      };
-
-      expect(Object.hasOwn(result, profileName)).toBe(false);
-      expect(Object.hasOwn(result.browser ?? {}, profileName)).toBe(false);
-      expect(Object.hasOwn(result.browser?.profiles ?? {}, profileName)).toBe(false);
-    },
-  );
+    expect(Object.hasOwn(result, "constructor")).toBe(false);
+    expect(Object.hasOwn(result.browser ?? {}, "prototype")).toBe(false);
+    const profiles = result.browser?.profiles ?? {};
+    for (const name of names) {
+      expect(profiles[name]?.cdpPort).toBe(18801);
+      expect(Object.hasOwn(profiles[name] ?? {}, "constructor")).toBe(false);
+      expect(Object.hasOwn(profiles[name] ?? {}, "prototype")).toBe(false);
+    }
+    const removed = applyMergePatch(result, {
+      browser: { profiles: { constructor: null, prototype: null } },
+    }) as { browser?: { profiles?: Record<string, unknown> } };
+    expect(Object.keys(removed.browser?.profiles ?? {})).toEqual([]);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
 });

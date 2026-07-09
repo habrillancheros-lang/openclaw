@@ -30,10 +30,7 @@ import {
 } from "../../config/io.js";
 import { createMergePatch, projectSourceOntoRuntimeShape } from "../../config/io.write-prepare.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
-import {
-  allowConfigMergePatchBlockedObjectKey,
-  applyMergePatch,
-} from "../../config/merge-patch.js";
+import { applyMergePatch, isMergePatchObjectKeyAllowed } from "../../config/merge-patch.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import {
   redactConfigObject,
@@ -50,7 +47,6 @@ import {
 import { isBuiltInModelProviderOverlayId } from "../../config/zod-schema.core.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { isPlainObject } from "../../infra/plain-object.js";
-import { isBlockedObjectKey } from "../../infra/prototype-keys.js";
 import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
@@ -140,19 +136,6 @@ function formatConfigPatchPath(parentPath: string, key: string): string {
   return parentPath ? `${parentPath}.${key}` : key;
 }
 
-function shouldSkipConfigPatchBlockedKey(key: string, path: string, parentPath: string): boolean {
-  if (!isBlockedObjectKey(key)) {
-    return false;
-  }
-  return (
-    !allowConfigMergePatchBlockedObjectKey({
-      key,
-      path,
-      parentPath: parentPath || undefined,
-    })
-  );
-}
-
 function readConfigPatchReplacePaths(params: unknown): Set<string> {
   const rawPaths = (params as { replacePaths?: unknown }).replacePaths;
   return normalizeConfigPatchReplacePaths(Array.isArray(rawPaths) ? rawPaths : undefined);
@@ -172,7 +155,7 @@ function collectDestructiveArrayPatchPaths(params: {
   const paths: string[] = [];
   for (const [key, patchValue] of Object.entries(params.patch)) {
     const path = formatConfigPatchPath(params.path ?? "", key);
-    if (shouldSkipConfigPatchBlockedKey(key, path, params.path ?? "")) {
+    if (!isMergePatchObjectKeyAllowed(key, params.path)) {
       continue;
     }
     const baseValue = params.base[key];
@@ -231,7 +214,7 @@ function collectBaseArrayPaths(base: unknown, path: string): string[] {
   const paths: string[] = [];
   for (const [key, value] of Object.entries(base)) {
     const childPath = formatConfigPatchPath(path, key);
-    if (shouldSkipConfigPatchBlockedKey(key, childPath, path)) {
+    if (!isMergePatchObjectKeyAllowed(key, path)) {
       continue;
     }
     paths.push(...collectBaseArrayPaths(value, childPath));
@@ -512,9 +495,6 @@ function parseValidateConfigFromRawOrRespond(
     ? applyMergePatch(
         projectSourceOntoRuntimeShape(snapshot.resolved, snapshot.config),
         createMergePatch(snapshot.config, restored.result),
-        {
-          allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey,
-        },
       )
     : restored.result;
   const validationCandidate = stripBundledProviderRuntimeDefaults({
@@ -842,7 +822,6 @@ export const configHandlers: GatewayRequestHandlers = {
       // Arrays with stable ids behave like maps for partial control-plane edits.
       mergeObjectArraysById: true,
       replaceArrayPaths: replacePaths,
-      allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey,
     });
     const schemaPatch = loadSchemaWithPlugins();
     const restoredMerge = restoreRedactedValues(merged, snapshot.config, schemaPatch.uiHints);

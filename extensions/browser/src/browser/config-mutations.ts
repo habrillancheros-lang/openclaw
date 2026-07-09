@@ -9,7 +9,11 @@ import type { BrowserProfileConfig } from "../config/config.js";
 import { deriveDefaultBrowserCdpPortRange } from "../config/port-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { assertCdpEndpointAllowed } from "./cdp.helpers.js";
-import { resolveBrowserConfig, type ResolvedBrowserConfig } from "./config.js";
+import {
+  getOwnBrowserProfile,
+  resolveBrowserConfig,
+  type ResolvedBrowserConfig,
+} from "./config.js";
 import {
   BrowserConflictError,
   BrowserResourceExhaustedError,
@@ -104,8 +108,8 @@ export async function createBrowserProfileConfig(params: {
       const latestProfileSource = useRebasedPortRange ? latestRootResolved : latestResolved;
       const latestProfiles = draft.browser?.profiles ?? {};
       if (
-        Object.hasOwn(latestProfiles, params.name) ||
-        Object.hasOwn(latestProfileSource.profiles, params.name)
+        getOwnBrowserProfile(latestProfiles, params.name) ||
+        getOwnBrowserProfile(latestProfileSource.profiles, params.name)
       ) {
         throw new BrowserConflictError(`profile "${params.name}" already exists`);
       }

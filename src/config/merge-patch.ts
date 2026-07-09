@@ -4,17 +4,10 @@ import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 
 type PlainObject = Record<string, unknown>;
 
-export type MergePatchBlockedObjectKeyContext = {
-  key: string;
-  path: string;
-  parentPath?: string;
-};
-
 type MergePatchOptions = {
   mergeObjectArraysById?: boolean;
   replaceArrayPaths?: ReadonlySet<string>;
   path?: string;
-  allowBlockedObjectKey?: (context: MergePatchBlockedObjectKeyContext) => boolean;
 };
 
 function isObjectWithStringId(value: unknown): value is Record<string, unknown> & { id: string } {
@@ -32,30 +25,14 @@ function formatMergePatchArrayEntryPath(arrayPath: string): string {
   return `${arrayPath}[]`;
 }
 
-export function allowConfigMergePatchBlockedObjectKey(
-  context: MergePatchBlockedObjectKeyContext,
-): boolean {
-  return (
-    context.parentPath === "browser.profiles" &&
-    (context.key === "constructor" || context.key === "prototype")
-  );
-}
-
-function shouldSkipMergePatchKey(
-  key: string,
-  path: string,
-  options: MergePatchOptions,
-): boolean {
+/** Whether a merge-patch key is safe at its exact config path. */
+export function isMergePatchObjectKeyAllowed(key: string, parentPath?: string): boolean {
   if (!isBlockedObjectKey(key)) {
-    return false;
+    return true;
   }
-  return (
-    options.allowBlockedObjectKey?.({
-      key,
-      path,
-      parentPath: options.path,
-    }) !== true
-  );
+  // Browser profile names are schema-validated map ids. Their values still
+  // recurse through this guard, so nested prototype-related keys stay blocked.
+  return parentPath === "browser.profiles" && (key === "constructor" || key === "prototype");
 }
 
 /**
@@ -111,8 +88,8 @@ function mergeObjectArraysById(
  * Applies an RFC 7396-style object merge patch with OpenClaw config safeguards.
  *
  * Non-object patches replace the base, `null` deletes keys, blocked prototype
- * keys are ignored unless the caller allows a specific config record-key
- * context, and id-keyed arrays may merge when the caller opts in.
+ * keys are ignored outside schema-owned record-key paths, and id-keyed arrays
+ * may merge when the caller opts in.
  */
 export function applyMergePatch(
   base: unknown,
@@ -127,7 +104,7 @@ export function applyMergePatch(
 
   for (const [key, value] of Object.entries(patch)) {
     const path = formatMergePatchPath(options.path, key);
-    if (shouldSkipMergePatchKey(key, path, options)) {
+    if (!isMergePatchObjectKeyAllowed(key, options.path)) {
       continue;
     }
     if (value === null) {

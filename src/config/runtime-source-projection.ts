@@ -1,5 +1,5 @@
 import { createMergePatch, projectSourceOntoRuntimeShape } from "./io.write-prepare.js";
-import { allowConfigMergePatchBlockedObjectKey, applyMergePatch } from "./merge-patch.js";
+import { applyMergePatch } from "./merge-patch.js";
 import { getRuntimeConfigSnapshot, getRuntimeConfigSourceSnapshot } from "./runtime-snapshot.js";
 import type { OpenClawConfig } from "./types.js";
 
@@ -55,7 +55,5 @@ export function projectConfigOntoRuntimeSourceSnapshot(config: OpenClawConfig): 
     runtimeConfigSnapshot,
   ) as OpenClawConfig;
   const runtimePatch = createMergePatch(runtimeConfigSnapshot, config);
-  return applyMergePatch(projectedSource, runtimePatch, {
-    allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey,
-  }) as OpenClawConfig;
+  return applyMergePatch(projectedSource, runtimePatch) as OpenClawConfig;
 }
