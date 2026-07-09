@@ -1046,7 +1046,7 @@ export async function handleOpenResponsesHttpRequest(
       const text = evt.data?.text;
       const replace = evt.data?.replace === true;
       const hadAssistantDelta = sawAssistantDelta;
-      if (replace && typeof text === "string") {
+      if (replace && typeof text === "string" && text) {
         accumulatedText = text;
       }
 
