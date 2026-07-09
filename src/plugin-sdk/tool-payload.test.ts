@@ -376,6 +376,17 @@ describe("parseStandalonePlainTextToolCallBlocks", () => {
   it("rejects plain JSON objects without tool-call shape", () => {
     expect(parseStandalonePlainTextToolCallBlocks('{"foo":"bar"}')).toBeNull();
   });
+
+  it("rejects JSON tool calls whose UTF-8 byte length exceeds the cap", () => {
+    // Each CJK character is 3 bytes in UTF-8; a small code-unit limit lets many
+    // multibyte characters slip past findJsonObjectEnd but should be caught by
+    // the Buffer.byteLength check in parseJsonToolCallBlocksAt.
+    const multibytePayload = "测".repeat(2_000);
+    const raw = JSON.stringify({ name: "get_weather", arguments: { location: multibytePayload } });
+    // 6_000 < raw.length (code units) so findJsonObjectEnd allows it,
+    // but Buffer.byteLength ≈ 6_000 + 3 × 2_000 = 12_000, well over 6k.
+    expect(parseStandalonePlainTextToolCallBlocks(raw, { maxPayloadBytes: 6_000 })).toBeNull();
+  });
 });
 
 describe("stripPlainTextToolCallBlocks", () => {
@@ -525,5 +536,15 @@ describe("stripPlainTextToolCallBlocks", () => {
         ].join("\n"),
       ),
     ).toBe("before\nafter");
+  });
+
+  it("preserves ordinary standalone JSON that is not a tool call", () => {
+    const text = ["before", '{"foo":"bar"}', "after"].join("\n");
+    expect(stripPlainTextToolCallBlocks(text)).toBe(text);
+  });
+
+  it("preserves JSON that looks like a tool call in mixed prose", () => {
+    const text = 'Here is some data: {"name":"get_weather","arguments":{"location":"Paris"}}';
+    expect(stripPlainTextToolCallBlocks(text)).toBe(text);
   });
 });

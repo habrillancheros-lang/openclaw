@@ -514,7 +514,13 @@ function parseJsonToolCallBlocksAt(
   if (jsonEnd === null) {
     return null;
   }
+  // Enforce the UTF-8 byte limit on the raw payload before parsing so
+  // multibyte characters cannot smuggle a payload past the code-unit guard
+  // in findJsonObjectEnd.
   const rawJson = text.slice(cursor, jsonEnd);
+  if (Buffer.byteLength(rawJson, "utf8") > maxPayloadBytes) {
+    return null;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -537,12 +543,16 @@ function parseJsonToolCallBlocksAt(
   }));
 }
 
+// Returns the exclusive end offset of a standalone JSON tool-call block, or null
+// when the JSON object at `start` is not an actual tool call. The stripper calls
+// this to decide whether a line-start JSON object should be removed from visible
+// text, so we must validate tool-call shape — ordinary JSON prose must survive.
 function parseJsonToolCallBlockEndAt(text: string, start: number): number | null {
-  const cursor = skipWhitespace(text, start);
-  if (text[cursor] !== "{") {
+  const blocks = parseJsonToolCallBlocksAt(text, start);
+  if (!blocks || blocks.length === 0) {
     return null;
   }
-  return findJsonObjectEnd(text, cursor, DEFAULT_MAX_PLAIN_TEXT_TOOL_PAYLOAD_BYTES);
+  return blocks[0]!.end;
 }
 
 export function parseStandalonePlainTextToolCallBlocks(
