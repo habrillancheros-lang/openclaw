@@ -394,8 +394,9 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         do {
             let completion = try await self.gateway.agentWait(runId: runId, timeoutMs: timeoutMs)
             if !completion.completed {
+                let status = completion.status ?? "unknown"
                 webChatSwiftLogger.warning(
-                    "agent.wait status \(completion.status ?? "unknown", privacy: .public) runId=\(runId, privacy: .public)")
+                    "agent.wait status \(status, privacy: .public) runId=\(runId, privacy: .public)")
             }
             return completion.completed
         } catch {
