@@ -203,7 +203,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 2913,
+      "line": 2977,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt",
       "source": "Failed: no secure gateway endpoint was detected. Enable gateway TLS or Tailscale Serve, or use a trusted private LAN address with Unencrypted selected.",
       "surface": "android",
@@ -211,7 +211,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 2915,
+      "line": 2979,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt",
       "source": "Failed: secure endpoint reached, but TLS fingerprint verification timed out. Check Tailscale Serve or gateway TLS and retry.",
       "surface": "android",
@@ -219,7 +219,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 2917,
+      "line": 2981,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt",
       "source": "Failed: couldn't reach the secure gateway endpoint for this host.",
       "surface": "android",
@@ -376,6 +376,14 @@
       "source": "Photos",
       "surface": "android",
       "id": "native.android.1e4171b934bcfc63"
+    },
+    {
+      "kind": "conditional-branch",
+      "line": 41,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/SessionKey.kt",
+      "source": "$OPENCLAW_APP_SESSION_LABEL · $suffix",
+      "surface": "android",
+      "id": "native.android.a914c36302748a95"
     },
     {
       "kind": "ui-state-text",

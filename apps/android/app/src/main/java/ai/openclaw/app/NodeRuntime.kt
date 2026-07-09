@@ -815,9 +815,9 @@ class NodeRuntime private constructor(
   private var nodeConnectionProblem: GatewayConnectionProblem? = null
   private val gatewayStatusLock = Any()
   private val openClawAppSessionCreateInFlight =
-    Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    Collections.newSetFromMap(ConcurrentHashMap<OpenClawAppSessionCreateKey, Boolean>())
   private val openClawAppSessionCreateSucceeded =
-    Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    Collections.newSetFromMap(ConcurrentHashMap<OpenClawAppSessionCreateKey, Boolean>())
 
   private val operatorSession =
     GatewaySession(
@@ -1293,17 +1293,19 @@ class NodeRuntime private constructor(
   private fun ensureOpenClawAppSessionAsync(sessionKey: String) {
     val key = sessionKey.trim()
     if (key.isEmpty()) return
-    if (openClawAppSessionCreateSucceeded.contains(key)) {
+    val gatewayScope = captureGatewayDataScope() ?: return
+    val createKey = buildOpenClawAppSessionCreateKey(key, gatewayScope.stableId) ?: return
+    if (openClawAppSessionCreateSucceeded.contains(createKey)) {
       chat.applyMainSessionKey(key)
       return
     }
-    if (!openClawAppSessionCreateInFlight.add(key)) {
+    if (!openClawAppSessionCreateInFlight.add(createKey)) {
       return
     }
     scope.launch {
       var created = false
       try {
-        ensureOpenClawAppSession(key)
+        ensureOpenClawAppSession(key, gatewayScope)
         created = true
       } catch (err: Throwable) {
         Log.d(
@@ -1311,18 +1313,21 @@ class NodeRuntime private constructor(
           "OpenClaw App session create failed: ${err.message ?: err::class.java.simpleName}",
         )
       } finally {
-        openClawAppSessionCreateInFlight.remove(key)
+        openClawAppSessionCreateInFlight.remove(createKey)
         if (created) {
-          openClawAppSessionCreateSucceeded.add(key)
+          openClawAppSessionCreateSucceeded.add(createKey)
         }
-        if (_mainSessionKey.value == key) {
+        if (_mainSessionKey.value == key && isGatewayDataScopeCurrent(gatewayScope)) {
           chat.applyMainSessionKey(key)
         }
       }
     }
   }
 
-  private suspend fun ensureOpenClawAppSession(sessionKey: String) {
+  private suspend fun ensureOpenClawAppSession(
+    sessionKey: String,
+    gatewayScope: GatewayDataScope,
+  ) {
     val agentId =
       resolveAgentIdFromMainSessionKey(sessionKey)
         ?: gatewayDefaultAgentId.value
@@ -1333,7 +1338,7 @@ class NodeRuntime private constructor(
         put("agentId", JsonPrimitive(agentId))
         put("label", JsonPrimitive(buildOpenClawAppSessionLabel(prefs.displayName.value)))
       }.toString()
-    operatorSession.request("sessions.create", params, timeoutMs = 20_000)
+    requestGatewayData(gatewayScope, "sessions.create", params, timeoutMs = 20_000)
   }
 
   private fun updateStatus(update: () -> Unit = {}) {
@@ -3497,8 +3502,9 @@ class NodeRuntime private constructor(
     gatewayScope: GatewayDataScope,
     method: String,
     paramsJson: String?,
+    timeoutMs: Long = 15_000,
   ): String {
-    val response = operatorSession.requestForEndpoint(gatewayScope.stableId, method, paramsJson)
+    val response = operatorSession.requestForEndpoint(gatewayScope.stableId, method, paramsJson, timeoutMs)
     if (!isGatewayDataScopeCurrent(gatewayScope)) throw CancellationException("gateway scope changed")
     return response
   }
