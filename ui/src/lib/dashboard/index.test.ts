@@ -542,7 +542,7 @@ describe("importWorkspace", () => {
   it("sanitizes custom widgets to pending then applies via workspace.replace", async () => {
     const host = {};
     const state = getDashboardState(host);
-    const request = vi.fn(async (method: string) =>
+    const request = vi.fn(async (method: string, ..._rest: unknown[]) =>
       method === "dashboard.workspace.get" ? { doc: sampleDoc, workspaceVersion: 3 } : {},
     );
     const client = mockClient({ request: request as never });
@@ -584,7 +584,7 @@ describe("importWorkspace", () => {
   it("surfaces a validation failure from the gateway as an action error", async () => {
     const host = {};
     const state = getDashboardState(host);
-    const request = vi.fn(async (method: string) => {
+    const request = vi.fn(async (method: string, ..._rest: unknown[]) => {
       if (method === "dashboard.workspace.replace") {
         throw new Error("tabs[0].slug is invalid");
       }

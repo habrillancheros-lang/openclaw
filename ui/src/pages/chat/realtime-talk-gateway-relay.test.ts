@@ -92,7 +92,7 @@ function createClient(): RealtimeTalkTransportContext["client"] {
       listeners.add(listener);
       return () => listeners.delete(listener);
     }),
-    request: vi.fn(async (..._args: unknown[]) => ({})),
+    request: vi.fn(async () => ({})),
   } as unknown as RealtimeTalkTransportContext["client"];
 }
 

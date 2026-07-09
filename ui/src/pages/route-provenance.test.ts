@@ -114,7 +114,7 @@ describe("route preload gateway provenance", () => {
 
   it("keeps usage provenance from before its async preload", async () => {
     const client = {
-      request: vi.fn(async (..._args: unknown[]) => ({})),
+      request: vi.fn(async () => ({})),
     } as unknown as GatewayBrowserClient;
     const originalSnapshot = snapshot(client, true);
     const mutable = mutableGateway(originalSnapshot);
