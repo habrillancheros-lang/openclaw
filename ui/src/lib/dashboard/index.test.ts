@@ -36,7 +36,7 @@ type MockClient = Pick<GatewayBrowserClient, "request" | "addEventListener">;
 
 function mockClient(overrides: Partial<MockClient> = {}): GatewayBrowserClient {
   return {
-    request: vi.fn(async () => ({})),
+    request: vi.fn(async (..._args: unknown[]) => ({})),
     addEventListener: vi.fn(() => () => {}),
     ...overrides,
   } as unknown as GatewayBrowserClient;
@@ -156,7 +156,7 @@ describe("optimistic mutations", () => {
     const host = {};
     const state = getDashboardState(host);
     state.workspace = normalizeWorkspace(sampleDoc);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = mockClient({ request: request as never });
     await setWidgetCollapsed(state, client, { slug: "main", widgetId: "w1", collapsed: true });
     expect(state.workspace?.tabs[0].widgets[0].collapsed).toBe(true);
@@ -177,7 +177,7 @@ describe("optimistic mutations", () => {
     const host = {};
     const state = getDashboardState(host);
     state.workspace = normalizeWorkspace(sampleDoc);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = mockClient({ request: request as never });
 
     await moveWidget(state, client, {
@@ -550,7 +550,7 @@ describe("presence (#101153)", () => {
   it("excludes this client's own echo from the indicators", async () => {
     const host = {};
     clearPresence(host);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = mockClient({ request: request as never });
     pingPresence(host, client, "ops");
     expect(request).toHaveBeenCalledWith("dashboard.presence.ping", { tabSlug: "ops" });

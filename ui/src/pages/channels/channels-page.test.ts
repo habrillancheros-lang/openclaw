@@ -40,7 +40,9 @@ function createDeferred<T>() {
 }
 
 function createGateway(): TestGateway {
-  const client = { request: vi.fn(async () => ({})) } as unknown as GatewayBrowserClient;
+  const client = {
+    request: vi.fn(async (..._args: unknown[]) => ({})),
+  } as unknown as GatewayBrowserClient;
   const snapshot: ApplicationGatewaySnapshot = {
     client,
     connected: true,

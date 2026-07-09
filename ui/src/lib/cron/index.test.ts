@@ -1421,7 +1421,7 @@ describe("cron controller", () => {
   });
 
   it("blocks add/update submit when validation errors exist", async () => {
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const state = createState({
       client: { request } as unknown as CronState["client"],
       cronForm: {
