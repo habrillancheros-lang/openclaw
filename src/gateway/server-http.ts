@@ -74,6 +74,10 @@ const getIdentityAvatarModule = createLazyRuntimeModule(
   () => import("../agents/identity-avatar.js"),
 );
 
+const getAudioSpeechHttpModule = createLazyRuntimeModule(
+  () => import("./audio-speech-http.js"),
+);
+
 const getControlUiModule = createLazyRuntimeModule(() => import("./control-ui.js"));
 
 const getEmbeddingsHttpModule = createLazyRuntimeModule(() => import("./embeddings-http.js"));
@@ -157,6 +161,10 @@ function isOpenAiModelsPath(pathname: string): boolean {
 
 function isEmbeddingsPath(pathname: string): boolean {
   return pathname === "/v1/embeddings";
+}
+
+function isAudioSpeechPath(pathname: string): boolean {
+  return pathname === "/v1/audio/speech";
 }
 
 function isOpenAiChatCompletionsPath(pathname: string): boolean {
@@ -440,6 +448,8 @@ export function createGatewayHttpServer(opts: {
   openAiChatCompletionsConfig?: import("../config/types.gateway.js").GatewayHttpChatCompletionsConfig;
   openResponsesEnabled: boolean;
   openResponsesConfig?: import("../config/types.gateway.js").GatewayHttpResponsesConfig;
+  audioSpeechEnabled?: boolean;
+  audioSpeechConfig?: import("../config/types.gateway.js").GatewayHttpAudioSpeechConfig;
   strictTransportSecurityHeader?: string;
   handleHooksRequest: HooksRequestHandler;
   handlePluginRequest?: PluginHttpRequestHandler;
@@ -464,6 +474,7 @@ export function createGatewayHttpServer(opts: {
     openAiChatCompletionsConfig,
     openResponsesEnabled,
     openResponsesConfig,
+    audioSpeechConfig,
     strictTransportSecurityHeader,
     handleHooksRequest,
     handlePluginRequest,
@@ -476,6 +487,7 @@ export function createGatewayHttpServer(opts: {
   const getResolvedAuth = opts.getResolvedAuth ?? (() => resolvedAuth);
   const loadGatewayConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
   const openAiCompatEnabled = openAiChatCompletionsEnabled || openResponsesEnabled;
+  const audioSpeechEnabled = opts.audioSpeechEnabled ?? false;
   const httpServer: HttpServer = opts.tlsOptions
     ? createHttpsServer(opts.tlsOptions, (req, res) => {
         void handleRequestWithTrace(req, res);
@@ -556,7 +568,7 @@ export function createGatewayHttpServer(opts: {
           run: () => handleHooksRequest(req, res),
         },
       ];
-      if (openAiCompatEnabled && isOpenAiModelsPath(scopedRequestPath)) {
+      if ((openAiCompatEnabled || audioSpeechEnabled) && isOpenAiModelsPath(scopedRequestPath)) {
         requestStages.push({
           name: "models",
           run: async () =>
@@ -565,6 +577,7 @@ export function createGatewayHttpServer(opts: {
               trustedProxies,
               allowRealIpFallback,
               rateLimiter,
+              audioSpeechEnabled,
             }),
         });
       }
@@ -574,6 +587,19 @@ export function createGatewayHttpServer(opts: {
           run: async () =>
             (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, {
               auth: resolvedAuthValue,
+              trustedProxies,
+              allowRealIpFallback,
+              rateLimiter,
+            }),
+        });
+      }
+      if (audioSpeechEnabled && isAudioSpeechPath(scopedRequestPath)) {
+        requestStages.push({
+          name: "audio-speech",
+          run: async () =>
+            (await getAudioSpeechHttpModule()).handleOpenAiAudioSpeechHttpRequest(req, res, {
+              auth: resolvedAuthValue,
+              maxBodyBytes: audioSpeechConfig?.maxBodyBytes,
               trustedProxies,
               allowRealIpFallback,
               rateLimiter,
