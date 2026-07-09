@@ -1,10 +1,11 @@
+// Qwen plugin entrypoint registers its OpenClaw integration.
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { applyQwenNativeStreamingUsageCompat } from "./api.js";
 import { buildQwenMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import {
   isQwenCodingPlanBaseUrl,
-  QWEN_36_PLUS_MODEL_ID,
+  isQwenStandardOnlyModelId,
   QWEN_BASE_URL,
   QWEN_DEFAULT_MODEL_REF,
   QWEN_OAUTH_DEFAULT_MODEL_REF,
@@ -72,7 +73,7 @@ export default defineSingleProviderPluginEntry({
           "Manage API keys: https://home.qwencloud.com/api-keys",
           "Docs: https://docs.qwencloud.com/",
           "Endpoint: dashscope.aliyuncs.com/compatible-mode/v1",
-          "Models: qwen3.6-plus, qwen3.5-plus, qwen3-coder-plus, etc.",
+          "Models: qwen3.7-max, qwen3.7-plus, qwen3.6-plus, qwen3.6-flash, qwen3.5-plus, etc.",
         ].join("\n"),
         noteTitle: "Qwen Cloud Standard (China)",
         wizard: {
@@ -95,7 +96,7 @@ export default defineSingleProviderPluginEntry({
           "Manage API keys: https://home.qwencloud.com/api-keys",
           "Docs: https://docs.qwencloud.com/",
           "Endpoint: dashscope-intl.aliyuncs.com/compatible-mode/v1",
-          "Models: qwen3.6-plus, qwen3.5-plus, qwen3-coder-plus, etc.",
+          "Models: qwen3.7-max, qwen3.7-plus, qwen3.6-plus, qwen3.6-flash, qwen3.5-plus, etc.",
         ].join("\n"),
         noteTitle: "Qwen Cloud Standard (Global/Intl)",
         wizard: {
@@ -173,7 +174,7 @@ export default defineSingleProviderPluginEntry({
       if (!isQwenCodingPlanBaseUrl(providerConfig.baseUrl)) {
         return undefined;
       }
-      const models = providerConfig.models?.filter((model) => model.id !== QWEN_36_PLUS_MODEL_ID);
+      const models = providerConfig.models?.filter((model) => !isQwenStandardOnlyModelId(model.id));
       return models && models.length !== providerConfig.models?.length
         ? { ...providerConfig, models }
         : undefined;

@@ -1,13 +1,16 @@
+// Runs Vitest through repo project selection, local scheduling policy, output
+// watchdogs, and process-group cleanup.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isUiTestTarget, isUnitUiTestTarget } from "../test/vitest/vitest.ui-paths.mjs";
+import { isUiTestTarget } from "../test/vitest/vitest.ui-paths.mjs";
 import { boundaryTestFiles } from "../test/vitest/vitest.unit-paths.mjs";
 import { resolveLocalVitestEnv } from "./lib/vitest-local-scheduling.mjs";
 import { spawnPnpmRunner } from "./pnpm-runner.mjs";
 import {
+  forceKillVitestProcessGroup,
   forwardSignalToVitestProcessGroup,
   installVitestProcessGroupCleanup,
   shouldUseDetachedVitestProcessGroup,
@@ -17,22 +20,40 @@ const TRUTHY_ENV_VALUES = new Set(["1", "true", "yes", "on"]);
 const ANSI_CSI_PREFIX = `${String.fromCharCode(27)}[`;
 const ANSI_CSI_SUFFIX_RE = /^[0-?]*[ -/]*[@-~]/u;
 const SUPPRESSED_VITEST_STDERR_PATTERNS = ["[PLUGIN_TIMINGS]"];
+/** Default watchdog timeout for Vitest runs that stop producing output. */
 export const DEFAULT_VITEST_NO_OUTPUT_TIMEOUT_MS = 120_000;
-export const DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS = 60_000;
+/** Default heartbeat interval while waiting on silent Vitest output. */
+export const DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS = 30_000;
+/** Longer watchdog timeout for known long-running Vitest configs. */
 export const DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS = 300_000;
+/** Extra-long watchdog timeout for broad configs that can stay silent on macOS. */
+export const DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS = 2_400_000;
 const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
 const VITEST_NO_OUTPUT_HEARTBEAT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS";
 const UI_VITEST_CONFIG = "test/vitest/vitest.ui.config.ts";
-const UNIT_UI_VITEST_CONFIG = "test/vitest/vitest.unit-ui.config.ts";
+const TOOLING_DOCKER_VITEST_CONFIG = "test/vitest/vitest.tooling-docker.config.ts";
 const TOOLING_VITEST_CONFIG = "test/vitest/vitest.tooling.config.ts";
-const LONG_RUNNING_VITEST_CONFIGS = new Set([
-  "test/vitest/vitest.e2e.config.ts",
-  "test/vitest/vitest.ui-e2e.config.ts",
-  "test/vitest/vitest.full-agentic.config.ts",
-  "test/vitest/vitest.full-core-contracts.config.ts",
+const GATEWAY_CORE_VITEST_CONFIG = "test/vitest/vitest.gateway-core.config.ts";
+const GATEWAY_VITEST_CONFIG = "test/vitest/vitest.gateway.config.ts";
+const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([
+  ["test/vitest/vitest.e2e.config.ts", DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
+  [GATEWAY_VITEST_CONFIG, DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
+  ["test/vitest/vitest.ui-e2e.config.ts", DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
+  ["test/vitest/vitest.full-agentic.config.ts", DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
+  [
+    "test/vitest/vitest.full-core-contracts.config.ts",
+    DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
+  ],
+  [
+    "test/vitest/vitest.contracts-plugin.config.ts",
+    DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
+  ],
+  ["test/vitest/vitest.infra.config.ts", DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
+  [GATEWAY_CORE_VITEST_CONFIG, DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
 ]);
 const TOOLING_EXCLUDED_TESTS = new Set([
   ...boundaryTestFiles,
+  "test/scripts/docker-build-helper.test.ts",
   "test/scripts/openclaw-e2e-instance.test.ts",
 ]);
 const EXPLICIT_FILE_TARGET_RE = /\.(?:[cm]?[jt]sx?)$/u;
@@ -101,10 +122,17 @@ function isTruthyEnvValue(value) {
 }
 
 function parsePositiveInt(value) {
-  const parsed = Number.parseInt(value ?? "", 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  const text = value?.trim();
+  if (!text || !/^\d+$/u.test(text)) {
+    return null;
+  }
+  const parsed = Number(text);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+/**
+ * Resolves default Node flags for Vitest, including the local Maglev opt-in.
+ */
 export function resolveVitestNodeArgs(env = process.env) {
   if (isTruthyEnvValue(env.OPENCLAW_VITEST_ENABLE_MAGLEV)) {
     return [];
@@ -121,6 +149,9 @@ function isMissingVitestResolveError(error) {
   );
 }
 
+/**
+ * Builds the actionable dependency-install message when Vitest is unavailable.
+ */
 export function resolveMissingVitestDependencyMessage(baseDir = repoRoot, fsImpl = fs) {
   const hasNodeModules = fsImpl.existsSync(path.join(baseDir, "node_modules"));
   const reason = hasNodeModules
@@ -197,6 +228,9 @@ function resolveHydratedVitestCliEntry({ baseDir, env, fsImpl, platform }) {
   return path.join(nodeModulesPath, "vitest", "vitest.mjs");
 }
 
+/**
+ * Resolves the Vitest CLI entry from normal or hydrated node_modules layouts.
+ */
 export function resolveVitestCliEntry({
   baseDir = repoRoot,
   env = process.env,
@@ -228,10 +262,16 @@ export function resolveVitestCliEntry({
   return path.join(path.dirname(vitestPackageJson), "vitest.mjs");
 }
 
+/**
+ * Reads the explicit no-output watchdog timeout, if configured.
+ */
 export function resolveVitestNoOutputTimeoutMs(env = process.env) {
   return parsePositiveInt(env[VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY]);
 }
 
+/**
+ * Reads the explicit no-output heartbeat interval, if configured.
+ */
 export function resolveVitestNoOutputHeartbeatMs(env = process.env) {
   return parsePositiveInt(env[VITEST_NO_OUTPUT_HEARTBEAT_ENV_KEY]);
 }
@@ -307,6 +347,9 @@ function resolveExplicitVitestMode(argv) {
   return mode;
 }
 
+/**
+ * Adds default watchdog env for non-watch Vitest runs.
+ */
 export function resolveRunVitestSpawnEnv(env = process.env, argv = []) {
   const explicitMode = resolveExplicitVitestMode(argv);
   if (explicitMode === "watch") {
@@ -330,12 +373,14 @@ export function resolveRunVitestSpawnEnv(env = process.env, argv = []) {
   };
 }
 
+/**
+ * Chooses the default watchdog timeout from the selected Vitest config.
+ */
 export function resolveDefaultVitestNoOutputTimeoutMs(argv = []) {
   const config = resolveVitestConfigArg(argv);
-  if (config !== null && isLongRunningVitestConfig(config)) {
-    return DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS;
-  }
-  return DEFAULT_VITEST_NO_OUTPUT_TIMEOUT_MS;
+  return config === null
+    ? DEFAULT_VITEST_NO_OUTPUT_TIMEOUT_MS
+    : (resolveVitestConfigNoOutputTimeoutMs(config) ?? DEFAULT_VITEST_NO_OUTPUT_TIMEOUT_MS);
 }
 
 function resolveVitestConfigArg(argv) {
@@ -354,16 +399,19 @@ function resolveVitestConfigArg(argv) {
   return null;
 }
 
-function isLongRunningVitestConfig(config) {
+function resolveVitestConfigNoOutputTimeoutMs(config) {
   const normalized = path.normalize(config).replaceAll(path.sep, "/").replace(/^\.\//u, "");
-  for (const candidate of LONG_RUNNING_VITEST_CONFIGS) {
+  for (const [candidate, timeoutMs] of VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS) {
     if (normalized === candidate || normalized.endsWith(`/${candidate}`)) {
-      return true;
+      return timeoutMs;
     }
   }
-  return false;
+  return null;
 }
 
+/**
+ * Builds spawn options for the primary Vitest child process.
+ */
 export function resolveVitestSpawnParams(env = process.env, platform = process.platform) {
   return {
     env: resolveVitestSpawnEnv(env),
@@ -372,17 +420,20 @@ export function resolveVitestSpawnParams(env = process.env, platform = process.p
   };
 }
 
-export function resolveVitestSpawnEnv(env = process.env) {
-  const nextEnv = resolveLocalVitestEnv(env);
-  if (!shouldApplyNativeWorkerBudget(nextEnv)) {
-    return nextEnv;
+/**
+ * Applies local Vitest scheduling and native worker budget env.
+ */
+function resolveVitestSpawnEnv(env = process.env) {
+  const baseEnv = resolveLocalVitestEnv(env);
+  if (!shouldApplyNativeWorkerBudget(baseEnv)) {
+    return baseEnv;
   }
 
-  const nativeWorkerCount = String(resolveNativeWorkerCount(nextEnv));
+  const nativeWorkerCount = String(resolveNativeWorkerCount(baseEnv));
   return {
-    ...nextEnv,
-    RAYON_NUM_THREADS: nextEnv.RAYON_NUM_THREADS?.trim() || nativeWorkerCount,
-    TOKIO_WORKER_THREADS: nextEnv.TOKIO_WORKER_THREADS?.trim() || nativeWorkerCount,
+    ...baseEnv,
+    RAYON_NUM_THREADS: baseEnv.RAYON_NUM_THREADS?.trim() || nativeWorkerCount,
+    TOKIO_WORKER_THREADS: baseEnv.TOKIO_WORKER_THREADS?.trim() || nativeWorkerCount,
   };
 }
 
@@ -403,6 +454,9 @@ function resolveExplicitVitestWorkerBudget(env) {
   return parsePositiveInt(env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS);
 }
 
+/**
+ * Filters known noisy Vitest stderr lines after stripping ANSI escapes.
+ */
 export function shouldSuppressVitestStderrLine(line) {
   const normalizedLine = line
     .split(ANSI_CSI_PREFIX)
@@ -411,6 +465,9 @@ export function shouldSuppressVitestStderrLine(line) {
   return SUPPRESSED_VITEST_STDERR_PATTERNS.some((pattern) => normalizedLine.includes(pattern));
 }
 
+/**
+ * Detects pnpm exec node invocations so the wrapper can spawn Node directly.
+ */
 export function resolveDirectNodeVitestArgs(pnpmArgs) {
   return pnpmArgs[0] === "exec" && pnpmArgs[1] === "node" ? pnpmArgs.slice(2) : null;
 }
@@ -446,6 +503,29 @@ function isExplicitTestFileArg(arg) {
   return EXPLICIT_TEST_FILE_RE.test(arg) && isExplicitFileTargetArg(arg);
 }
 
+function isDelegableBroadProjectRouterTarget(arg, cwd) {
+  const relative = toRepoRelativeArg(arg, cwd).replace(/\/+$/u, "");
+  return (
+    relative === "test/scripts" ||
+    relative === "test/scripts/*.test.ts" ||
+    relative === "test/scripts/**/*.test.ts"
+  );
+}
+
+function isExplicitProjectRouterTargetArg(arg, cwd = process.cwd(), fsImpl = fs) {
+  if (!isPathLikeExplicitFileArg(arg)) {
+    return false;
+  }
+  if (GLOB_PATTERN_CHARS_RE.test(arg)) {
+    return isDelegableBroadProjectRouterTarget(arg, cwd);
+  }
+  if (isExplicitFileTargetArg(arg)) {
+    return true;
+  }
+  const filePath = path.isAbsolute(arg) ? arg : path.resolve(cwd, arg);
+  return fsImpl.existsSync(filePath) && isDelegableBroadProjectRouterTarget(arg, cwd);
+}
+
 function collectExplicitFileTargetArgs(argv, predicate = isExplicitFileTargetArg) {
   const files = [];
   for (let index = 0; index < argv.length; index += 1) {
@@ -467,10 +547,19 @@ function collectExplicitFileTargetArgs(argv, predicate = isExplicitFileTargetArg
   return files;
 }
 
+function collectExplicitProjectRouterTargetArgs(argv, cwd = process.cwd(), fsImpl = fs) {
+  return collectExplicitFileTargetArgs(argv, (arg) =>
+    isExplicitProjectRouterTargetArg(arg, cwd, fsImpl),
+  );
+}
+
 function collectExplicitTestFileArgs(argv) {
   return collectExplicitFileTargetArgs(argv, isExplicitTestFileArg);
 }
 
+/**
+ * Forces explicit test-file targets to fail when Vitest finds no matching tests.
+ */
 export function resolveExplicitTestFileNoPassArgs(argv) {
   if (collectExplicitTestFileArgs(argv).length === 0) {
     return argv;
@@ -582,7 +671,10 @@ function hasNonRunVitestSubcommand(argv) {
   return false;
 }
 
-export function resolveTestProjectsDelegationArgs(argv) {
+/**
+ * Delegates explicit path runs to the repo test-projects runner.
+ */
+export function resolveTestProjectsDelegationArgs(argv, cwd = process.cwd()) {
   if (
     hasExplicitVitestConfigArg(argv) ||
     hasAlternateVitestRootArg(argv) ||
@@ -591,13 +683,16 @@ export function resolveTestProjectsDelegationArgs(argv) {
     hasNonRunVitestSubcommand(argv) ||
     hasExplicitDisabledRunFlag(argv) ||
     hasSeparateVitestOptionValueArg(argv) ||
-    collectExplicitFileTargetArgs(argv).length === 0
+    collectExplicitProjectRouterTargetArgs(argv, cwd).length === 0
   ) {
     return null;
   }
   return stripRunSubcommand(argv);
 }
 
+/**
+ * Lists explicit test file targets missing from the current checkout.
+ */
 export function resolveMissingExplicitTestFiles(argv, cwd = process.cwd(), fsImpl = fs) {
   if (hasExplicitVitestConfigArg(argv) || hasAlternateVitestRootArg(argv)) {
     return [];
@@ -628,6 +723,13 @@ function isToolingTestTarget(target) {
   );
 }
 
+function isToolingDockerTestTarget(target) {
+  return target === "test/scripts/docker-build-helper.test.ts";
+}
+
+/**
+ * Resolves config defaults and explicit-file handling for wrapper-inferred runs.
+ */
 export function resolveImplicitVitestArgs(argv, cwd = process.cwd()) {
   if (hasExplicitVitestConfigArg(argv)) {
     return argv;
@@ -635,19 +737,16 @@ export function resolveImplicitVitestArgs(argv, cwd = process.cwd()) {
   const testTargets = argv
     .filter((arg) => !arg.startsWith("-") && arg.endsWith(".test.ts"))
     .map((arg) => toRepoRelativeArg(arg, cwd));
+  if (testTargets.length > 0 && testTargets.every(isToolingDockerTestTarget)) {
+    return withImplicitVitestConfig(argv, TOOLING_DOCKER_VITEST_CONFIG);
+  }
   if (testTargets.length > 0 && testTargets.every(isToolingTestTarget)) {
     return withImplicitVitestConfig(argv, TOOLING_VITEST_CONFIG);
   }
-  if (testTargets.length === 0 || !testTargets.every(isUnitUiTestTarget)) {
-    if (
-      testTargets.length > 0 &&
-      testTargets.every((target) => isUiTestTarget(target) && !isUnitUiTestTarget(target))
-    ) {
-      return withImplicitVitestConfig(argv, UI_VITEST_CONFIG);
-    }
-    return argv;
+  if (testTargets.length > 0 && testTargets.every(isUiTestTarget)) {
+    return withImplicitVitestConfig(argv, UI_VITEST_CONFIG);
   }
-  return withImplicitVitestConfig(argv, UNIT_UI_VITEST_CONFIG);
+  return argv;
 }
 
 function spawnVitestProcess({ pnpmArgs, spawnParams }) {
@@ -661,6 +760,9 @@ function spawnVitestProcess({ pnpmArgs, spawnParams }) {
   });
 }
 
+/**
+ * Installs the no-output watchdog for long-running Vitest children.
+ */
 export function installVitestNoOutputWatchdog(params) {
   const timeoutMs = params.timeoutMs;
   if (!timeoutMs || timeoutMs <= 0) {
@@ -683,6 +785,7 @@ export function installVitestNoOutputWatchdog(params) {
   let forceKillTimer = null;
   let heartbeatTimer = null;
   let silentForMs = 0;
+  let timedOut = false;
 
   const clearHeartbeatTimer = () => {
     if (heartbeatTimer !== null) {
@@ -734,6 +837,7 @@ export function installVitestNoOutputWatchdog(params) {
         return;
       }
       clearHeartbeatTimer();
+      timedOut = true;
       params.log?.(
         `[vitest] no output for ${timeoutMs}ms; terminating stalled Vitest process group${suffix}.`,
       );
@@ -754,6 +858,9 @@ export function installVitestNoOutputWatchdog(params) {
   };
 
   const handleActivity = () => {
+    if (timedOut) {
+      return;
+    }
     clearForceKillTimer();
     resetSilenceTimer();
   };
@@ -782,7 +889,10 @@ export function installVitestNoOutputWatchdog(params) {
   };
 }
 
-export function forwardVitestOutput(stream, target, shouldSuppressLine = () => false) {
+/**
+ * Forwards child output while optionally suppressing complete stderr lines.
+ */
+function forwardVitestOutput(stream, target, shouldSuppressLine = () => false) {
   if (!stream) {
     return;
   }
@@ -810,6 +920,9 @@ export function forwardVitestOutput(stream, target, shouldSuppressLine = () => f
   });
 }
 
+/**
+ * Spawns Vitest with output forwarding, watchdogs, and process-group cleanup.
+ */
 export function spawnWatchedVitestProcess({
   pnpmArgs,
   spawnParams,
@@ -817,11 +930,19 @@ export function spawnWatchedVitestProcess({
   label,
   onNoOutputTimeout,
 }) {
+  let forwardedSignal = null;
   const child = spawnVitestProcess({
     pnpmArgs,
     spawnParams,
   });
-  const teardownChildCleanup = installVitestProcessGroupCleanup({ child });
+  const teardownChildCleanup = installVitestProcessGroupCleanup({
+    child,
+    forceSignal: "SIGKILL",
+    forceSignalDelayMs: 100,
+    onSignal: (signal) => {
+      forwardedSignal ??= signal;
+    },
+  });
   const teardownNoOutputWatchdog = installVitestNoOutputWatchdog({
     streams: [child.stdout, child.stderr],
     timeoutMs: resolveVitestNoOutputTimeoutMs(env),
@@ -851,6 +972,7 @@ export function spawnWatchedVitestProcess({
 
   return {
     child,
+    getForwardedSignal: () => forwardedSignal,
     teardown: () => {
       teardownChildCleanup();
       teardownNoOutputWatchdog();
@@ -858,10 +980,16 @@ export function spawnWatchedVitestProcess({
   };
 }
 
+/**
+ * Builds env for the delegated test-projects runner.
+ */
 export function resolveTestProjectsRunnerEnv(env) {
   return resolveVitestSpawnEnv(env);
 }
 
+/**
+ * Builds spawn options for the delegated test-projects runner.
+ */
 export function resolveTestProjectsRunnerSpawnParams(env, platform = process.platform) {
   return {
     env: resolveTestProjectsRunnerEnv(env),
@@ -870,14 +998,44 @@ export function resolveTestProjectsRunnerSpawnParams(env, platform = process.pla
   };
 }
 
-function spawnTestProjectsRunner(argv, env) {
-  const child = spawn(process.execPath, [testProjectsRunnerPath, ...argv], {
+function spawnTestProjectsRunner(argv, env, options = {}) {
+  let forwardedSignal = null;
+  const child = spawn(process.execPath, [options.runnerPath ?? testProjectsRunnerPath, ...argv], {
     ...resolveTestProjectsRunnerSpawnParams(env),
   });
   const teardown = installVitestProcessGroupCleanup({
     child,
+    forceSignal: "SIGKILL",
+    forceSignalDelayMs: 100,
+    onSignal: (signal) => {
+      forwardedSignal ??= signal;
+    },
   });
-  return { child, teardown };
+  return { child, getForwardedSignal: () => forwardedSignal, teardown };
+}
+
+export function runTestProjectsDelegation(argv, env, options = {}) {
+  const { child, getForwardedSignal, teardown } = spawnTestProjectsRunner(argv, env, options);
+  child.on("exit", (code, signal) => {
+    teardown();
+    const forwardedSignal = getForwardedSignal();
+    if (forwardedSignal) {
+      forceKillVitestProcessGroup(child);
+      process.kill(process.pid, forwardedSignal);
+      return;
+    }
+    if (signal) {
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 1);
+  });
+  child.on("error", (error) => {
+    teardown();
+    console.error(error);
+    process.exit(1);
+  });
+  return child;
 }
 
 function main(argv = process.argv.slice(2), env = process.env) {
@@ -899,20 +1057,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
 
   const delegatedArgs = resolveTestProjectsDelegationArgs(argv);
   if (delegatedArgs) {
-    const { child, teardown } = spawnTestProjectsRunner(delegatedArgs, env);
-    child.on("exit", (code, signal) => {
-      teardown();
-      if (signal) {
-        process.kill(process.pid, signal);
-        return;
-      }
-      process.exit(code ?? 1);
-    });
-    child.on("error", (error) => {
-      teardown();
-      console.error(error);
-      process.exit(1);
-    });
+    runTestProjectsDelegation(delegatedArgs, env);
     return;
   }
 
@@ -930,7 +1075,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
     throw error;
   }
 
-  const { child, teardown } = spawnWatchedVitestProcess({
+  const { child, getForwardedSignal, teardown } = spawnWatchedVitestProcess({
     pnpmArgs: ["exec", "node", ...resolveVitestNodeArgs(env), vitestCliEntry, ...guardedVitestArgs],
     spawnParams: resolveVitestSpawnParams(spawnEnv),
     env: spawnEnv,
@@ -939,6 +1084,12 @@ function main(argv = process.argv.slice(2), env = process.env) {
 
   child.on("exit", (code, signal) => {
     teardown();
+    const forwardedSignal = getForwardedSignal();
+    if (forwardedSignal) {
+      forceKillVitestProcessGroup(child);
+      process.kill(process.pid, forwardedSignal);
+      return;
+    }
     if (signal) {
       process.kill(process.pid, signal);
       return;

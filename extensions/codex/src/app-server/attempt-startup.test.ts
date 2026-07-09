@@ -1,12 +1,17 @@
+// Codex tests cover attempt startup plugin behavior.
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type {
   CodexBundleMcpThreadConfig,
   EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startCodexAttemptThread } from "./attempt-startup.js";
-import { defaultLeasedCodexAppServerClientFactory } from "./client-factory.js";
 import { CodexAppServerClient } from "./client.js";
 import { type CodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./config.js";
+import { testCodexAppServerBindingStore } from "./session-binding.test-helpers.js";
 import {
   clearSharedCodexAppServerClient,
   getLeasedSharedCodexAppServerClient,
@@ -16,14 +21,35 @@ import { createClientHarness, createCodexTestModel } from "./test-support.js";
 
 type ClientHarness = ReturnType<typeof createClientHarness>;
 
-function createAttemptParams(): EmbeddedRunAttemptParams {
+type AttemptPaths = {
+  agentDir: string;
+  cwd: string;
+  sessionFile: string;
+  workspaceDir: string;
+};
+
+const tempRoots = new Set<string>();
+
+function createAttemptPaths(): AttemptPaths {
+  const root = path.join(os.tmpdir(), `openclaw-codex-attempt-startup-${randomUUID()}`);
+  tempRoots.add(root);
+  return {
+    agentDir: path.join(root, "agent"),
+    cwd: path.join(root, "workspace"),
+    sessionFile: path.join(root, "session.jsonl"),
+    workspaceDir: path.join(root, "workspace"),
+  };
+}
+
+function createAttemptParams(paths: AttemptPaths): EmbeddedRunAttemptParams {
   return {
     prompt: "hello",
     sessionId: "session-1",
     sessionKey: "agent:main:session-1",
-    sessionFile: "/tmp/session.jsonl",
-    effectiveCwd: "/tmp",
-    workspaceDir: "/tmp",
+    agentDir: paths.agentDir,
+    sessionFile: paths.sessionFile,
+    effectiveCwd: paths.cwd,
+    workspaceDir: paths.workspaceDir,
     runId: "run-1",
     provider: "codex",
     modelId: "gpt-5.4-codex",
@@ -63,35 +89,40 @@ function startThreadWithHarness(
       harness: ClientHarness,
     ) => Parameters<typeof startCodexAttemptThread>[0]["attemptClientFactory"];
     harness?: ClientHarness;
+    paths?: AttemptPaths;
     skipStartSpy?: boolean;
   },
 ) {
   const harness = overrides?.harness ?? createClientHarness();
+  const paths = overrides?.paths ?? createAttemptPaths();
   if (!overrides?.skipStartSpy) {
     vi.spyOn(CodexAppServerClient, "start").mockReturnValue(harness.client);
   }
   const effectivePluginConfig = overrides?.pluginConfig ?? pluginConfig;
 
   const run = startCodexAttemptThread({
+    bindingStore: testCodexAppServerBindingStore,
     attemptClientFactory:
-      overrides?.attemptClientFactory?.(harness) ?? defaultLeasedCodexAppServerClientFactory,
+      overrides?.attemptClientFactory?.(harness) ?? getLeasedSharedCodexAppServerClient,
     appServer: resolveCodexAppServerRuntimeOptions({ pluginConfig: effectivePluginConfig }),
     pluginConfig: effectivePluginConfig,
     computerUseConfig: effectivePluginConfig.computerUse ?? { enabled: false },
     startupAuthProfileId: undefined,
     startupAuthAccountCacheKey: undefined,
     startupEnvApiKeyCacheKey: undefined,
-    agentDir: "/tmp/agent",
+    agentDir: paths.agentDir,
     config: undefined,
-    buildAttemptParams: createAttemptParams,
+    buildAttemptParams: () => createAttemptParams(paths),
     sessionAgentId: "agent-1",
-    effectiveWorkspace: "/tmp",
-    effectiveCwd: "/tmp",
+    effectiveWorkspace: paths.workspaceDir,
+    effectiveCwd: paths.cwd,
     dynamicTools: [],
+    webSearchAllowed: false,
     developerInstructions: undefined,
     finalConfigPatch: undefined,
     bundleMcpThreadConfig,
     nativeToolSurfaceEnabled: true,
+    nativeProviderWebSearchSupport: "supported",
     sandboxExecServerEnabled: false,
     sandbox: null,
     contextEngineProjection: undefined,
@@ -110,7 +141,7 @@ async function answerInitialize(harness: ClientHarness): Promise<void> {
     timeout: HARNESS_REQUEST_TIMEOUT_MS,
   });
   const initialize = JSON.parse(harness.writes[0] ?? "{}") as { id?: number };
-  harness.send({ id: initialize.id, result: { userAgent: "openclaw/0.125.0 (macOS; test)" } });
+  harness.send({ id: initialize.id, result: { userAgent: "openclaw/0.143.0 (macOS; test)" } });
 }
 
 async function waitForRequest(
@@ -143,11 +174,15 @@ describe("startCodexAttemptThread", () => {
     clearSharedCodexAppServerClient();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
     clearSharedCodexAppServerClient();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    for (const root of tempRoots) {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+    tempRoots.clear();
   });
 
   it("clears the shared app-server when top-level thread startup fails with an app error", async () => {
@@ -171,16 +206,18 @@ describe("startCodexAttemptThread", () => {
       .mockReturnValueOnce(retained.client)
       .mockReturnValueOnce(replacement.client);
     const appServer = resolveCodexAppServerRuntimeOptions({ pluginConfig });
+    const paths = createAttemptPaths();
 
     const retainedLease = getLeasedSharedCodexAppServerClient({
       startOptions: appServer.start,
-      agentDir: "/tmp/agent",
+      agentDir: paths.agentDir,
     });
     await answerInitialize(retained);
     await expect(retainedLease).resolves.toBe(retained.client);
 
     const { run } = startThreadWithHarness(5_000, new AbortController().signal, {
       harness: retained,
+      paths,
       skipStartSpy: true,
     });
     const threadStart = await waitForThreadStart(retained);
@@ -197,7 +234,7 @@ describe("startCodexAttemptThread", () => {
 
     const replacementLease = getLeasedSharedCodexAppServerClient({
       startOptions: appServer.start,
-      agentDir: "/tmp/agent",
+      agentDir: paths.agentDir,
     });
     await answerInitialize(replacement);
     await expect(replacementLease).resolves.toBe(replacement.client);
@@ -206,7 +243,7 @@ describe("startCodexAttemptThread", () => {
   });
 
   it("clears the shared app-server when startup abandons an in-flight thread request", async () => {
-    const { harness, run } = startThreadWithHarness(2_000);
+    const { harness, run } = startThreadWithHarness(500);
     const runError = run.then(
       () => undefined,
       (error: unknown) => error,
@@ -217,7 +254,7 @@ describe("startCodexAttemptThread", () => {
     const error = await runError;
     await vi.waitFor(() => expect(harness.stdinDestroyed).toBe(true), {
       interval: 1,
-      timeout: 2_000,
+      timeout: 1_000,
     });
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe("codex app-server startup timed out");
@@ -228,16 +265,18 @@ describe("startCodexAttemptThread", () => {
     const retained = createClientHarness();
     vi.spyOn(CodexAppServerClient, "start").mockReturnValue(retained.client);
     const appServer = resolveCodexAppServerRuntimeOptions({ pluginConfig });
+    const paths = createAttemptPaths();
 
     const retainedLease = getLeasedSharedCodexAppServerClient({
       startOptions: appServer.start,
-      agentDir: "/tmp/agent",
+      agentDir: paths.agentDir,
     });
     await answerInitialize(retained);
     await expect(retainedLease).resolves.toBe(retained.client);
 
     const { run } = startThreadWithHarness(100, new AbortController().signal, {
       harness: retained,
+      paths,
       skipStartSpy: true,
     });
     const rejected = expect(run).rejects.toThrow("codex app-server startup timed out");
@@ -252,7 +291,7 @@ describe("startCodexAttemptThread", () => {
   });
 
   it("closes the shared app-server when startup times out during initialize", async () => {
-    const { harness, run } = startThreadWithHarness(2_000);
+    const { harness, run } = startThreadWithHarness(500);
     const runError = run.then(
       () => undefined,
       (error: unknown) => error,
@@ -266,7 +305,7 @@ describe("startCodexAttemptThread", () => {
     expect((error as Error).message).toBe("codex app-server startup timed out");
     await vi.waitFor(() => expect(harness.stdinDestroyed).toBe(true), {
       interval: 1,
-      timeout: 2_000,
+      timeout: 1_000,
     });
     expect(
       readHarnessMessages(harness.writes).some((write) => write.method === "thread/start"),
@@ -285,19 +324,18 @@ describe("startCodexAttemptThread", () => {
       resolveFactoryDone = resolve;
     });
     const { harness, run } = startThreadWithHarness(100, new AbortController().signal, {
-      attemptClientFactory:
-        (factoryHarness) => async (_startOptions, _authProfileId, _agentDir, _config, options) => {
-          try {
-            observedFactoryOptions = options;
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, 250);
-            });
-            options?.onStartedClient?.(factoryHarness.client);
-            return factoryHarness.client;
-          } finally {
-            resolveFactoryDone();
-          }
-        },
+      attemptClientFactory: (factoryHarness) => async (options) => {
+        try {
+          observedFactoryOptions = options;
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 250);
+          });
+          options?.onStartedClient?.(factoryHarness.client);
+          return factoryHarness.client;
+        } finally {
+          resolveFactoryDone();
+        }
+      },
     });
     const rejected = expect(run).rejects.toThrow("codex app-server startup timed out");
 

@@ -1,12 +1,13 @@
+/** Node-host command dispatcher for system commands, approvals, env policy, and plugin commands. */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { GatewayClient } from "../gateway/client.js";
 import {
   analyzeArgvCommand,
-  analyzeShellCommand,
   ensureExecApprovals,
   mergeExecApprovalsSocketDefaults,
   normalizeExecApprovals,
@@ -18,6 +19,7 @@ import {
   type ExecApprovalsResolved,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
+import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import {
   requestExecHostViaSocket,
   type ExecHostRequest,
@@ -52,6 +54,7 @@ import { invokeRegisteredNodeHostCommand } from "./plugin-node-host.js";
 
 const OUTPUT_CAP = 200_000;
 const OUTPUT_EVENT_TAIL = 20_000;
+const STREAM_ERROR_KILL_GRACE_MS = 1_000;
 const DEFAULT_NODE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 const execHostEnforced =
@@ -134,7 +137,7 @@ function buildSystemRunPrepareCoverageEnv(params: {
   };
 }
 
-function buildSystemRunAllowAlwaysCoverage(params: {
+async function buildSystemRunAllowAlwaysCoverage(params: {
   argv: string[];
   rawCommand?: string | null;
   cwd: string | null | undefined;
@@ -147,22 +150,30 @@ function buildSystemRunAllowAlwaysCoverage(params: {
     if (!shellWrapper.command) {
       return { complete: false, patterns: [] };
     }
-    const analysis = analyzeShellCommand({
+    const authorizationPlan = await planShellAuthorization({
       command: shellWrapper.command,
       cwd,
       env: params.env,
       platform: process.platform,
     });
-    if (!analysis.ok) {
+    if (!authorizationPlan.ok) {
       return { complete: false, patterns: [] };
     }
-    return resolveAllowAlwaysPatternCoverage({
-      segments: analysis.segments,
+    const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
+    const reusableSegments = candidates
+      .filter((candidate) => candidate.allowAlways)
+      .map((candidate) => candidate.sourceSegment);
+    const coverage = resolveAllowAlwaysPatternCoverage({
+      segments: reusableSegments,
       cwd,
       env: params.env,
       platform: process.platform,
       strictInlineEval: params.strictInlineEval,
     });
+    return {
+      ...coverage,
+      complete: coverage.complete && reusableSegments.length === candidates.length,
+    };
   }
   const analysis = analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
   if (!analysis.ok) {
@@ -212,6 +223,7 @@ function resolveExecAsk(value?: string): ExecAsk {
   return value === "off" || value === "on-miss" || value === "always" ? value : "on-miss";
 }
 
+/** Builds a sanitized execution environment with controlled PATH and approved overrides. */
 export function sanitizeEnv(overrides?: Record<string, string> | null): Record<string, string> {
   return sanitizeHostExecEnv({ overrides, blockPathOverrides: true });
 }
@@ -220,7 +232,7 @@ function truncateOutput(raw: string, maxChars: number): { text: string; truncate
   if (raw.length <= maxChars) {
     return { text: raw, truncated: false };
   }
-  return { text: `... (truncated) ${raw.slice(raw.length - maxChars)}`, truncated: true };
+  return { text: `... (truncated) ${sliceUtf16Safe(raw, raw.length - maxChars)}`, truncated: true };
 }
 
 export function decodeCapturedOutputBuffer(params: {
@@ -258,6 +270,39 @@ function requireExecApprovalsBaseHash(
   }
 }
 
+// libuv reports a failed pre-exec `chdir(cwd)` as `spawn <argv0> ENOENT`, which
+// blames the shell/command instead of the missing working directory (#85202).
+// When the spawn cwd is set but is not a usable directory, name the real cause.
+// Diagnostic only: the run still fails closed — the cwd is never dropped to fall
+// back to the node's default directory.
+function clarifyNodeExecCwdSpawnError(
+  error: NodeJS.ErrnoException,
+  cwd: string | undefined,
+): string {
+  const message = error.message;
+  if (!cwd || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) {
+    return message;
+  }
+  let reason: "does not exist" | "is not a directory";
+  try {
+    const stats = fs.statSync(cwd);
+    // An existing directory means the cwd is fine and the ENOENT is about the
+    // executable itself; leave the original message untouched.
+    if (stats.isDirectory()) {
+      return message;
+    }
+    reason = "is not a directory";
+  } catch (statError) {
+    const statCode = (statError as NodeJS.ErrnoException).code;
+    if (statCode !== "ENOENT" && statCode !== "ENOTDIR") {
+      return message;
+    }
+    reason =
+      statCode === "ENOTDIR" || error.code === "ENOTDIR" ? "is not a directory" : "does not exist";
+  }
+  return `node exec working directory ${reason} on the node host: ${cwd} (os reported: ${message})`;
+}
+
 async function runCommand(
   argv: string[],
   cwd: string | undefined,
@@ -273,12 +318,29 @@ async function runCommand(
     let settled = false;
     const windowsEncoding = resolveWindowsConsoleEncoding();
 
-    const child = spawn(argv[0], argv.slice(1), {
-      cwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    // A cwd that exists but is not a directory makes `spawn` throw ENOTDIR
+    // synchronously instead of emitting `error`. Keep that failure inside the
+    // node result because runner.ts intentionally dispatches invokes with `void`.
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(argv[0], argv.slice(1), {
+        cwd,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (err) {
+      resolve({
+        exitCode: undefined,
+        timedOut: false,
+        success: false,
+        stdout: "",
+        stderr: "",
+        error: clarifyNodeExecCwdSpawnError(err as NodeJS.ErrnoException, cwd),
+        truncated: false,
+      });
+      return;
+    }
 
     const onChunk = (chunk: Buffer, target: "stdout" | "stderr") => {
       if (outputLen >= OUTPUT_CAP) {
@@ -302,6 +364,8 @@ async function runCommand(
     child.stderr?.on("data", (chunk) => onChunk(chunk as Buffer, "stderr"));
 
     let timer: NodeJS.Timeout | undefined;
+    let streamError: Error | undefined;
+    let streamKillTimer: NodeJS.Timeout | undefined;
     if (timeoutMs && timeoutMs > 0) {
       timer = setTimeout(() => {
         timedOut = true;
@@ -320,6 +384,9 @@ async function runCommand(
       settled = true;
       if (timer) {
         clearTimeout(timer);
+      }
+      if (streamKillTimer) {
+        clearTimeout(streamKillTimer);
       }
       const stdout = decodeCapturedOutputBuffer({
         buffer: Buffer.concat(stdoutChunks),
@@ -340,11 +407,37 @@ async function runCommand(
       });
     };
 
+    const onStreamError = (err: Error) => {
+      if (settled || streamError) {
+        return;
+      }
+      streamError = err;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      // A reported system.run completion must not outlive its command. Escalate
+      // a pipe-failure shutdown, then let the child exit settle the result.
+      streamKillTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, STREAM_ERROR_KILL_GRACE_MS);
+      streamKillTimer.unref?.();
+    };
+
+    child.stdout?.on("error", onStreamError);
+    child.stderr?.on("error", onStreamError);
     child.on("error", (err) => {
-      finalize(undefined, err.message);
+      if (!streamError) {
+        finalize(undefined, clarifyNodeExecCwdSpawnError(err, cwd));
+      }
     });
     child.on("exit", (code) => {
-      finalize(code === null ? undefined : code, null);
+      finalize(code === null ? undefined : code, streamError?.message ?? null);
     });
   });
 }
@@ -365,7 +458,14 @@ function resolveExecutable(bin: string, env?: Record<string, string>) {
   }
   const extensions =
     process.platform === "win32"
-      ? (process.env.PATHEXT ?? process.env.PathExt ?? ".EXE;.CMD;.BAT;.COM")
+      ? (
+          env?.PATHEXT ??
+          env?.PathExt ??
+          env?.Pathext ??
+          process.env.PATHEXT ??
+          process.env.PathExt ??
+          ".EXE;.CMD;.BAT;.COM"
+        )
           .split(";")
           .map((ext) => normalizeLowercaseStringOrEmpty(ext))
       : [""];
@@ -483,6 +583,7 @@ async function sendInvalidRequestResult(
   await sendErrorResult(client, frame, "INVALID_REQUEST", String(err));
 }
 
+/** Handles one node-host command invocation payload and returns serialized results. */
 export async function handleInvoke(
   frame: NodeInvokeRequestPayload,
   client: GatewayClient,
@@ -592,7 +693,7 @@ export async function handleInvoke(
           security: execPolicy.security,
           ask: execPolicy.ask,
         },
-        allowAlwaysCoverage: buildSystemRunAllowAlwaysCoverage({
+        allowAlwaysCoverage: await buildSystemRunAllowAlwaysCoverage({
           argv: prepared.plan.argv,
           rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
           cwd: prepared.plan.cwd,
@@ -764,3 +865,9 @@ async function sendNodeEvent(client: GatewayClient, event: string, payload: unkn
     // ignore: node events are best-effort
   }
 }
+
+export const testing = {
+  STREAM_ERROR_KILL_GRACE_MS,
+  clarifyNodeExecCwdSpawnError,
+  runCommand,
+} as const;

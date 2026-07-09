@@ -1,3 +1,4 @@
+// Tool Call Repair module implements payload behavior.
 import {
   consumeLineBreak,
   END_TOOL_REQUEST,
@@ -10,20 +11,43 @@ import {
   skipWhitespace,
 } from "./grammar.js";
 
+/** Parsed standalone plain-text tool call block with source offsets for repair. */
 export type PlainTextToolCallBlock = {
+  /** Parsed JSON arguments object. */
   arguments: Record<string, unknown>;
+  /** Exclusive end offset of the parsed block. */
   end: number;
+  /** Tool name parsed from bracket, Harmony, or XML-ish syntax. */
   name: string;
+  /** Original text slice that produced this block. */
   raw: string;
+  /** Inclusive start offset of the parsed block. */
   start: number;
 };
 
+/** Parser limits and allowlist options for plain-text tool-call repair. */
 export type PlainTextToolCallParseOptions = {
+  /** Optional allowlist of tool names that may be repaired. */
   allowedToolNames?: Iterable<string>;
+  /** Maximum serialized payload size accepted for one repaired call. */
   maxPayloadBytes?: number;
 };
 
 const DEFAULT_MAX_PLAIN_TEXT_TOOL_PAYLOAD_BYTES = 256_000;
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLengthWithinLimit(
+  text: string,
+  start: number,
+  end: number,
+  maxBytes: number,
+): number | null {
+  if (end - start > maxBytes) {
+    return null;
+  }
+  const byteLength = utf8Encoder.encode(text.slice(start, end)).byteLength;
+  return byteLength <= maxBytes ? byteLength : null;
+}
 
 type PlainTextToolCallOpening = {
   allowsOptionalXmlishClose?: boolean;
@@ -130,7 +154,7 @@ function consumeJsonObject(
     return null;
   }
   const end = findJsonObjectEnd(text, cursor, maxPayloadBytes);
-  if (end === null) {
+  if (end === null || utf8ByteLengthWithinLimit(text, cursor, end, maxPayloadBytes) === null) {
     return null;
   }
   const rawJson = text.slice(cursor, end);
@@ -237,15 +261,17 @@ function consumeXmlishParameterBlock(
   text: string,
   start: number,
   maxPayloadBytes: number,
-): { end: number; name: string; value: string } | null {
+): { byteLength: number; end: number; name: string; value: string } | null {
   const bounds = findXmlishParameterBlock(text, start);
   if (!bounds) {
     return null;
   }
-  if (bounds.end - bounds.start > maxPayloadBytes) {
+  const byteLength = utf8ByteLengthWithinLimit(text, start, bounds.end, maxPayloadBytes);
+  if (byteLength === null) {
     return null;
   }
   return {
+    byteLength,
     end: bounds.end,
     name: bounds.name,
     value: extractXmlishParameterValue(text, bounds.payloadStart, bounds.closeStart),
@@ -281,19 +307,9 @@ function consumeOptionalXmlishFunctionClose(text: string, start: number): number
   return consumeXmlishFunctionClose(text, start) ?? start;
 }
 
-function parseXmlishPlainTextToolCallBlockEndAt(
-  text: string,
-  start: number,
-  options?: PlainTextToolCallParseOptions,
-): number | null {
+function parseXmlishPlainTextToolCallBlockEndAt(text: string, start: number): number | null {
   const opening = parseXmlishOpening(text, start);
   if (!opening) {
-    return null;
-  }
-  const allowedToolNames = options?.allowedToolNames
-    ? new Set(options.allowedToolNames)
-    : undefined;
-  if (allowedToolNames && !allowedToolNames.has(opening.name)) {
     return null;
   }
 
@@ -339,12 +355,14 @@ function parseXmlishPlainTextToolCallBlockAt(
   const args: Record<string, unknown> = {};
   let cursor = opening.end;
   let parameterCount = 0;
+  let payloadBytes = 0;
   while (true) {
     const parameter = consumeXmlishParameterBlock(text, cursor, maxPayloadBytes);
     if (!parameter) {
       break;
     }
-    if (parameter.end - opening.end > maxPayloadBytes) {
+    payloadBytes += parameter.byteLength;
+    if (payloadBytes > maxPayloadBytes) {
       return null;
     }
     args[parameter.name] = parameter.value;
@@ -389,6 +407,7 @@ export function parseStandalonePlainTextToolCallBlocks(
   return blocks.length > 0 ? blocks : null;
 }
 
+/** Removes full-line standalone plain-text tool-call blocks from user-visible text. */
 export function stripPlainTextToolCallBlocks(text: string): string {
   if (
     !text ||

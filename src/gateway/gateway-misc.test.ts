@@ -1,3 +1,5 @@
+// Gateway miscellaneous tests cover shared utility edges around control UI,
+// diagnostics, proxy state, node command policy, and server helper behavior.
 import * as fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as os from "node:os";
@@ -435,6 +437,19 @@ describe("gateway broadcaster", () => {
     expectSentEvents(readSocket, expectedEvents);
     expectSentEvents(writeSocket, expectedEvents);
     expectSentEvents(adminSocket, expectedEvents);
+  });
+
+  it("requires operator.read for task ledger broadcast events", () => {
+    const { pairingSocket, nodeSocket, readSocket, writeSocket, adminSocket, broadcast } =
+      makeScopedBroadcastContext();
+
+    broadcast("task", { action: "deleted", taskId: "task-1" });
+
+    expect(pairingSocket.send).not.toHaveBeenCalled();
+    expect(nodeSocket.send).not.toHaveBeenCalled();
+    expectSentEvents(readSocket, ["task"]);
+    expectSentEvents(writeSocket, ["task"]);
+    expectSentEvents(adminSocket, ["task"]);
   });
 
   it("allows plugin.* broadcast events for operator.write and operator.admin", () => {

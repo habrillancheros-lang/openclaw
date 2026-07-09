@@ -1,14 +1,38 @@
+// Assertions for npm onboard channel-agent E2E scenarios.
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   assertAgentReplyContainsMarker,
   assertOpenAiRequestLogUsed,
 } from "../agent-turn-output.mjs";
-import { applyMockOpenAiModelConfig } from "../fixtures/mock-openai-config.mjs";
+import { assertOpenAiEnvAuthProfileStore } from "../auth-profile-store-assertions.mjs";
+import { readPositiveIntEnv } from "../env-limits.mjs";
+import {
+  applyMockOpenAiModelConfig,
+  parseMockOpenAiPort,
+} from "../fixtures/mock-openai-config.mjs";
+import { readTextFileBounded, readTextFileTail } from "../text-file-utils.mjs";
 
 const command = process.argv[2];
-const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const ERROR_DETAIL_TAIL_BYTES = 16 * 1024;
+const JSON_ARTIFACT_MAX_BYTES = readPositiveIntEnv(
+  "OPENCLAW_NPM_ONBOARD_JSON_ARTIFACT_MAX_BYTES",
+  1024 * 1024,
+);
+const STATUS_TEXT_MAX_BYTES = readPositiveIntEnv(
+  "OPENCLAW_NPM_ONBOARD_STATUS_TEXT_MAX_BYTES",
+  1024 * 1024,
+);
 const ansiEscapePattern = new RegExp(String.raw`\u001b\[[0-?]*[ -/]*[@-~]`, "g");
+
+function readJson(file) {
+  return JSON.parse(
+    readTextFileBounded(file, "JSON artifact", JSON_ARTIFACT_MAX_BYTES, {
+      tailBytes: ERROR_DETAIL_TAIL_BYTES,
+    }),
+  );
+}
 
 function stripAnsi(text) {
   return text.replace(ansiEscapePattern, "");
@@ -28,7 +52,11 @@ const statusSectionTitles = new Set([
 ]);
 
 function normalizedStatusHeading(line) {
-  return stripAnsi(line).trim().replace(/^#+\s*/, "").trim().toLowerCase();
+  return stripAnsi(line)
+    .trim()
+    .replace(/^#+\s*/, "")
+    .trim()
+    .toLowerCase();
 }
 
 function extractStatusSection(text, title) {
@@ -49,12 +77,30 @@ function extractStatusSection(text, title) {
   return stripAnsi(section.join("\n"));
 }
 
+function readAuthProfileStoreText(agentDir) {
+  const dbPath = path.join(agentDir, "openclaw-agent.sqlite");
+  if (!fs.existsSync(dbPath)) {
+    return "";
+  }
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const row = db
+      .prepare("SELECT store_json FROM auth_profile_store WHERE store_key = ?")
+      .get("primary");
+    return typeof row?.store_json === "string" ? row.store_json : "";
+  } catch {
+    return "";
+  } finally {
+    db?.close();
+  }
+}
+
 function assertOnboardState() {
   const home = process.argv[3];
   const stateDir = path.join(home, ".openclaw");
   const configPath = path.join(stateDir, "openclaw.json");
   const agentDir = path.join(stateDir, "agents", "main", "agent");
-  const authPath = path.join(agentDir, "auth-profiles.json");
 
   if (!fs.existsSync(configPath)) {
     throw new Error("onboard did not write openclaw.json");
@@ -62,20 +108,19 @@ function assertOnboardState() {
   if (!fs.existsSync(agentDir)) {
     throw new Error("onboard did not create main agent dir");
   }
-  if (!fs.existsSync(authPath)) {
-    throw new Error("onboard did not create auth-profiles.json");
+  const authStoreText = readAuthProfileStoreText(agentDir);
+  if (!authStoreText) {
+    throw new Error("onboard did not persist auth profile store");
   }
-  const authRaw = fs.readFileSync(authPath, "utf8");
-  if (!authRaw.includes("OPENAI_API_KEY")) {
-    throw new Error("auth profile did not persist OPENAI_API_KEY env ref");
-  }
-  if (authRaw.includes("sk-openclaw-npm-onboard-e2e")) {
-    throw new Error("auth profile persisted the raw OpenAI test key");
-  }
+  assertOpenAiEnvAuthProfileStore(authStoreText, {
+    envRefMessage: "auth profile did not persist OPENAI_API_KEY env ref",
+    rawKeyMessage: "auth profile persisted the raw OpenAI test key",
+    rawKeyNeedle: "sk-openclaw-npm-onboard-e2e",
+  });
 }
 
 function configureMockModel() {
-  const mockPort = Number(process.argv[3]);
+  const mockPort = parseMockOpenAiPort(process.argv[3]);
   const configPath = path.join(process.env.HOME, ".openclaw", "openclaw.json");
   const cfg = readJson(configPath);
   applyMockOpenAiModelConfig(cfg, { mockPort });
@@ -83,7 +128,7 @@ function configureMockModel() {
 }
 
 function assertMockModelConfig() {
-  const mockPort = Number(process.argv[3]);
+  const mockPort = parseMockOpenAiPort(process.argv[3]);
   const expectedModelRef = "openai/gpt-5.5";
   const expectedBaseUrl = `http://127.0.0.1:${mockPort}/v1`;
   const configPath = path.join(process.env.HOME, ".openclaw", "openclaw.json");
@@ -174,6 +219,13 @@ function assertStatusSurfaces() {
   const channelsStatusPath = process.argv[4];
   const statusTextPath = process.argv[5];
   const channelsStatus = readJson(channelsStatusPath);
+  const statusText = readTextFileBounded(
+    statusTextPath,
+    "plain status output",
+    STATUS_TEXT_MAX_BYTES,
+    { tailBytes: ERROR_DETAIL_TAIL_BYTES },
+  );
+  const statusTail = readTextFileTail(statusTextPath, ERROR_DETAIL_TAIL_BYTES);
   const configuredChannels = Array.isArray(channelsStatus.configuredChannels)
     ? channelsStatus.configuredChannels
     : [];
@@ -182,17 +234,20 @@ function assertStatusSurfaces() {
       `channels status did not list configured channel ${channel}. Payload: ${JSON.stringify(channelsStatus)}`,
     );
   }
-  const statusText = fs.readFileSync(statusTextPath, "utf8");
   if (!/channels/i.test(statusText)) {
-    throw new Error(`plain status output did not render a Channels section. Output: ${statusText}`);
+    throw new Error(
+      `plain status output did not render a Channels section. Output tail: ${statusTail}`,
+    );
   }
   const channelsSection = extractStatusSection(statusText, "channels");
   if (!channelsSection) {
-    throw new Error(`plain status output did not render a Channels section. Output: ${statusText}`);
+    throw new Error(
+      `plain status output did not render a Channels section. Output tail: ${statusTail}`,
+    );
   }
   if (!channelsSection.toLowerCase().includes(channel.toLowerCase())) {
     throw new Error(
-      `plain status output did not mention ${channel} in the Channels section. Output: ${statusText}`,
+      `plain status output did not mention ${channel} in the Channels section. Output tail: ${statusTail}`,
     );
   }
 }

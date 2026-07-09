@@ -1,3 +1,5 @@
+// Gateway node registry.
+// Tracks connected node clients, invoke requests, broadcasts, and system.run approvals.
 import { randomUUID } from "node:crypto";
 import {
   addTimerTimeoutGraceMs,
@@ -9,6 +11,7 @@ import { logRejectedLargePayload } from "../logging/diagnostic-payload.js";
 import { MAX_BUFFERED_BYTES } from "./server-constants.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
+/** Connected node session advertised over Gateway websocket. */
 export type NodeSession = {
   nodeId: string;
   connId: string;
@@ -24,8 +27,10 @@ export type NodeSession = {
   modelIdentifier?: string;
   remoteIp?: string;
   declaredCaps: string[];
+  sessionCapsCeiling?: string[];
   caps: string[];
   declaredCommands: string[];
+  sessionCommandsCeiling?: string[];
   commands: string[];
   declaredPermissions?: Record<string, boolean>;
   permissions?: Record<string, boolean>;
@@ -33,6 +38,7 @@ export type NodeSession = {
   connectedAtMs: number;
 };
 
+/** Pending invoke awaiting a node.invoke.response. */
 type PendingInvoke = {
   nodeId: string;
   connId: string;
@@ -43,18 +49,21 @@ type PendingInvoke = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+/** system.run metadata remembered while waiting for node events. */
 type PendingSystemRunEvent = {
   runId: string;
   sessionKey?: string;
   timeoutMs?: number | null;
 };
 
+/** Authorized system.run event window bound to one node connection. */
 type AuthorizedSystemRunEvent = PendingSystemRunEvent & {
   nodeId: string;
   connId: string;
   expiresAtMs: number | null;
 };
 
+/** Result payload returned from node.invoke. */
 type NodeInvokeResult = {
   ok: boolean;
   payload?: unknown;
@@ -62,10 +71,12 @@ type NodeInvokeResult = {
   error?: { code?: string; message?: string } | null;
 };
 
-type NodeConnectivityResult =
+/** Connectivity probe result for a registered node. */
+export type NodeConnectivityResult =
   | { ok: true }
   | { ok: false; error: { code: string; message: string } };
 
+/** Minimal websocket ping/pong surface used by connectivity checks. */
 type PingableSocket = {
   readyState?: number;
   ping?: (data?: Buffer, mask?: boolean, cb?: (err?: Error) => void) => void;
@@ -87,6 +98,14 @@ export type SerializedEventPayload = {
   readonly [SERIALIZED_EVENT_PAYLOAD]: true;
 };
 
+/** Event transport for nodes that cannot keep a WebSocket open, such as watchOS. */
+export type NodeEventTransport = {
+  send: (event: string, payload: unknown) => boolean;
+  sendRaw: (event: string, payloadJSON?: SerializedEventPayload | null) => boolean;
+  checkConnectivity?: (timeoutMs: number) => Promise<NodeConnectivityResult>;
+};
+
+/** Serialize an event payload once so fanout can reuse the same JSON string. */
 export function serializeEventPayload(payload: unknown): SerializedEventPayload | null {
   if (payload === undefined) {
     return null;
@@ -95,6 +114,7 @@ export function serializeEventPayload(payload: unknown): SerializedEventPayload 
   return typeof json === "string" ? { json, [SERIALIZED_EVENT_PAYLOAD]: true } : null;
 }
 
+/** Narrow values created by serializeEventPayload. */
 function isSerializedEventPayload(value: unknown): value is SerializedEventPayload {
   return (
     typeof value === "object" &&
@@ -104,10 +124,12 @@ function isSerializedEventPayload(value: unknown): value is SerializedEventPaylo
   );
 }
 
+/** Normalize optional string-ish websocket fields. */
 function normalizeString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** Normalize system.run timeout values, preserving null for no expiry. */
 function normalizeSystemRunTimeoutMs(value: unknown): number | null | undefined {
   if (value === undefined) {
     return undefined;
@@ -119,6 +141,7 @@ function normalizeSystemRunTimeoutMs(value: unknown): number | null | undefined 
   return timeoutMs > 0 ? resolveTimerTimeoutMs(timeoutMs, 1) : null;
 }
 
+/** Extract system.run event auth metadata from invoke params. */
 function resolvePendingSystemRunEvent(params: {
   command: string;
   params?: unknown;
@@ -140,6 +163,7 @@ function resolvePendingSystemRunEvent(params: {
   };
 }
 
+/** Ensure system.run requests have a runId before they are sent to a node. */
 function withSystemRunEventRunId(params: { command: string; params?: unknown }): unknown {
   if (
     params.command !== "system.run" ||
@@ -156,13 +180,33 @@ function withSystemRunEventRunId(params: { command: string; params?: unknown }):
   return { ...obj, runId: randomUUID() };
 }
 
+/** Registry of currently connected Gateway nodes. */
 export class NodeRegistry {
   private nodesById = new Map<string, NodeSession>();
   private nodesByConn = new Map<string, string>();
+  private eventTransportsByConn = new Map<string, NodeEventTransport>();
   private pendingInvokes = new Map<string, PendingInvoke>();
   private authorizedSystemRunEvents = new Map<string, AuthorizedSystemRunEvent>();
 
+  /** Register a websocket client as the current connection for its node id. */
   register(client: GatewayWsClient, opts: { remoteIp?: string | undefined }) {
+    return this.registerSession(client, opts);
+  }
+
+  /** Register a node whose events are delivered by an HTTP polling transport. */
+  registerTransport(
+    client: GatewayWsClient,
+    opts: { remoteIp?: string | undefined },
+    transport: NodeEventTransport,
+  ) {
+    return this.registerSession(client, opts, transport);
+  }
+
+  private registerSession(
+    client: GatewayWsClient,
+    opts: { remoteIp?: string | undefined },
+    transport?: NodeEventTransport,
+  ) {
     const connect = client.connect;
     const nodeId = connect.device?.id ?? connect.client.id;
     const caps = Array.isArray(connect.caps) ? connect.caps : [];
@@ -177,6 +221,18 @@ export class NodeRegistry {
     )
       ? ((connect as { declaredCommands?: string[] }).declaredCommands ?? [])
       : commands;
+    // Session ceilings preserve protocol compatibility across later pairing
+    // approvals while declared* retains the durable approval surface.
+    const sessionCapsCeiling = Array.isArray(
+      (connect as { sessionCapsCeiling?: string[] }).sessionCapsCeiling,
+    )
+      ? ((connect as { sessionCapsCeiling?: string[] }).sessionCapsCeiling ?? [])
+      : declaredCaps;
+    const sessionCommandsCeiling = Array.isArray(
+      (connect as { sessionCommandsCeiling?: string[] }).sessionCommandsCeiling,
+    )
+      ? ((connect as { sessionCommandsCeiling?: string[] }).sessionCommandsCeiling ?? [])
+      : declaredCommands;
     const permissions =
       typeof (connect as { permissions?: Record<string, boolean> }).permissions === "object"
         ? ((connect as { permissions?: Record<string, boolean> }).permissions ?? undefined)
@@ -206,8 +262,10 @@ export class NodeRegistry {
       modelIdentifier: connect.client.modelIdentifier,
       remoteIp: opts.remoteIp,
       declaredCaps,
+      sessionCapsCeiling,
       caps,
       declaredCommands,
+      sessionCommandsCeiling,
       commands,
       declaredPermissions,
       permissions,
@@ -216,15 +274,22 @@ export class NodeRegistry {
     };
     this.nodesById.set(nodeId, session);
     this.nodesByConn.set(client.connId, nodeId);
+    if (transport) {
+      this.eventTransportsByConn.set(client.connId, transport);
+    } else {
+      this.eventTransportsByConn.delete(client.connId);
+    }
     return session;
   }
 
+  /** Unregister one connection and reject invokes tied to that connection. */
   unregister(connId: string): string | null {
     const nodeId = this.nodesByConn.get(connId);
     if (!nodeId) {
       return null;
     }
     this.nodesByConn.delete(connId);
+    this.eventTransportsByConn.delete(connId);
     const unregistersCurrentNode = this.nodesById.get(nodeId)?.connId === connId;
     if (unregistersCurrentNode) {
       this.nodesById.delete(nodeId);
@@ -245,14 +310,17 @@ export class NodeRegistry {
     return unregistersCurrentNode ? nodeId : null;
   }
 
+  /** List connected node sessions. */
   listConnected(): NodeSession[] {
     return [...this.nodesById.values()];
   }
 
+  /** Return a connected node session by node id. */
   get(nodeId: string): NodeSession | undefined {
     return this.nodesById.get(nodeId);
   }
 
+  /** Probe websocket liveness with ping/pong when the socket supports it. */
   async checkConnectivity(nodeId: string, timeoutMs = 2_000): Promise<NodeConnectivityResult> {
     const node = this.nodesById.get(nodeId);
     if (!node) {
@@ -260,6 +328,10 @@ export class NodeRegistry {
         ok: false,
         error: { code: "NOT_CONNECTED", message: "node not connected" },
       };
+    }
+    const eventTransport = this.eventTransportsByConn.get(node.connId);
+    if (eventTransport) {
+      return eventTransport.checkConnectivity?.(timeoutMs) ?? { ok: true };
     }
     const socket = node.client.socket as PingableSocket;
     if (socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
@@ -340,10 +412,6 @@ export class NodeRegistry {
     });
   }
 
-  updateCommands(nodeId: string, commands: readonly string[]): NodeSession | null {
-    return this.updateSurface(nodeId, { commands });
-  }
-
   updateSurface(
     nodeId: string,
     surface: {
@@ -357,14 +425,17 @@ export class NodeRegistry {
       return null;
     }
 
-    const declaredCommands = new Set(node.declaredCommands);
-    const nextCommands = surface.commands.filter((command) => declaredCommands.has(command));
+    // Runtime approvals can only narrow capabilities/commands/permissions declared at connect.
+    const sessionCommandsCeiling = new Set(node.sessionCommandsCeiling ?? node.declaredCommands);
+    const nextCommands = surface.commands.filter((command) => sessionCommandsCeiling.has(command));
     node.commands = nextCommands;
     (node.client.connect as { commands?: string[] }).commands = nextCommands;
 
     if ("caps" in surface) {
-      const declaredCaps = new Set(node.declaredCaps);
-      const nextCaps = (surface.caps ?? []).filter((capability) => declaredCaps.has(capability));
+      const sessionCapsCeiling = new Set(node.sessionCapsCeiling ?? node.declaredCaps);
+      const nextCaps = (surface.caps ?? []).filter((capability) =>
+        sessionCapsCeiling.has(capability),
+      );
       node.caps = nextCaps;
       (node.client.connect as { caps?: string[] }).caps = nextCaps;
     }
@@ -467,6 +538,7 @@ export class NodeRegistry {
     });
   }
 
+  /** Authorize an inbound system.run event against a recently issued node invoke. */
   authorizeSystemRunEvent(params: {
     nodeId: string;
     connId?: string;
@@ -670,6 +742,10 @@ export class NodeRegistry {
   }
 
   private sendEventInternal(node: NodeSession, event: string, payload: unknown): boolean {
+    const eventTransport = this.eventTransportsByConn.get(node.connId);
+    if (eventTransport) {
+      return eventTransport.send(event, payload);
+    }
     if (this.rejectSlowNodeSocket(node)) {
       return false;
     }
@@ -698,6 +774,10 @@ export class NodeRegistry {
       !isSerializedEventPayload(payloadJSON)
     ) {
       return false;
+    }
+    const eventTransport = this.eventTransportsByConn.get(node.connId);
+    if (eventTransport) {
+      return eventTransport.sendRaw(event, payloadJSON);
     }
     if (this.rejectSlowNodeSocket(node)) {
       return false;
