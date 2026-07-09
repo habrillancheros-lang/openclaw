@@ -24,6 +24,7 @@ import ai.openclaw.app.gateway.GatewayDiscovery
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
@@ -1391,7 +1392,6 @@ class NodeRuntime private constructor(
       refreshProviderModelCatalogFromGateway()
     }
   }
-
 
   fun refreshTalkSetupReadiness() {
     if (mode == NodeRuntimeMode.ScreenshotFixture) return
@@ -3612,7 +3612,10 @@ class NodeRuntime private constructor(
       return
     }
     try {
-      val modelsRes = requestGatewayData(gatewayScope, "models.list", """{"view":"provider-config"}""")
+      val modelsRes =
+        requestProviderModelConfig { paramsJson ->
+          requestGatewayData(gatewayScope, "models.list", paramsJson)
+        }
       val modelsRoot = json.parseToJsonElement(modelsRes).asObjectOrNull()
       val models = parseGatewayModels(modelsRoot?.get("models") as? JsonArray)
       val authRes = requestGatewayData(gatewayScope, "models.authStatus", "{}")
@@ -5218,7 +5221,6 @@ data class GatewayModelSummary(
   val contextTokens: Long?,
 )
 
-
 internal fun parseGatewayModels(models: JsonArray?): List<GatewayModelSummary> =
   models
     ?.mapNotNull { item ->
@@ -5240,13 +5242,22 @@ internal fun parseGatewayModels(models: JsonArray?): List<GatewayModelSummary> =
       )
     }.orEmpty()
 
+internal suspend fun requestProviderModelConfig(request: suspend (String) -> String): String =
+  try {
+    request("""{"view":"provider-config"}""")
+  } catch (err: GatewayRequestRejected) {
+    if (err.gatewayError.code != "INVALID_REQUEST") throw err
+    // Android can connect to a released Gateway that predates this additive
+    // view. Its configured view is the closest read-only model contract.
+    request("""{"view":"configured"}""")
+  }
+
 data class GatewayModelProviderSummary(
   val id: String,
   val displayName: String,
   val status: String,
   val profileCount: Int,
 )
-
 
 data class GatewayCronStatus(
   val enabled: Boolean,

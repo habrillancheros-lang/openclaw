@@ -708,7 +708,6 @@ class MainViewModel(
     ensureRuntime().refreshProviderModelCatalog()
   }
 
-
   fun refreshTalkSetupReadiness() {
     ensureRuntime().refreshTalkSetupReadiness()
   }

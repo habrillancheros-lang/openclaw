@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import {
   AgentsListResultSchema,
+  ModelsListResultSchema,
   SkillsDetailResultSchema,
   SkillsProposalInspectResultSchema,
   SkillsProposalRequestRevisionResultSchema,
@@ -62,6 +63,27 @@ describe("AgentsListResultSchema", () => {
     };
 
     expect(Value.Check(AgentsListResultSchema, result)).toBe(true);
+  });
+});
+
+describe("ModelsListResultSchema", () => {
+  it("accepts model capabilities consumed by native provider views", () => {
+    expect(
+      Value.Check(ModelsListResultSchema, {
+        models: [
+          {
+            id: "vision-model",
+            name: "Vision Model",
+            provider: "example",
+            available: true,
+            contextWindow: 128_000,
+            contextTokens: 96_000,
+            reasoning: true,
+            input: ["text", "image", "audio", "video", "document"],
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });
 

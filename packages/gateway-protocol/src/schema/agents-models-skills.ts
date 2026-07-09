@@ -20,7 +20,19 @@ export const ModelChoiceSchema = Type.Object(
     alias: Type.Optional(NonEmptyString),
     available: Type.Optional(Type.Boolean()),
     contextWindow: Type.Optional(Type.Integer({ minimum: 1 })),
+    contextTokens: Type.Optional(Type.Integer({ minimum: 1 })),
     reasoning: Type.Optional(Type.Boolean()),
+    input: Type.Optional(
+      Type.Array(
+        Type.Union([
+          Type.Literal("text"),
+          Type.Literal("image"),
+          Type.Literal("audio"),
+          Type.Literal("video"),
+          Type.Literal("document"),
+        ]),
+      ),
+    ),
   },
   { additionalProperties: false },
 );
