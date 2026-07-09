@@ -5990,26 +5990,35 @@ public struct ModelChoice: Codable, Sendable {
     public let name: String
     public let provider: String
     public let alias: String?
+    public let api: String?
     public let available: Bool?
     public let contextwindow: Int?
+    public let contexttokens: Int?
     public let reasoning: Bool?
+    public let input: [AnyCodable]?
 
     public init(
         id: String,
         name: String,
         provider: String,
         alias: String?,
+        api: String? = nil,
         available: Bool? = nil,
         contextwindow: Int?,
-        reasoning: Bool?)
+        contexttokens: Int? = nil,
+        reasoning: Bool?,
+        input: [AnyCodable]? = nil)
     {
         self.id = id
         self.name = name
         self.provider = provider
         self.alias = alias
+        self.api = api
         self.available = available
         self.contextwindow = contextwindow
+        self.contexttokens = contexttokens
         self.reasoning = reasoning
+        self.input = input
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -6017,9 +6026,12 @@ public struct ModelChoice: Codable, Sendable {
         case name
         case provider
         case alias
+        case api
         case available
         case contextwindow = "contextWindow"
+        case contexttokens = "contextTokens"
         case reasoning
+        case input
     }
 }
 

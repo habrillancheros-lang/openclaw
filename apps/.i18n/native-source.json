@@ -147,7 +147,7 @@
     },
     {
       "kind": "ui-state-text",
-      "line": 243,
+      "line": 246,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/MainViewModel.kt",
       "source": "Mic off",
       "surface": "android",
@@ -155,7 +155,7 @@
     },
     {
       "kind": "ui-state-text",
-      "line": 253,
+      "line": 256,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/MainViewModel.kt",
       "source": "Off",
       "surface": "android",
@@ -195,7 +195,7 @@
     },
     {
       "kind": "ui-state-text",
-      "line": 639,
+      "line": 640,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt",
       "source": "Offline",
       "surface": "android",
@@ -203,7 +203,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 2913,
+      "line": 2932,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt",
       "source": "Failed: no secure gateway endpoint was detected. Enable gateway TLS or Tailscale Serve, or use a trusted private LAN address with Unencrypted selected.",
       "surface": "android",
@@ -211,7 +211,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 2915,
+      "line": 2934,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt",
       "source": "Failed: secure endpoint reached, but TLS fingerprint verification timed out. Check Tailscale Serve or gateway TLS and retry.",
       "surface": "android",
@@ -219,7 +219,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 2917,
+      "line": 2936,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/NodeRuntime.kt",
       "source": "Failed: couldn't reach the secure gateway endpoint for this host.",
       "surface": "android",
@@ -2125,25 +2125,25 @@
       "kind": "ui-named-argument",
       "line": 91,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Review provider readiness\nand configured models.",
+      "source": "Review provider-configured model IDs and availability.",
       "surface": "android",
-      "id": "native.android.8eb76aa712ea142a"
+      "id": "native.android.d83bd857a54eb17e"
     },
     {
       "kind": "ui-named-argument",
       "line": 110,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Connected providers",
+      "source": "Providers and configured models",
       "surface": "android",
-      "id": "native.android.0a5b541f486e6760"
+      "id": "native.android.94ae9fc2db416d9d"
     },
     {
       "kind": "ui-named-argument",
       "line": 115,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Connect your Gateway to load provider readiness.",
+      "source": "Connect your Gateway to load provider model config.",
       "surface": "android",
-      "id": "native.android.c76ebb6f80eaad93"
+      "id": "native.android.32fb1449cefd02d9"
     },
     {
       "kind": "ui-named-argument",
@@ -2155,7 +2155,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 154,
+      "line": 166,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Needs attention",
       "surface": "android",
@@ -2163,7 +2163,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 210,
+      "line": 211,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Loading",
       "surface": "android",
@@ -2171,15 +2171,31 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 210,
+      "line": 211,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "No providers",
       "surface": "android",
       "id": "native.android.a8af20d207693faa"
     },
     {
+      "kind": "conditional-branch",
+      "line": 243,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "${row.modelCount} provider models",
+      "surface": "android",
+      "id": "native.android.79c107b49923b803"
+    },
+    {
+      "kind": "conditional-branch",
+      "line": 243,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "No provider model IDs",
+      "surface": "android",
+      "id": "native.android.1f201057f59d108b"
+    },
+    {
       "kind": "ui-named-argument",
-      "line": 241,
+      "line": 263,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Ready",
       "surface": "android",
@@ -2187,7 +2203,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 242,
+      "line": 264,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Models",
       "surface": "android",
@@ -2195,7 +2211,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 243,
+      "line": 265,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Needs",
       "surface": "android",
@@ -2203,23 +2219,23 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 246,
+      "line": 268,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Connect your Gateway to view provider readiness.",
+      "source": "Connect your Gateway to view provider model config.",
       "surface": "android",
-      "id": "native.android.24fe64a90afae34e"
+      "id": "native.android.98a6bd2f200572fb"
     },
     {
       "kind": "conditional-branch",
-      "line": 246,
+      "line": 268,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Refresh to recheck provider readiness from your Gateway.",
+      "source": "Refresh to load provider model config and readiness from your Gateway.",
       "surface": "android",
-      "id": "native.android.0bf3fd4d988ecdd9"
+      "id": "native.android.8b11a0c508d48f54"
     },
     {
       "kind": "conditional-branch",
-      "line": 250,
+      "line": 272,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refresh",
       "surface": "android",
@@ -2227,7 +2243,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 250,
+      "line": 272,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refreshing",
       "surface": "android",
@@ -2235,19 +2251,27 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 281,
+      "line": 349,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "${row.modelCount} models",
+      "source": "Available",
       "surface": "android",
-      "id": "native.android.80393d587b549b8e"
+      "id": "native.android.228974a7e9194a94"
     },
     {
       "kind": "conditional-branch",
-      "line": 281,
+      "line": 350,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "No configured models",
+      "source": "Unavailable",
       "surface": "android",
-      "id": "native.android.51228649f9d8627a"
+      "id": "native.android.280bfd379764cf58"
+    },
+    {
+      "kind": "conditional-branch",
+      "line": 351,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Unknown",
+      "surface": "android",
+      "id": "native.android.54bd518c7c19aad6"
     },
     {
       "kind": "ui-named-argument",
@@ -3811,7 +3835,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 437,
+      "line": 438,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Overview",
       "surface": "android",
@@ -3819,7 +3843,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 482,
+      "line": 483,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "No recent sessions",
       "surface": "android",
@@ -3827,7 +3851,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 483,
+      "line": 484,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Start a chat and your active OpenClaw conversations will appear here.",
       "surface": "android",
@@ -3835,7 +3859,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 484,
+      "line": 485,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Start Chat",
       "surface": "android",
@@ -3843,7 +3867,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 530,
+      "line": 531,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "OpenClaw",
       "surface": "android",
@@ -3851,7 +3875,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 538,
+      "line": 539,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Search",
       "surface": "android",
@@ -3859,7 +3883,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 590,
+      "line": 591,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "ACTIVE AGENT",
       "surface": "android",
@@ -3867,7 +3891,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 599,
+      "line": 600,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "View",
       "surface": "android",
@@ -3875,7 +3899,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 602,
+      "line": 603,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$pendingRunCount active",
       "surface": "android",
@@ -3883,7 +3907,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 602,
+      "line": 603,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Idle",
       "surface": "android",
@@ -3891,7 +3915,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 602,
+      "line": 603,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Runs",
       "surface": "android",
@@ -3899,7 +3923,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 603,
+      "line": 604,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$sessionCount recent",
       "surface": "android",
@@ -3907,7 +3931,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 603,
+      "line": 604,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Sessions",
       "surface": "android",
@@ -3915,7 +3939,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 604,
+      "line": 605,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Cron",
       "surface": "android",
@@ -3923,7 +3947,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 607,
+      "line": 608,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Chat",
       "surface": "android",
@@ -3931,7 +3955,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 611,
+      "line": 612,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Reconnect gateway",
       "surface": "android",
@@ -3939,7 +3963,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 759,
+      "line": 760,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Open ${card.title}",
       "surface": "android",
@@ -3947,7 +3971,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 827,
+      "line": 828,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Talk",
       "surface": "android",
@@ -3955,7 +3979,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 828,
+      "line": 829,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Open Talk",
       "surface": "android",
@@ -3963,7 +3987,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 830,
+      "line": 831,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Talk settings",
       "surface": "android",
@@ -3971,7 +3995,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 838,
+      "line": 839,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Recent Sessions",
       "surface": "android",
@@ -3979,7 +4003,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 848,
+      "line": 849,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "View all",
       "surface": "android",
@@ -3987,7 +4011,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 987,
+      "line": 988,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$onlineNodes/$nodeCount",
       "surface": "android",
@@ -3995,7 +4019,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 987,
+      "line": 988,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "None",
       "surface": "android",
@@ -4003,7 +4027,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1019,
+      "line": 1020,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Recent conversations",
       "surface": "android",
@@ -4011,7 +4035,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1026,
+      "line": 1027,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Browse",
       "surface": "android",
@@ -4019,7 +4043,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1026,
+      "line": 1027,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Offline",
       "surface": "android",
@@ -4027,7 +4051,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1078,
+      "line": 1079,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Working · $pendingRunCount active ${pluralize(\"run\", pendingRunCount)}",
       "surface": "android",
@@ -4035,7 +4059,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1199,
+      "line": 1200,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Needs attention",
       "surface": "android",
@@ -4043,7 +4067,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1264,
+      "line": 1265,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Open ${row.title}",
       "surface": "android",
@@ -4051,7 +4075,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1372,
+      "line": 1373,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Open session",
       "surface": "android",
@@ -4059,7 +4083,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1486,
+      "line": 1493,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Back",
       "surface": "android",
@@ -4067,7 +4091,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1489,
+      "line": 1496,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Settings",
       "surface": "android",
@@ -4075,7 +4099,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1492,
+      "line": 1499,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Search settings",
       "surface": "android",
@@ -4083,7 +4107,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1516,
+      "line": 1523,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$readyProviderCount ready",
       "surface": "android",
@@ -4091,7 +4115,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1516,
+      "line": 1523,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Review readiness",
       "surface": "android",
@@ -4099,7 +4123,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1534,
+      "line": 1541,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Speaker muted",
       "surface": "android",
@@ -4107,7 +4131,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1534,
+      "line": 1541,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Speaker on",
       "surface": "android",
@@ -4115,7 +4139,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1536,
+      "line": 1543,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Off",
       "surface": "android",
@@ -4123,7 +4147,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1536,
+      "line": 1543,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Smart delivery",
       "surface": "android",
@@ -4131,7 +4155,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1537,
+      "line": 1544,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Camera enabled",
       "surface": "android",
@@ -4139,7 +4163,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1537,
+      "line": 1544,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Locked",
       "surface": "android",
@@ -4147,7 +4171,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1579,
+      "line": 1586,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "OpenClaw ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
       "surface": "android",
@@ -4155,7 +4179,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1582,
+      "line": 1589,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "All systems operational",
       "surface": "android",
@@ -4163,7 +4187,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1582,
+      "line": 1589,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Gateway not connected",
       "surface": "android",
@@ -4171,7 +4195,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1614,
+      "line": 1621,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "No provider usage",
       "surface": "android",
@@ -4179,7 +4203,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1615,
+      "line": 1622,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "1 provider",
       "surface": "android",
@@ -4187,7 +4211,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1616,
+      "line": 1623,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$count providers",
       "surface": "android",
@@ -4195,7 +4219,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1622,
+      "line": 1629,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$ready/${skills.size} ready",
       "surface": "android",
@@ -4203,7 +4227,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1622,
+      "line": 1629,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "No skills",
       "surface": "android",
@@ -4211,7 +4235,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1636,
+      "line": 1643,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$pending pending",
       "surface": "android",
@@ -4219,7 +4243,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1636,
+      "line": 1643,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "1 pending",
       "surface": "android",
@@ -4227,7 +4251,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1641,
+      "line": 1648,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$held held",
       "surface": "android",
@@ -4235,7 +4259,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1641,
+      "line": 1648,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "1 held",
       "surface": "android",
@@ -4243,7 +4267,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1642,
+      "line": 1649,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "$applied applied",
       "surface": "android",
@@ -4251,7 +4275,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1642,
+      "line": 1649,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "1 applied",
       "surface": "android",
@@ -4259,7 +4283,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1823,
+      "line": 1830,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "OpenClaw mobile",
       "surface": "android",
@@ -4267,7 +4291,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 1827,
+      "line": 1834,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Open profile",
       "surface": "android",
@@ -4275,7 +4299,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 1912,
+      "line": 1919,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ShellScreen.kt",
       "source": "Main session",
       "surface": "android",

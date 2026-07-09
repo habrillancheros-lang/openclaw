@@ -696,8 +696,17 @@ context.
   `provider/*` entries. Without an allowlist, the response uses explicit
   `models.providers.<provider>.models` entries, falling back to the full
   catalog only when no configured model rows exist.
+- `"provider-config"`: source-aware provider-configured model view. The
+  response contains only model rows explicitly authored under
+  `models.providers.<provider>.models`; it does not include
+  `agents.defaults.models` allowlist-only rows. Use this for read-only UIs
+  that review provider model definitions.
 - `"all"`: full gateway catalog, bypassing `agents.defaults.models`. Use for
   diagnostics/discovery UIs, not normal model pickers.
+
+Model rows can include `api`, `available`, `contextWindow`, `contextTokens`,
+`reasoning`, and `input` capability metadata in addition to the required id,
+name, and provider fields.
 
 ## Exec approvals
 

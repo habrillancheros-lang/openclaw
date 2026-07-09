@@ -25,12 +25,15 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
+import { openAIProviderUsesCodexRuntimeByDefault } from "../../agents/openai-routing.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
+import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isSecretRef } from "../../config/types.secrets.js";
 import type { GatewayRequestContext } from "./types.js";
 
-type ModelsListView = ModelCatalogBrowseView;
+type ModelsListView = ModelCatalogBrowseView | "provider-config";
 type ModelsListEntry = ModelCatalogEntry & { available?: boolean };
 type ModelsListAvailability = boolean | undefined;
 type ModelsListProviderAuthChecker = (
@@ -48,13 +51,71 @@ function resolveModelsListView(params: Record<string, unknown>): ModelsListView 
   return typeof params.view === "string" ? (params.view as ModelsListView) : "default";
 }
 
-// Runtime-only model params are useful inside provider routing, but exposing
-// them here would leak provider invocation details into the Control UI API.
-function omitRuntimeModelParams(entry: ModelCatalogEntry): ModelCatalogEntry {
-  const { params: _params, ...rest } = entry as ModelCatalogEntry & {
-    params?: Record<string, unknown>;
+// Keep the wire projection aligned with ModelChoiceSchema. Runtime adapter,
+// compatibility, and request-shaping details stay inside provider routing.
+function toPublicModelsListEntry(entry: ModelCatalogEntry): ModelsListEntry {
+  return {
+    id: entry.id,
+    name: entry.name,
+    provider: entry.provider,
+    ...(entry.alias !== undefined ? { alias: entry.alias } : {}),
+    ...(entry.api !== undefined ? { api: entry.api } : {}),
+    ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+    ...(entry.contextTokens !== undefined ? { contextTokens: entry.contextTokens } : {}),
+    ...(entry.reasoning !== undefined ? { reasoning: entry.reasoning } : {}),
+    ...(entry.input !== undefined ? { input: entry.input } : {}),
   };
-  return rest;
+}
+
+function configuredProviderCatalogEntry(params: {
+  provider: string;
+  providerConfig: ModelProviderConfig;
+  model: ModelDefinitionConfig;
+}): ModelCatalogEntry {
+  const entry: ModelCatalogEntry = {
+    id: params.model.id,
+    name: params.model.name || params.model.id,
+    provider: params.provider,
+    reasoning: params.model.reasoning,
+    input: params.model.input,
+  };
+  const api = params.model.api ?? params.providerConfig.api;
+  const contextWindow = params.model.contextWindow ?? params.providerConfig.contextWindow;
+  const contextTokens = params.model.contextTokens ?? params.providerConfig.contextTokens;
+  if (api) {
+    entry.api = api;
+  }
+  if (contextWindow !== undefined) {
+    entry.contextWindow = contextWindow;
+  }
+  if (contextTokens !== undefined) {
+    entry.contextTokens = contextTokens;
+  }
+  if (params.model.params) {
+    entry.params = params.model.params;
+  }
+  if (params.model.compat) {
+    entry.compat = params.model.compat;
+  }
+  if (params.model.mediaInput) {
+    entry.mediaInput = params.model.mediaInput;
+  }
+  return entry;
+}
+
+function buildProviderConfigModelCatalog(cfg: OpenClawConfig): ModelCatalogEntry[] {
+  return Object.entries(cfg.models?.providers ?? {})
+    .flatMap(([provider, providerConfig]) =>
+      (providerConfig.models ?? []).map((model) =>
+        configuredProviderCatalogEntry({ provider, providerConfig, model }),
+      ),
+    )
+    .toSorted(
+      (a, b) =>
+        a.provider.localeCompare(b.provider) ||
+        a.name.localeCompare(b.name) ||
+        a.id.localeCompare(b.id),
+    );
 }
 
 function createInFlightProviderAuthChecker(
@@ -89,11 +150,13 @@ function profileModeAllowedForModel(
   provider: string,
   modelApi: string | undefined,
   mode: AuthProfileCredential["type"],
+  cfg: OpenClawConfig,
 ): boolean {
   return (
     normalizeProviderId(provider) !== "openai" ||
-    modelApi === undefined ||
     modelApi === "openai-chatgpt-responses" ||
+    (modelApi === undefined &&
+      openAIProviderUsesCodexRuntimeByDefault({ provider, config: cfg })) ||
     mode === "api_key"
   );
 }
@@ -102,9 +165,17 @@ function profileHasReadOnlyAvailableAuth(params: {
   credential: AuthProfileCredential;
   provider: string;
   modelApi?: string;
+  cfg: OpenClawConfig;
   now: number;
 }): ModelsListAvailability {
-  if (!profileModeAllowedForModel(params.provider, params.modelApi, params.credential.type)) {
+  if (
+    !profileModeAllowedForModel(
+      params.provider,
+      params.modelApi,
+      params.credential.type,
+      params.cfg,
+    )
+  ) {
     return false;
   }
   if (params.credential.type === "api_key") {
@@ -152,6 +223,7 @@ function hasReadOnlyAvailableProfileAuth(params: {
       credential,
       provider: params.provider,
       modelApi: params.modelApi,
+      cfg: params.cfg,
       now,
     });
     if (available === true) {
@@ -235,7 +307,7 @@ async function buildPublicModelsListEntry(params: {
   agentId: string;
   providerAuthChecker?: ModelsListProviderAuthChecker;
 }): Promise<ModelsListEntry> {
-  const publicEntry = omitRuntimeModelParams(params.entry);
+  const publicEntry = toPublicModelsListEntry(params.entry);
   if (!params.providerAuthChecker) {
     return publicEntry;
   }
@@ -280,6 +352,17 @@ export async function buildModelsListResult(params: {
   const agentId = params.agentId ?? resolveDefaultAgentId(cfg);
   const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId) ?? resolveDefaultAgentWorkspaceDir();
   const view = resolveModelsListView(params.params);
+  if (view === "provider-config") {
+    const sourceConfig = getRuntimeConfigSourceSnapshot() ?? cfg;
+    return {
+      models: await buildPublicModelsListEntries({
+        catalog: buildProviderConfigModelCatalog(sourceConfig),
+        cfg,
+        agentId,
+        workspaceDir,
+      }),
+    };
+  }
   const catalog = await loadModelCatalogForBrowse({
     cfg,
     view,

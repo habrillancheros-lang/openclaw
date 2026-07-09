@@ -20,17 +20,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,25 +43,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Android provider readiness screen backed by the configured gateway model view. */
+/** Android provider readiness screen backed by provider-authored model config. */
 @Composable
 internal fun ProvidersModelsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
 ) {
   val isConnected by viewModel.isConnected.collectAsState()
-  val models by viewModel.modelCatalog.collectAsState()
+  val models by viewModel.providerModelCatalog.collectAsState()
   val providers by viewModel.modelAuthProviders.collectAsState()
-  val refreshing by viewModel.modelCatalogRefreshing.collectAsState()
-  val errorText by viewModel.modelCatalogErrorText.collectAsState()
+  val refreshing by viewModel.providerModelCatalogRefreshing.collectAsState()
+  val errorText by viewModel.providerModelCatalogErrorText.collectAsState()
   val providerRows = providerRows(providers = providers, models = models)
 
   LaunchedEffect(isConnected) {
     if (isConnected) {
-      viewModel.refreshModelCatalog()
+      viewModel.refreshProviderModelCatalog()
     }
   }
 
@@ -88,7 +88,7 @@ internal fun ProvidersModelsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
               Text(text = "Providers & Models", style = ClawTheme.type.display.copy(fontSize = 14.8.sp, lineHeight = 18.sp), color = ClawTheme.colors.text, maxLines = 1)
               Text(
-                text = "Review provider readiness\nand configured models.",
+                text = "Review provider-configured model IDs and availability.",
                 style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
                 color = ClawTheme.colors.textMuted,
               )
@@ -101,21 +101,21 @@ internal fun ProvidersModelsScreen(
             isConnected = isConnected,
             providerRows = providerRows,
             modelCount = models.size,
-            onRefresh = viewModel::refreshModelCatalog,
+            onRefresh = viewModel::refreshProviderModelCatalog,
             refreshing = refreshing,
           )
         }
 
         item {
-          ProviderSectionLabel(title = "Connected providers")
+          ProviderSectionLabel(title = "Providers and configured models")
         }
 
-        item {
-          if (!isConnected && providerRows.isEmpty()) {
-            ClawEmptyState(title = "Gateway offline", body = "Connect your Gateway to load provider readiness.")
-          } else {
-            ProviderList(rows = providerRows, refreshing = refreshing)
+        if (!isConnected && providerRows.isEmpty()) {
+          item {
+            ClawEmptyState(title = "Gateway offline", body = "Connect your Gateway to load provider model config.")
           }
+        } else {
+          providerListItems(rows = providerRows, refreshing = refreshing)
         }
 
         errorText?.let { message ->
@@ -136,40 +136,40 @@ internal data class ProviderRow(
   val status: String,
   val ready: Boolean,
   val modelCount: Int,
+  val models: List<GatewayModelSummary> = emptyList(),
 )
 
-/** Combines gateway auth-provider readiness with configured model providers. */
+/** Combines provider-authored model config with auth-provider readiness when available. */
 internal fun providerRows(
   providers: List<GatewayModelProviderSummary>,
   models: List<GatewayModelSummary>,
 ): List<ProviderRow> {
-  val modelCounts = models.groupingBy { it.provider }.eachCount()
-  val authRows =
-    providers
+  val providersById = providers.associateBy { it.id.trim().lowercase() }
+  val sortedModelsByProvider = models.groupBy { it.provider.trim().lowercase() }.mapValues { (_, providerModels) -> providerModels.sortedWith(modelComparator) }
+  val rows =
+    (providersById.keys + sortedModelsByProvider.keys)
       .map { provider ->
-        val ready = modelProviderReady(provider.status)
+        val providerModels = sortedModelsByProvider[provider].orEmpty()
+        val firstProvider = providerModels.firstOrNull()?.provider?.takeIf { it.isNotBlank() } ?: provider
+        val authProvider = providersById[provider]
+        val authReady = authProvider?.let { modelProviderReady(it.status) } == true
+        val ready =
+          when {
+            providerModels.isEmpty() -> authReady
+            providerModels.any { it.available == true } -> true
+            providerModels.any { it.available == null } -> authReady || authProvider == null
+            else -> false
+          }
         ProviderRow(
-          id = provider.id,
-          name = provider.displayName,
+          id = firstProvider,
+          name = authProvider?.displayName ?: providerDisplayName(firstProvider),
           status = if (ready) "Ready" else "Needs attention",
           ready = ready,
-          modelCount = modelCounts[provider.id] ?: 0,
+          modelCount = providerModels.size,
+          models = providerModels,
         )
       }
-  val authProviderIds = authRows.mapTo(mutableSetOf()) { it.id.trim().lowercase() }
-  val configuredModelRows =
-    modelCounts.keys
-      .filter { provider -> provider.trim().lowercase() !in authProviderIds }
-      .map { provider ->
-        ProviderRow(
-          id = provider,
-          name = providerDisplayName(provider),
-          status = "Ready",
-          ready = true,
-          modelCount = modelCounts[provider] ?: 0,
-        )
-      }
-  return (authRows + configuredModelRows).sortedWith(compareBy(::providerPriority, { it.name.lowercase() }))
+  return rows.sortedWith(compareBy(::providerPriority, { it.name.lowercase() }))
 }
 
 /** Normalizes gateway provider status strings into a ready/not-ready boolean. */
@@ -181,6 +181,8 @@ internal fun modelProviderReady(status: String): Boolean {
     normalized == "configured" ||
     normalized == "static"
 }
+
+private val modelComparator = compareBy<GatewayModelSummary>({ it.name.lowercase() }, { it.id.lowercase() })
 
 private fun providerPriority(row: ProviderRow): Int = providerPriority(row.id)
 
@@ -195,15 +197,14 @@ private fun providerPriority(provider: String): Int =
     else -> 100
   }
 
-@Composable
-private fun ProviderList(
+private fun LazyListScope.providerListItems(
   rows: List<ProviderRow>,
   refreshing: Boolean,
 ) {
-  ClawPanel(contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-    Column {
-      if (rows.isEmpty()) {
-        ProviderListRow(
+  if (rows.isEmpty()) {
+    item(key = "provider-catalog-empty") {
+      ProviderListRow(
+        row =
           ProviderRow(
             id = "loading",
             name = "Provider catalog",
@@ -211,16 +212,37 @@ private fun ProviderList(
             ready = false,
             modelCount = 0,
           ),
-        )
-      } else {
-        val visibleRows = rows.take(5)
-        visibleRows.forEachIndexed { index, row ->
-          ProviderListRow(row)
-          if (index != visibleRows.lastIndex) {
-            HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-          }
-        }
+      )
+    }
+    return
+  }
+  rows.forEach { row ->
+    item(key = "provider:${row.id}") {
+      ProviderListRow(row = row)
+    }
+    items(
+      count = row.models.size,
+      key = { index -> "model:${row.id}:$index:${row.models[index].id}" },
+    ) { index ->
+      Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+        ProviderModelRow(model = row.models[index])
       }
+    }
+  }
+}
+
+@Composable
+private fun ProviderListRow(
+  row: ProviderRow,
+) {
+  ClawPanel(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      ProviderBadge(text = row.name)
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(text = row.name, style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text = if (row.modelCount > 0) "${row.modelCount} provider models" else "No provider model IDs", style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp), color = ClawTheme.colors.textMuted, maxLines = 1)
+      }
+      ProviderStatusPill(ready = row.ready, status = row.status)
     }
   }
 }
@@ -243,7 +265,7 @@ private fun ProviderOverviewPanel(
         ProviderMetricTile(label = "Needs", value = needsSetupCount.toString(), modifier = Modifier.weight(1f))
       }
       Text(
-        text = if (isConnected) "Refresh to recheck provider readiness from your Gateway." else "Connect your Gateway to view provider readiness.",
+        text = if (isConnected) "Refresh to load provider model config and readiness from your Gateway." else "Connect your Gateway to view provider model config.",
         style = ClawTheme.type.body,
         color = ClawTheme.colors.textMuted,
       )
@@ -273,19 +295,72 @@ private fun ProviderMetricTile(
 }
 
 @Composable
-private fun ProviderListRow(row: ProviderRow) {
-  Row(modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    ProviderBadge(text = row.name)
-    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-      Text(text = row.name, style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1)
-      Text(text = if (row.modelCount > 0) "${row.modelCount} models" else "No configured models", style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp), color = ClawTheme.colors.textMuted, maxLines = 1)
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-      Box(modifier = Modifier.size(4.5.dp).clip(CircleShape).background(if (row.ready) ClawTheme.colors.success else ClawTheme.colors.warning))
-      Text(text = row.status, style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp), color = ClawTheme.colors.textMuted, maxLines = 1)
+private fun ProviderModelRow(
+  model: GatewayModelSummary,
+) {
+  Surface(shape = RoundedCornerShape(ClawTheme.radii.row), color = ClawTheme.colors.surface, border = BorderStroke(1.dp, ClawTheme.colors.border)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Text(text = model.name, style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(text = model.id, style = ClawTheme.type.caption.copy(fontSize = 12.2.sp, lineHeight = 15.sp), color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        ModelAvailabilityPill(model = model)
+      }
+      val caps = modelCapabilities(model)
+      if (caps.isNotEmpty()) {
+        Text(text = caps, style = ClawTheme.type.caption.copy(fontSize = 12.sp, lineHeight = 15.sp), color = ClawTheme.colors.textSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      }
     }
   }
 }
+
+@Composable
+private fun ProviderStatusPill(
+  ready: Boolean,
+  status: String,
+) {
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    Box(modifier = Modifier.size(4.5.dp).clip(CircleShape).background(if (ready) ClawTheme.colors.success else ClawTheme.colors.warning))
+    Text(text = status, style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp), color = ClawTheme.colors.textMuted, maxLines = 1)
+  }
+}
+
+@Composable
+private fun ModelAvailabilityPill(model: GatewayModelSummary) {
+  val label = modelAvailabilityLabel(model.available)
+  val ready = model.available
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    Box(modifier = Modifier.size(4.5.dp).clip(CircleShape).background(availabilityColor(ready)))
+    Text(text = label, style = ClawTheme.type.caption.copy(fontSize = 12.2.sp, lineHeight = 15.sp), color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+  }
+}
+
+@Composable
+private fun availabilityColor(available: Boolean?): Color =
+  when (available) {
+    true -> ClawTheme.colors.success
+    false -> ClawTheme.colors.warning
+    null -> ClawTheme.colors.textSubtle
+  }
+
+private fun modelAvailabilityLabel(available: Boolean?): String =
+  when (available) {
+    true -> "Available"
+    false -> "Unavailable"
+    null -> "Unknown"
+  }
+
+private fun modelCapabilities(model: GatewayModelSummary): String =
+  buildList {
+    if (model.supportsReasoning) add("reasoning")
+    if (model.supportsVision) add("image")
+    if (model.supportsAudio) add("audio")
+    if (model.supportsDocuments) add("document")
+    model.contextTokens?.let { add("${formatContextTokens(it)} context") }
+  }.joinToString(" / ")
+
+private fun formatContextTokens(tokens: Long): String = if (tokens >= 1_000) "${tokens / 1_000}k" else tokens.toString()
 
 @Composable
 private fun ProviderBadge(text: String) {
