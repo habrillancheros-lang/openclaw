@@ -224,10 +224,32 @@ export function createBlockReplyCoalescer(params: {
     scheduleIdleFlush();
   };
 
+  // Synchronously deliver any buffered text before clearing the timer.
+  // Callers that stop without a prior force-flush (e.g. error/recovery
+  // paths) would otherwise drop the final buffered tail silently.
+  const deliverBufferedBeforeStop = () => {
+    clearIdleTimer();
+    if (!bufferText || shouldAbort()) {
+      return;
+    }
+    const payload: ReplyPayload = {
+      text: bufferText,
+      replyToId: bufferReplyToId,
+      audioAsVoice: bufferAudioAsVoice,
+      isReasoning: bufferIsReasoning,
+      isCompactionNotice: bufferIsCompactionNotice,
+      isFallbackNotice: bufferIsFallbackNotice,
+      isStatusNotice: bufferIsStatusNotice,
+    };
+    const payloadWithMetadata = copyReplyPayloadMetadata(bufferMetadataSource ?? payload, payload);
+    resetBuffer();
+    void onFlush(payloadWithMetadata);
+  };
+
   return {
     enqueue,
     flush,
     hasBuffered: () => Boolean(bufferText),
-    stop: () => clearIdleTimer(),
+    stop: deliverBufferedBeforeStop,
   };
 }
