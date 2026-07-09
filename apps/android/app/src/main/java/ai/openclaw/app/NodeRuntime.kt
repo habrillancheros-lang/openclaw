@@ -3534,16 +3534,16 @@ class NodeRuntime private constructor(
           val id = obj["id"].asStringOrNull()?.trim().orEmpty()
           if (id.isEmpty()) return@mapNotNull null
           val name = obj["name"].asStringOrNull()?.trim()
-          val emoji =
-            obj["identity"]
-              .asObjectOrNull()
-              ?.get("emoji")
-              .asStringOrNull()
-              ?.trim()
+          val identityObj = obj["identity"].asObjectOrNull()
+          val emoji = identityObj?.get("emoji").asStringOrNull()?.trim()
+          val avatar = identityObj?.get("avatar").asStringOrNull()?.trim()
+          val avatarUrl = identityObj?.get("avatarUrl").asStringOrNull()?.trim()
           GatewayAgentSummary(
             id = id,
             name = name?.takeIf { it.isNotEmpty() },
             emoji = emoji?.takeIf { it.isNotEmpty() },
+            avatar = avatar?.takeIf { it.isNotEmpty() },
+            avatarUrl = avatarUrl?.takeIf { it.isNotEmpty() },
             workspaceGit = (obj["workspaceGit"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() == true,
           )
         } ?: emptyList()
@@ -5162,6 +5162,8 @@ data class GatewayAgentSummary(
   val id: String,
   val name: String?,
   val emoji: String?,
+  val avatar: String? = null,
+  val avatarUrl: String? = null,
   val workspaceGit: Boolean = false,
 )
 
