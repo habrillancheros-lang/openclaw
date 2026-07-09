@@ -147,10 +147,14 @@ internal fun providerRows(
         val providerModels = sortedModelsByProvider[provider].orEmpty()
         val firstProvider = providerModels.firstOrNull()?.provider?.takeIf { it.isNotBlank() } ?: provider
         val authProvider = providersById[provider]
+        val authReady = authProvider?.let { modelProviderReady(it.status) } == true
         val ready =
-          authProvider?.let { modelProviderReady(it.status) } == true ||
-            providerModels.any { it.available == true } ||
-            (authProvider == null && providerModels.none { it.available == false })
+          when {
+            providerModels.isEmpty() -> authReady
+            providerModels.any { it.available == true } -> true
+            providerModels.any { it.available == null } -> authReady || authProvider == null
+            else -> false
+          }
         ProviderRow(
           id = firstProvider,
           name = authProvider?.displayName ?: providerDisplayName(firstProvider),

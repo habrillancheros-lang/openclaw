@@ -74,10 +74,18 @@ class ProviderModelStatusTest {
   }
 
   @Test
-  fun providerRowsMarkConfiguredProviderWithUnavailableModelsAsNeedsAttention() {
+  fun unavailableModelsOverrideReadyProviderAuth() {
     val rows =
       providerRows(
-        providers = emptyList(),
+        providers =
+          listOf(
+            GatewayModelProviderSummary(
+              id = "custom",
+              displayName = "Custom",
+              status = "ok",
+              profileCount = 1,
+            ),
+          ),
         models = listOf(model(provider = "custom", id = "offline-model", available = false)),
       )
 
