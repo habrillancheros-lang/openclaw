@@ -1,17 +1,11 @@
 {
-  "fallbackKeys": [
-    "dashboard.tabs.collapseGroup",
-    "dashboard.tabs.expandGroup",
-    "dashboard.tabs.groupAgent",
-    "dashboard.tabs.presence",
-    "dashboard.tabs.private"
-  ],
-  "generatedAt": "2026-07-07T23:14:54.257Z",
+  "fallbackKeys": [],
+  "generatedAt": "2026-07-09T21:50:33.224Z",
   "locale": "hi",
   "model": "gpt-5.5",
   "provider": "openai",
-  "sourceHash": "86e06fb6b5d5da3f7252e49149557800c2563a8adf5eb6c90af4dcdf5cfcc776",
-  "totalKeys": 1692,
-  "translatedKeys": 1687,
+  "sourceHash": "23efed8ab0e218c2b11d3dfa4fc8bc640f9d55f49a120a1eca8e8f58b9fdcfc7",
+  "totalKeys": 1828,
+  "translatedKeys": 1828,
   "workflow": 1
 }
