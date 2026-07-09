@@ -118,19 +118,22 @@ describe("BrowserProfilesService", () => {
     expect(writeConfigFile).toHaveBeenCalled();
   });
 
-  it("allows profile names that only exist on Object.prototype", async () => {
-    const resolved = resolveBrowserConfig({});
-    const { ctx, state } = createCtx(resolved);
-    vi.mocked(getRuntimeConfig).mockReturnValue({ browser: { profiles: {} } });
+  it.each(["constructor", "prototype"] as const)(
+    "allows profile names named %s",
+    async (profileName) => {
+      const resolved = resolveBrowserConfig({});
+      const { ctx, state } = createCtx(resolved);
+      vi.mocked(getRuntimeConfig).mockReturnValue({ browser: { profiles: {} } });
 
-    const service = createBrowserProfilesService(ctx);
-    const result = await service.createProfile({ name: "constructor" });
+      const service = createBrowserProfilesService(ctx);
+      const result = await service.createProfile({ name: profileName });
 
-    expect(result.profile).toBe("constructor");
-    expect(Object.hasOwn(state.resolved.profiles, "constructor")).toBe(true);
-    const profiles = writtenBrowserConfig().profiles as Record<string, { cdpPort?: number }>;
-    expect(Object.hasOwn(profiles, "constructor")).toBe(true);
-  });
+      expect(result.profile).toBe(profileName);
+      expect(Object.hasOwn(state.resolved.profiles, profileName)).toBe(true);
+      const profiles = writtenBrowserConfig().profiles as Record<string, { cdpPort?: number }>;
+      expect(Object.hasOwn(profiles, profileName)).toBe(true);
+    },
+  );
 
   it("falls back to derived CDP range when resolved CDP range is missing", async () => {
     const base = resolveBrowserConfig({});
@@ -451,26 +454,29 @@ describe("BrowserProfilesService", () => {
     expect(movePathToTrash).not.toHaveBeenCalled();
   });
 
-  it("does not delete profiles that only exist on Object.prototype", async () => {
-    const resolved = resolveBrowserConfig({});
-    const { ctx } = createCtx(resolved);
+  it.each(["constructor", "prototype"] as const)(
+    "does not delete profiles named %s when they are absent",
+    async (profileName) => {
+      const resolved = resolveBrowserConfig({});
+      const { ctx } = createCtx(resolved);
 
-    vi.mocked(getRuntimeConfig).mockReturnValue({
-      browser: {
-        defaultProfile: "openclaw",
-        profiles: {},
-      },
-    });
+      vi.mocked(getRuntimeConfig).mockReturnValue({
+        browser: {
+          defaultProfile: "openclaw",
+          profiles: {},
+        },
+      });
 
-    const service = createBrowserProfilesService(ctx);
+      const service = createBrowserProfilesService(ctx);
 
-    await expect(service.deleteProfile("constructor")).rejects.toThrow(
-      /profile "constructor" not found/,
-    );
-    expect(writeConfigFile).not.toHaveBeenCalled();
-    expect(ctx.forProfile).not.toHaveBeenCalled();
-    expect(movePathToTrash).not.toHaveBeenCalled();
-  });
+      await expect(service.deleteProfile(profileName)).rejects.toThrow(
+        new RegExp(`profile "${profileName}" not found`),
+      );
+      expect(writeConfigFile).not.toHaveBeenCalled();
+      expect(ctx.forProfile).not.toHaveBeenCalled();
+      expect(movePathToTrash).not.toHaveBeenCalled();
+    },
+  );
 
   it("deletes local profiles and moves data to Trash", async () => {
     const resolved = resolveBrowserConfig({

@@ -35,7 +35,10 @@ function formatMergePatchArrayEntryPath(arrayPath: string): string {
 export function allowConfigMergePatchBlockedObjectKey(
   context: MergePatchBlockedObjectKeyContext,
 ): boolean {
-  return context.parentPath === "browser.profiles" && context.key === "constructor";
+  return (
+    context.parentPath === "browser.profiles" &&
+    (context.key === "constructor" || context.key === "prototype")
+  );
 }
 
 function shouldSkipMergePatchKey(

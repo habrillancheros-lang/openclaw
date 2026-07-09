@@ -84,41 +84,44 @@ describe("runtime config snapshot writes", () => {
     expect(projected).toBe(independentConfig);
   });
 
-  it("preserves constructor browser profile keys when projecting onto runtime source snapshots", () => {
-    const sourceConfig: OpenClawConfig = {
-      ...createSourceConfig(),
-      browser: {
-        profiles: {},
-      },
-    };
-    const runtimeConfig: OpenClawConfig = {
-      ...createRuntimeConfig(),
-      browser: {
-        profiles: {},
-      },
-    };
-    const editedRuntimeConfig = {
-      ...runtimeConfig,
-      browser: {
-        profiles: {
-          constructor: {
-            cdpPort: 18801,
-            constructor: { polluted: true },
-            prototype: { polluted: true },
+  it.each(["constructor", "prototype"] as const)(
+    "preserves %s browser profile keys when projecting onto runtime source snapshots",
+    (profileName) => {
+      const sourceConfig: OpenClawConfig = {
+        ...createSourceConfig(),
+        browser: {
+          profiles: {},
+        },
+      };
+      const runtimeConfig: OpenClawConfig = {
+        ...createRuntimeConfig(),
+        browser: {
+          profiles: {},
+        },
+      };
+      const editedRuntimeConfig = {
+        ...runtimeConfig,
+        browser: {
+          profiles: {
+            [profileName]: {
+              cdpPort: 18801,
+              constructor: { polluted: true },
+              prototype: { polluted: true },
+            },
           },
         },
-      },
-    } as unknown as OpenClawConfig;
+      } as unknown as OpenClawConfig;
 
-    setRuntimeConfigSnapshot(runtimeConfig, sourceConfig);
+      setRuntimeConfigSnapshot(runtimeConfig, sourceConfig);
 
-    const projected = projectConfigOntoRuntimeSourceSnapshot(editedRuntimeConfig);
-    const profiles = projected.browser?.profiles as Record<string, Record<string, unknown>>;
-    const constructorProfile = profiles["constructor"];
+      const projected = projectConfigOntoRuntimeSourceSnapshot(editedRuntimeConfig);
+      const profiles = projected.browser?.profiles as Record<string, Record<string, unknown>>;
+      const profile = profiles[profileName];
 
-    expect(Object.hasOwn(profiles, "constructor")).toBe(true);
-    expect(constructorProfile?.cdpPort).toBe(18801);
-    expect(Object.hasOwn(constructorProfile ?? {}, "constructor")).toBe(false);
-    expect(Object.hasOwn(constructorProfile ?? {}, "prototype")).toBe(false);
-  });
+      expect(Object.hasOwn(profiles, profileName)).toBe(true);
+      expect(profile?.cdpPort).toBe(18801);
+      expect(Object.hasOwn(profile ?? {}, "constructor")).toBe(false);
+      expect(Object.hasOwn(profile ?? {}, "prototype")).toBe(false);
+    },
+  );
 });

@@ -13,30 +13,33 @@ import {
 import type { OpenClawConfig } from "./types.js";
 
 describe("config io write prepare", () => {
-  it("treats constructor as an own config key when creating merge patches", () => {
-    const patch = createMergePatch(
-      {
-        browser: {
-          profiles: {
-            constructor: { cdpPort: 18801, color: "#0066CC" },
+  it.each(["constructor", "prototype"] as const)(
+    "treats %s as an own config key when creating merge patches",
+    (profileName) => {
+      const patch = createMergePatch(
+        {
+          browser: {
+            profiles: {
+              [profileName]: { cdpPort: 18801, color: "#0066CC" },
+            },
           },
         },
-      },
-      {
-        browser: {
-          profiles: {},
+        {
+          browser: {
+            profiles: {},
+          },
         },
-      },
-    );
+      );
 
-    expect(patch).toEqual({
-      browser: {
-        profiles: {
-          constructor: null,
+      expect(patch).toEqual({
+        browser: {
+          profiles: {
+            [profileName]: null,
+          },
         },
-      },
-    });
-  });
+      });
+    },
+  );
 
   it("persists caller changes onto resolved config without leaking runtime defaults", () => {
     const persisted = resolvePersistCandidateForWrite({

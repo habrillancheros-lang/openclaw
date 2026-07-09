@@ -41,60 +41,66 @@ describe("applyMergePatch prototype pollution guard", () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it("allows constructor only as a browser profile record key", () => {
-    const result = applyMergePatch(
-      { browser: { profiles: {} } },
-      {
-        browser: {
-          profiles: {
-            constructor: {
-              cdpPort: 18801,
-              color: "#0066CC",
-              constructor: { polluted: true },
-              prototype: { polluted: true },
+  it.each(["constructor", "prototype"] as const)(
+    "allows %s only as a browser profile record key",
+    (profileName) => {
+      const result = applyMergePatch(
+        { browser: { profiles: {} } },
+        {
+          browser: {
+            profiles: {
+              [profileName]: {
+                cdpPort: 18801,
+                color: "#0066CC",
+                constructor: { polluted: true },
+                prototype: { polluted: true },
+              },
             },
           },
         },
-      },
-      { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
-    ) as {
-      browser?: { profiles?: Record<string, Record<string, unknown>> };
-    };
+        { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
+      ) as {
+        browser?: { profiles?: Record<string, Record<string, unknown>> };
+      };
 
-    const profiles = result.browser?.profiles ?? {};
-    expect(Object.hasOwn(profiles, "constructor")).toBe(true);
-    const constructorProfile = profiles["constructor"];
-    expect(constructorProfile?.cdpPort).toBe(18801);
-    expect(Object.hasOwn(constructorProfile ?? {}, "constructor")).toBe(false);
-    expect(Object.hasOwn(constructorProfile ?? {}, "prototype")).toBe(false);
-    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
-  });
+      const profiles = result.browser?.profiles ?? {};
+      expect(Object.hasOwn(profiles, profileName)).toBe(true);
+      const profile = profiles[profileName];
+      expect(profile?.cdpPort).toBe(18801);
+      expect(Object.hasOwn(profile ?? {}, "constructor")).toBe(false);
+      expect(Object.hasOwn(profile ?? {}, "prototype")).toBe(false);
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    },
+  );
 
-  it("deletes constructor browser profile record keys without allowing other paths", () => {
-    const result = applyMergePatch(
-      {
-        browser: {
-          profiles: {
-            constructor: { cdpPort: 18801, color: "#0066CC" },
+  it.each(["constructor", "prototype"] as const)(
+    "deletes %s browser profile record keys without allowing other paths",
+    (profileName) => {
+      const result = applyMergePatch(
+        {
+          browser: {
+            profiles: {
+              [profileName]: { cdpPort: 18801, color: "#0066CC" },
+            },
           },
         },
-      },
-      {
-        constructor: { polluted: true },
-        browser: {
-          constructor: { polluted: true },
-          profiles: {
-            constructor: null,
+        {
+          [profileName]: { polluted: true },
+          browser: {
+            [profileName]: { polluted: true },
+            profiles: {
+              [profileName]: null,
+            },
           },
         },
-      },
-      { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
-    ) as {
-      browser?: { profiles?: Record<string, unknown> };
-    };
+        { allowBlockedObjectKey: allowConfigMergePatchBlockedObjectKey },
+      ) as {
+        browser?: { profiles?: Record<string, unknown> };
+      };
 
-    expect(Object.hasOwn(result, "constructor")).toBe(false);
-    expect(Object.hasOwn(result.browser ?? {}, "constructor")).toBe(false);
-    expect(Object.hasOwn(result.browser?.profiles ?? {}, "constructor")).toBe(false);
-  });
+      expect(Object.hasOwn(result, profileName)).toBe(false);
+      expect(Object.hasOwn(result.browser ?? {}, profileName)).toBe(false);
+      expect(Object.hasOwn(result.browser?.profiles ?? {}, profileName)).toBe(false);
+    },
+  );
 });
