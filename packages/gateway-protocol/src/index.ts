@@ -164,6 +164,8 @@ import {
   ChatMessageGetParamsSchema,
   type ChatInjectParams,
   ChatInjectParamsSchema,
+  type ChatInjectBashExecutionParams,
+  ChatInjectBashExecutionParamsSchema,
   ChatSendParamsSchema,
   type ConfigApplyParams,
   ConfigApplyParamsSchema,
@@ -1102,6 +1104,9 @@ export const validateChatMessageGetParams = lazyCompile(ChatMessageGetParamsSche
 export const validateChatSendParams = lazyCompile(ChatSendParamsSchema);
 export const validateChatAbortParams = lazyCompile<ChatAbortParams>(ChatAbortParamsSchema);
 export const validateChatInjectParams = lazyCompile<ChatInjectParams>(ChatInjectParamsSchema);
+export const validateChatInjectBashExecutionParams = lazyCompile<ChatInjectBashExecutionParams>(
+  ChatInjectBashExecutionParamsSchema,
+);
 export const validateChatEvent = lazyCompile(ChatEventSchema);
 export const validateChatMessageGetResult = lazyCompile(ChatMessageGetResultSchema);
 export const validateUpdateStatusParams = lazyCompile<UpdateStatusParams>(UpdateStatusParamsSchema);
@@ -1439,6 +1444,7 @@ export {
   ChatMetadataParamsSchema,
   ChatSendParamsSchema,
   ChatInjectParamsSchema,
+  ChatInjectBashExecutionParamsSchema,
   UpdateRunParamsSchema,
   TickEventSchema,
   ShutdownEventSchema,
@@ -1724,6 +1730,7 @@ export type {
   UpdateStatusParams,
   UpdateRunParams,
   ChatInjectParams,
+  ChatInjectBashExecutionParams,
   WorktreeRecord,
   WorktreesListParams,
   WorktreesListResult,
