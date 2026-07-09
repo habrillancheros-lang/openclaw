@@ -25,11 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -102,15 +102,12 @@ internal fun ProvidersModelsScreen(
           ProviderSectionLabel(title = "Providers and configured models")
         }
 
-        item {
-          if (!isConnected && providerRows.isEmpty()) {
+        if (!isConnected && providerRows.isEmpty()) {
+          item {
             ClawEmptyState(title = "Gateway offline", body = "Connect your Gateway to load provider model config.")
-          } else {
-            ProviderList(
-              rows = providerRows,
-              refreshing = refreshing,
-            )
           }
+        } else {
+          providerListItems(rows = providerRows, refreshing = refreshing)
         }
 
         errorText?.let { message ->
@@ -192,34 +189,52 @@ private fun providerPriority(provider: String): Int =
     else -> 100
   }
 
-@Composable
-private fun ProviderList(
+private fun LazyListScope.providerListItems(
   rows: List<ProviderRow>,
   refreshing: Boolean,
 ) {
-  ClawPanel(contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-    Column {
-      if (rows.isEmpty()) {
-        ProviderListRow(
-          row =
-            ProviderRow(
-              id = "loading",
-              name = "Provider catalog",
-              status = if (refreshing) "Loading" else "No providers",
-              ready = false,
-              modelCount = 0,
-            ),
-        )
-      } else {
-        rows.forEachIndexed { index, row ->
-          ProviderListRow(
-            row = row,
-          )
-          if (index != rows.lastIndex) {
-            HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-          }
-        }
+  if (rows.isEmpty()) {
+    item(key = "provider-catalog-empty") {
+      ProviderListRow(
+        row =
+          ProviderRow(
+            id = "loading",
+            name = "Provider catalog",
+            status = if (refreshing) "Loading" else "No providers",
+            ready = false,
+            modelCount = 0,
+          ),
+      )
+    }
+    return
+  }
+  rows.forEach { row ->
+    item(key = "provider:${row.id}") {
+      ProviderListRow(row = row)
+    }
+    items(
+      count = row.models.size,
+      key = { index -> "model:${row.id}:$index:${row.models[index].id}" },
+    ) { index ->
+      Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+        ProviderModelRow(model = row.models[index])
       }
+    }
+  }
+}
+
+@Composable
+private fun ProviderListRow(
+  row: ProviderRow,
+) {
+  ClawPanel(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      ProviderBadge(text = row.name)
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(text = row.name, style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text = if (row.modelCount > 0) "${row.modelCount} provider models" else "No provider model IDs", style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp), color = ClawTheme.colors.textMuted, maxLines = 1)
+      }
+      ProviderStatusPill(ready = row.ready, status = row.status)
     }
   }
 }
@@ -267,31 +282,6 @@ private fun ProviderMetricTile(
     Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
       Text(text = value, style = ClawTheme.type.title, color = ClawTheme.colors.text, maxLines = 1)
       Text(text = label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 1)
-    }
-  }
-}
-
-@Composable
-private fun ProviderListRow(
-  row: ProviderRow,
-) {
-  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      ProviderBadge(text = row.name)
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(text = row.name, style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(text = if (row.modelCount > 0) "${row.modelCount} provider models" else "No provider model IDs", style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp), color = ClawTheme.colors.textMuted, maxLines = 1)
-      }
-      ProviderStatusPill(ready = row.ready, status = row.status)
-    }
-    if (row.models.isNotEmpty()) {
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        row.models.forEach { model ->
-          ProviderModelRow(
-            model = model,
-          )
-        }
-      }
     }
   }
 }
