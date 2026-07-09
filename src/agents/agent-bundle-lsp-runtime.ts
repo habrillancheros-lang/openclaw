@@ -186,6 +186,17 @@ function parseLspMessages(buffer: Buffer): { messages: unknown[]; remaining: Buf
     }
 
     const contentLength = Number.parseInt(match[1], 10);
+    // Reject oversized messages to prevent memory exhaustion from a
+    // malicious or misbehaving LSP server.
+    const MAX_LSP_MESSAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+    if (
+      !Number.isSafeInteger(contentLength) ||
+      contentLength < 0 ||
+      contentLength > MAX_LSP_MESSAGE_BYTES
+    ) {
+      remaining = remaining.subarray(headerEnd + headerSeparator.length);
+      continue;
+    }
     const bodyStart = headerEnd + headerSeparator.length;
     const bodyEnd = bodyStart + contentLength;
 
