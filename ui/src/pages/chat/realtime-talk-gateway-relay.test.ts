@@ -23,9 +23,12 @@ const processors: MockProcessor[] = [];
 let getUserMedia: ReturnType<typeof vi.fn>;
 
 class MockAudioContext {
-  readonly currentTime = 0;
   readonly destination = {};
   readonly close = vi.fn(async () => undefined);
+
+  get currentTime() {
+    return Date.now() / 1000;
+  }
 
   createMediaStreamSource() {
     return {
@@ -105,6 +108,10 @@ function pumpMicrophone(samples: Float32Array): void {
   });
 }
 
+function zeroPcmBase64(sampleCount: number): string {
+  return btoa(String.fromCharCode(...new Uint8Array(sampleCount * 2)));
+}
+
 function requestCallsFor(
   client: RealtimeTalkTransportContext["client"],
   method: string,
@@ -129,6 +136,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     listeners.clear();
     processors.length = 0;
@@ -234,7 +242,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
       payload: {
         relaySessionId: "relay-1",
         type: "audio",
-        audioBase64: "AAAA",
+        audioBase64: zeroPcmBase64(2400),
       },
     });
     pumpMicrophone(new Float32Array(4096));
@@ -482,6 +490,241 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     transport.stop();
   });
 
+  it("delays final tool results until queued relay playback drains", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const client = createClient();
+    vi.mocked(client["request"]).mockImplementation(async (method) => {
+      if (method === "talk.client.toolCall") {
+        return { runId: "run-1" };
+      }
+      return {};
+    });
+    const transport = new GatewayRelayRealtimeTalkTransport(createSession(), {
+      callbacks: {},
+      client,
+      sessionKey: "main",
+    });
+
+    await transport.start();
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "audio",
+        audioBase64: zeroPcmBase64(24000),
+      },
+    });
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "toolCall",
+        callId: "call-1",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question: "status?" },
+      },
+    });
+    await vi.waitFor(() => expect(requestCallsFor(client, "talk.client.toolCall")).toHaveLength(1));
+
+    emitGatewayFrame({
+      event: "chat",
+      payload: { runId: "run-1", state: "final", message: { text: "ready" } },
+    });
+
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "audio",
+        audioBase64: zeroPcmBase64(24000),
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(client["request"]).toHaveBeenCalledWith("talk.session.submitToolResult", {
+      sessionId: "relay-1",
+      callId: "call-1",
+      result: { result: "ready" },
+    });
+    transport.stop();
+  });
+
+  it("drops delayed final tool results when the relay transport closes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const client = createClient();
+    vi.mocked(client["request"]).mockImplementation(async (method) => {
+      if (method === "talk.client.toolCall") {
+        return { runId: "run-1" };
+      }
+      return {};
+    });
+    const transport = new GatewayRelayRealtimeTalkTransport(createSession(), {
+      callbacks: {},
+      client,
+      sessionKey: "main",
+    });
+
+    await transport.start();
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "audio",
+        audioBase64: zeroPcmBase64(24000),
+      },
+    });
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "toolCall",
+        callId: "call-1",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question: "status?" },
+      },
+    });
+    await vi.waitFor(() => expect(requestCallsFor(client, "talk.client.toolCall")).toHaveLength(1));
+
+    emitGatewayFrame({
+      event: "chat",
+      payload: { runId: "run-1", state: "final", message: { text: "ready" } },
+    });
+    await Promise.resolve();
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+
+    transport.stop();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+  });
+
+  it("releases delayed final tool results when relay playback is cleared", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const client = createClient();
+    vi.mocked(client["request"]).mockImplementation(async (method) => {
+      if (method === "talk.client.toolCall") {
+        return { runId: "run-1" };
+      }
+      return {};
+    });
+    const transport = new GatewayRelayRealtimeTalkTransport(createSession(), {
+      callbacks: {},
+      client,
+      sessionKey: "main",
+    });
+
+    await transport.start();
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "audio",
+        audioBase64: zeroPcmBase64(24000),
+      },
+    });
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "toolCall",
+        callId: "call-1",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question: "status?" },
+      },
+    });
+    await vi.waitFor(() => expect(requestCallsFor(client, "talk.client.toolCall")).toHaveLength(1));
+
+    emitGatewayFrame({
+      event: "chat",
+      payload: { runId: "run-1", state: "final", message: { text: "ready" } },
+    });
+    await Promise.resolve();
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "clear",
+      },
+    });
+    expect(client["request"]).toHaveBeenCalledWith("talk.session.submitToolResult", {
+      sessionId: "relay-1",
+      callId: "call-1",
+      result: { result: "ready" },
+    });
+    transport.stop();
+  });
+
+  it("drops delayed final tool results when barge-in cancels relay playback", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const client = createClient();
+    vi.mocked(client["request"]).mockImplementation(async (method) => {
+      if (method === "talk.client.toolCall") {
+        return { runId: "run-1" };
+      }
+      return {};
+    });
+    const transport = new GatewayRelayRealtimeTalkTransport(createSession(), {
+      callbacks: {},
+      client,
+      sessionKey: "main",
+    });
+    const speech = new Float32Array(4096).fill(0.25);
+
+    await transport.start();
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "audio",
+        audioBase64: zeroPcmBase64(24000),
+      },
+    });
+    emitGatewayFrame({
+      event: "talk.event",
+      payload: {
+        relaySessionId: "relay-1",
+        type: "toolCall",
+        callId: "call-1",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: { question: "status?" },
+      },
+    });
+    await vi.waitFor(() => expect(requestCallsFor(client, "talk.client.toolCall")).toHaveLength(1));
+
+    emitGatewayFrame({
+      event: "chat",
+      payload: { runId: "run-1", state: "final", message: { text: "ready" } },
+    });
+    await Promise.resolve();
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+
+    pumpMicrophone(speech);
+    pumpMicrophone(speech);
+    pumpMicrophone(speech);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(requestCallsFor(client, "talk.session.cancelOutput")).toEqual([
+      [
+        "talk.session.cancelOutput",
+        {
+          sessionId: "relay-1",
+          reason: "barge-in",
+        },
+      ],
+    ]);
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
+    transport.stop();
+  });
+
   it("treats server relay tool results as terminal for active consult calls", async () => {
     const client = createClient();
     vi.mocked(client["request"]).mockImplementation(async (method) => {
@@ -663,13 +906,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
       event: "chat",
       payload: { runId: "run-1", state: "final", message: { text: "late answer" } },
     });
-    expect(client["request"]).toHaveBeenCalledWith("talk.session.submitToolResult", {
-      sessionId: "relay-1",
-      callId: "call-1",
-      result: {
-        status: "cancelled",
-        message: "Cancelled the active OpenClaw run.",
-      },
-    });
+    expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(0);
   });
 });
