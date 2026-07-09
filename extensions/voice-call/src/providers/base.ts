@@ -91,6 +91,24 @@ export interface VoiceCallProvider {
   stopListening(input: StopListeningInput): Promise<void>;
 
   /**
+   * Validate a per-call media stream token.
+   *
+   * Providers that support authenticated media streams (e.g. Twilio with
+   * per-call stream tokens embedded in TwiML `<Parameter>`) implement this
+   * to verify the token sent in the WebSocket `start` frame.
+   *
+   * When a provider does not implement this method, the media-stream handler
+   * **rejects** the stream (fail-closed) to prevent unauthenticated audio
+   * injection for providers without stream-level credential support.
+   *
+   * @param callId - Provider-level call identifier (e.g. Twilio CallSid).
+   * @param token  - Token from the WebSocket start frame (query string or
+   *                 customParameters), if any.
+   * @returns `true` when the token is valid for the given call.
+   */
+  isValidStreamToken?(callId: string, token?: string): boolean;
+
+  /**
    * Query provider for current call status.
    * Used to verify persisted calls are still active on restart.
    * Must return `isUnknown: true` for transient errors (network, 5xx)

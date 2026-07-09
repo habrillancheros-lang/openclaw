@@ -365,14 +365,19 @@ export class VoiceCallWebhookServer {
         if (!call) {
           return false;
         }
-        if (this.provider.name === "twilio") {
-          const twilio = this.provider as TwilioProvider;
-          if (!twilio.isValidStreamToken(callId, token)) {
-            console.warn(`[voice-call] Rejecting media stream: invalid token for ${callId}`);
+        if (this.provider.isValidStreamToken) {
+          if (!this.provider.isValidStreamToken(callId, token)) {
+            console.warn(
+              `[voice-call] Rejecting media stream: invalid token for ${callId}; provider=${this.provider.name}`,
+            );
             return false;
           }
+          return true;
         }
-        return true;
+        console.warn(
+          `[voice-call] Rejecting media stream: no stream auth for provider=${this.provider.name}; callId=${callId}`,
+        );
+        return false;
       },
       onTranscript: (providerCallId, transcript) => {
         const safeTranscript = sanitizeTranscriptForLog(transcript);
