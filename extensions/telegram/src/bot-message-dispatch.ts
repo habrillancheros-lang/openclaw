@@ -1595,6 +1595,7 @@ export const dispatchTelegramMessage = async ({
     return final.timestamp;
   };
   const deliveryBaseOptions = {
+    cfg,
     chatId: String(chatId),
     accountId: route.accountId,
     sessionKeyForInternalHooks: ctxPayload.SessionKey,
