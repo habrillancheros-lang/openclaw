@@ -25,6 +25,7 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
+import { openAIProviderUsesCodexRuntimeByDefault } from "../../agents/openai-routing.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
@@ -149,11 +150,13 @@ function profileModeAllowedForModel(
   provider: string,
   modelApi: string | undefined,
   mode: AuthProfileCredential["type"],
+  cfg: OpenClawConfig,
 ): boolean {
   return (
     normalizeProviderId(provider) !== "openai" ||
-    modelApi === undefined ||
     modelApi === "openai-chatgpt-responses" ||
+    (modelApi === undefined &&
+      openAIProviderUsesCodexRuntimeByDefault({ provider, config: cfg })) ||
     mode === "api_key"
   );
 }
@@ -162,9 +165,17 @@ function profileHasReadOnlyAvailableAuth(params: {
   credential: AuthProfileCredential;
   provider: string;
   modelApi?: string;
+  cfg: OpenClawConfig;
   now: number;
 }): ModelsListAvailability {
-  if (!profileModeAllowedForModel(params.provider, params.modelApi, params.credential.type)) {
+  if (
+    !profileModeAllowedForModel(
+      params.provider,
+      params.modelApi,
+      params.credential.type,
+      params.cfg,
+    )
+  ) {
     return false;
   }
   if (params.credential.type === "api_key") {
@@ -212,6 +223,7 @@ function hasReadOnlyAvailableProfileAuth(params: {
       credential,
       provider: params.provider,
       modelApi: params.modelApi,
+      cfg: params.cfg,
       now,
     });
     if (available === true) {

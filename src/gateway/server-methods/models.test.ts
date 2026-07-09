@@ -191,6 +191,78 @@ describe("models.list", () => {
     });
   });
 
+  it("distinguishes native and custom OpenAI endpoints when API is omitted", async () => {
+    await withoutOpenAIEnvAuth(async () => {
+      await withOpenClawTestState(
+        {
+          layout: "state-only",
+          prefix: "openclaw-models-list-provider-config-api-",
+          agentEnv: "main",
+        },
+        async (state) => {
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              "openai:chatgpt": {
+                type: "oauth",
+                provider: "openai",
+                access: "chatgpt-access",
+                refresh: "chatgpt-refresh",
+                expires: Date.now() + 30 * 60_000,
+              },
+            },
+          });
+          for (const testCase of [
+            { baseUrl: "https://api.openai.com/v1", available: true, label: "native" },
+            {
+              baseUrl: "https://openai-compatible.example.com/v1",
+              available: false,
+              label: "custom",
+            },
+          ]) {
+            const runtimeConfig = {
+              models: {
+                providers: {
+                  openai: {
+                    baseUrl: testCase.baseUrl,
+                    models: [{ id: "compatible-model", name: "Compatible Model" }],
+                  },
+                },
+              },
+            } as unknown as OpenClawConfig;
+            setRuntimeConfigSnapshot(runtimeConfig, runtimeConfig);
+            try {
+              const { request, respond } = requestModelsList({
+                view: "provider-config",
+                runtimeConfig,
+                loadGatewayModelCatalog: vi.fn(() => Promise.reject(new Error("unused"))),
+                reqId: `req-models-list-provider-config-${testCase.label}`,
+              });
+              await request;
+
+              expect(respond).toHaveBeenCalledWith(
+                true,
+                {
+                  models: [
+                    {
+                      id: "compatible-model",
+                      name: "Compatible Model",
+                      provider: "openai",
+                      available: testCase.available,
+                    },
+                  ],
+                },
+                undefined,
+              );
+            } finally {
+              clearRuntimeConfigSnapshot();
+            }
+          }
+        },
+      );
+    });
+  });
+
   it("keeps SecretRef configured fallback rows unknown when catalog discovery times out", async () => {
     const catalog = createDeferred<never>();
     const loadGatewayModelCatalog = vi.fn(() => catalog.promise);
