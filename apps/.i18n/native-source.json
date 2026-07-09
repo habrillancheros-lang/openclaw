@@ -2106,32 +2106,8 @@
       "id": "native.android.cf8344d3562e28e3"
     },
     {
-      "kind": "ui-call",
-      "line": 85,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Remove model",
-      "surface": "android",
-      "id": "native.android.c05fc5f151af0340"
-    },
-    {
-      "kind": "ui-call",
-      "line": 86,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Remove ${model.provider}/${model.id} from provider model config?",
-      "surface": "android",
-      "id": "native.android.d16a4d6fb8c9fd97"
-    },
-    {
-      "kind": "ui-call",
-      "line": 100,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Cancel",
-      "surface": "android",
-      "id": "native.android.36486e7c6f3abbf5"
-    },
-    {
       "kind": "ui-named-argument",
-      "line": 123,
+      "line": 78,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Back",
       "surface": "android",
@@ -2139,7 +2115,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 126,
+      "line": 81,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Providers & Models",
       "surface": "android",
@@ -2147,7 +2123,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 128,
+      "line": 83,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Review provider-configured model IDs and availability.",
       "surface": "android",
@@ -2155,7 +2131,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 157,
+      "line": 102,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Provider-configured models",
       "surface": "android",
@@ -2163,7 +2139,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 162,
+      "line": 107,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Connect your Gateway to load provider model config.",
       "surface": "android",
@@ -2171,7 +2147,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 162,
+      "line": 107,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Gateway offline",
       "surface": "android",
@@ -2179,7 +2155,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 227,
+      "line": 156,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Needs attention",
       "surface": "android",
@@ -2187,7 +2163,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 278,
+      "line": 203,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Loading",
       "surface": "android",
@@ -2195,7 +2171,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 278,
+      "line": 203,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "No providers",
       "surface": "android",
@@ -2203,71 +2179,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 320,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Configure model",
-      "surface": "android",
-      "id": "native.android.aa2ec7467c5f5091"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 322,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Add or update a provider model ID. Allowlist-only models are managed outside this screen.",
-      "surface": "android",
-      "id": "native.android.e9e403e88e10b0fb"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 326,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Provider, e.g. openai",
-      "surface": "android",
-      "id": "native.android.e058e6a956d7e567"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 327,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Model ID, e.g. gpt-5.5",
-      "surface": "android",
-      "id": "native.android.e3df22e423b797fd"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 328,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Display name (optional)",
-      "surface": "android",
-      "id": "native.android.ccd0e12dad1e6c02"
-    },
-    {
-      "kind": "conditional-branch",
-      "line": 331,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Save model",
-      "surface": "android",
-      "id": "native.android.af4a3ffc36807d08"
-    },
-    {
-      "kind": "conditional-branch",
-      "line": 331,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Saving",
-      "surface": "android",
-      "id": "native.android.d5b984b0d454d230"
-    },
-    {
-      "kind": "ui-call",
-      "line": 345,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Dismiss",
-      "surface": "android",
-      "id": "native.android.526719c52418d1dd"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 366,
+      "line": 235,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Ready",
       "surface": "android",
@@ -2275,7 +2187,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 367,
+      "line": 236,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Models",
       "surface": "android",
@@ -2283,7 +2195,7 @@
     },
     {
       "kind": "ui-named-argument",
-      "line": 368,
+      "line": 237,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Needs",
       "surface": "android",
@@ -2291,7 +2203,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 371,
+      "line": 240,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Connect your Gateway to view provider model config.",
       "surface": "android",
@@ -2299,7 +2211,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 371,
+      "line": 240,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refresh to load provider model config and readiness from your Gateway.",
       "surface": "android",
@@ -2307,7 +2219,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 375,
+      "line": 244,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refresh",
       "surface": "android",
@@ -2315,7 +2227,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 375,
+      "line": 244,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Refreshing",
       "surface": "android",
@@ -2323,7 +2235,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 413,
+      "line": 278,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "${row.modelCount} provider models",
       "surface": "android",
@@ -2331,31 +2243,15 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 413,
+      "line": 278,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "No provider model IDs",
       "surface": "android",
       "id": "native.android.1f201057f59d108b"
     },
     {
-      "kind": "ui-named-argument",
-      "line": 455,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Test",
-      "surface": "android",
-      "id": "native.android.a709c8b1fc8f9edd"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 456,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Remove",
-      "surface": "android",
-      "id": "native.android.25b3481d36aabf1c"
-    },
-    {
       "kind": "conditional-branch",
-      "line": 496,
+      "line": 346,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Available",
       "surface": "android",
@@ -2363,7 +2259,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 497,
+      "line": 347,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Unavailable",
       "surface": "android",
@@ -2371,7 +2267,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 498,
+      "line": 348,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Unknown",
       "surface": "android",

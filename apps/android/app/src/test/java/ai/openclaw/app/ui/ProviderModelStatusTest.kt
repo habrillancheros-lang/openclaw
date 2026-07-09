@@ -2,7 +2,6 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayModelProviderSummary
 import ai.openclaw.app.GatewayModelSummary
-import ai.openclaw.app.modelResultKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -64,11 +63,6 @@ class ProviderModelStatusTest {
     assertEquals("custom", rows.single().id)
     assertFalse(rows.single().ready)
     assertEquals("Needs attention", rows.single().status)
-  }
-
-  @Test
-  fun modelResultKeyNormalizesProviderOnly() {
-    assertEquals("openai/GPT-5.5", modelResultKey(" OpenAI ", "GPT-5.5"))
   }
 
   private fun model(

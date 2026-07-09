@@ -6,6 +6,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshots,
   replaceRuntimeAuthProfileStoreSnapshots,
 } from "../../agents/auth-profiles.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferred } from "../../test-utils/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -41,7 +42,7 @@ function createDemoOAuthStore(params: { access: string; expires: number }) {
 }
 
 function requestModelsList(params: {
-  view: "configured" | "all";
+  view: "configured" | "provider-config" | "all";
   respond?: ReturnType<typeof vi.fn>;
   runtimeConfig?: OpenClawConfig;
   loadGatewayModelCatalog: () => Promise<Array<Record<string, unknown>>>;
@@ -116,6 +117,62 @@ describe("models.list", () => {
         expect(loadGatewayModelCatalog).toHaveBeenCalledWith({ readOnly: true });
       } finally {
         vi.useRealTimers();
+      }
+    });
+  });
+
+  it("uses the active runtime source snapshot for provider-config view", async () => {
+    await withoutOpenAIEnvAuth(async () => {
+      const runtimeConfig = {
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "https://runtime.example.com",
+              models: [{ id: "runtime-only", name: "Runtime Only" }],
+            },
+          },
+        },
+      } as unknown as OpenClawConfig;
+      const sourceConfig = {
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "https://source.example.com",
+              models: [{ id: "source-model", name: "Source Model" }],
+            },
+          },
+        },
+      } as unknown as OpenClawConfig;
+      const loadGatewayModelCatalog = vi.fn(() =>
+        Promise.reject(new Error("catalog should not load")),
+      );
+      setRuntimeConfigSnapshot(runtimeConfig, sourceConfig);
+      try {
+        const { request, respond } = requestModelsList({
+          view: "provider-config",
+          runtimeConfig,
+          loadGatewayModelCatalog,
+          reqId: "req-models-list-provider-config-source-snapshot",
+        });
+        await request;
+
+        expect(respond).toHaveBeenCalledWith(
+          true,
+          {
+            models: [
+              {
+                id: "source-model",
+                name: "Source Model",
+                provider: "openai",
+                available: false,
+              },
+            ],
+          },
+          undefined,
+        );
+        expect(loadGatewayModelCatalog).not.toHaveBeenCalled();
+      } finally {
+        clearRuntimeConfigSnapshot();
       }
     });
   });

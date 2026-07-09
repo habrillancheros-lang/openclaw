@@ -2,16 +2,12 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayModelProviderSummary
 import ai.openclaw.app.GatewayModelSummary
-import ai.openclaw.app.GatewayModelTestResult
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.modelResultKey
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawPanel
-import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,20 +29,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,41 +57,7 @@ internal fun ProvidersModelsScreen(
   val providers by viewModel.modelAuthProviders.collectAsState()
   val refreshing by viewModel.providerModelCatalogRefreshing.collectAsState()
   val errorText by viewModel.providerModelCatalogErrorText.collectAsState()
-  val actionState by viewModel.modelConfigActionState.collectAsState()
-  val testResults by viewModel.modelTestResults.collectAsState()
   val providerRows = providerRows(providers = providers, models = models)
-  var pendingRemoval by remember { mutableStateOf<GatewayModelSummary?>(null) }
-
-  LaunchedEffect(isConnected) {
-    if (isConnected) {
-      viewModel.refreshProviderModelCatalog()
-    }
-  }
-
-  pendingRemoval?.let { model ->
-    AlertDialog(
-      onDismissRequest = { pendingRemoval = null },
-      title = { Text("Remove model") },
-      text = { Text("Remove ${model.provider}/${model.id} from provider model config?") },
-      confirmButton = {
-        TextButton(
-          onClick = {
-            viewModel.removeConfiguredModel(provider = model.provider, modelId = model.id)
-            pendingRemoval = null
-          },
-          enabled = !actionState.inFlight,
-        ) {
-          Text("Remove")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { pendingRemoval = null }) {
-          Text("Cancel")
-        }
-      },
-    )
-  }
-
   ClawScaffold(
     contentPadding = PaddingValues(start = 20.dp, top = 13.dp, end = 20.dp, bottom = 6.dp),
     contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
@@ -144,16 +99,6 @@ internal fun ProvidersModelsScreen(
         }
 
         item {
-          ModelManagementPanel(
-            isConnected = isConnected,
-            inFlight = actionState.inFlight,
-            message = actionState.message,
-            onDismissMessage = viewModel::clearModelConfigMessage,
-            onConfigureModel = viewModel::configureModel,
-          )
-        }
-
-        item {
           ProviderSectionLabel(title = "Provider-configured models")
         }
 
@@ -164,10 +109,6 @@ internal fun ProvidersModelsScreen(
             ProviderList(
               rows = providerRows,
               refreshing = refreshing,
-              actionInFlight = actionState.inFlight,
-              testResults = testResults,
-              onTestModel = viewModel::testConfiguredModel,
-              onRemoveModel = { pendingRemoval = it },
             )
           }
         }
@@ -193,44 +134,32 @@ internal data class ProviderRow(
   val models: List<GatewayModelSummary> = emptyList(),
 )
 
-/** Combines gateway auth-provider readiness with provider-authored model config. */
+/** Combines provider-authored model config with auth-provider readiness when available. */
 internal fun providerRows(
   providers: List<GatewayModelProviderSummary>,
   models: List<GatewayModelSummary>,
 ): List<ProviderRow> {
-  val modelsByProvider = models.groupBy { it.provider.trim().lowercase() }
-  val sortedModelsByProvider = modelsByProvider.mapValues { (_, providerModels) -> providerModels.sortedWith(modelComparator) }
-  val authRows =
-    providers
-      .map { provider ->
-        val providerModels = sortedModelsByProvider[provider.id.trim().lowercase()].orEmpty()
-        val ready = modelProviderReady(provider.status) || providerModels.any { it.available == true }
-        ProviderRow(
-          id = provider.id,
-          name = provider.displayName,
-          status = if (ready) "Ready" else "Needs attention",
-          ready = ready,
-          modelCount = providerModels.size,
-          models = providerModels,
-        )
-      }
-  val authProviderIds = authRows.mapTo(mutableSetOf()) { it.id.trim().lowercase() }
-  val configuredModelRows =
+  val providersById = providers.associateBy { it.id.trim().lowercase() }
+  val sortedModelsByProvider = models.groupBy { it.provider.trim().lowercase() }.mapValues { (_, providerModels) -> providerModels.sortedWith(modelComparator) }
+  val rows =
     sortedModelsByProvider
-      .filterKeys { provider -> provider !in authProviderIds }
       .map { (provider, providerModels) ->
         val firstProvider = providerModels.firstOrNull()?.provider?.takeIf { it.isNotBlank() } ?: provider
-        val ready = providerModels.any { it.available == true } || providerModels.none { it.available == false }
+        val authProvider = providersById[provider]
+        val ready =
+          authProvider?.let { modelProviderReady(it.status) } == true ||
+            providerModels.any { it.available == true } ||
+            (authProvider == null && providerModels.none { it.available == false })
         ProviderRow(
           id = firstProvider,
-          name = providerDisplayName(firstProvider),
+          name = authProvider?.displayName ?: providerDisplayName(firstProvider),
           status = if (ready) "Ready" else "Needs attention",
           ready = ready,
           modelCount = providerModels.size,
           models = providerModels,
         )
       }
-  return (authRows + configuredModelRows).sortedWith(compareBy(::providerPriority, { it.name.lowercase() }))
+  return rows.sortedWith(compareBy(::providerPriority, { it.name.lowercase() }))
 }
 
 /** Normalizes gateway provider status strings into a ready/not-ready boolean. */
@@ -262,10 +191,6 @@ private fun providerPriority(provider: String): Int =
 private fun ProviderList(
   rows: List<ProviderRow>,
   refreshing: Boolean,
-  actionInFlight: Boolean,
-  testResults: Map<String, GatewayModelTestResult>,
-  onTestModel: (String, String) -> Unit,
-  onRemoveModel: (GatewayModelSummary) -> Unit,
 ) {
   ClawPanel(contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
     Column {
@@ -279,70 +204,14 @@ private fun ProviderList(
               ready = false,
               modelCount = 0,
             ),
-          actionInFlight = actionInFlight,
-          testResults = testResults,
-          onTestModel = onTestModel,
-          onRemoveModel = onRemoveModel,
         )
       } else {
         rows.forEachIndexed { index, row ->
           ProviderListRow(
             row = row,
-            actionInFlight = actionInFlight,
-            testResults = testResults,
-            onTestModel = onTestModel,
-            onRemoveModel = onRemoveModel,
           )
           if (index != rows.lastIndex) {
             HorizontalDivider(color = ClawTheme.colors.border, thickness = 1.dp)
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun ModelManagementPanel(
-  isConnected: Boolean,
-  inFlight: Boolean,
-  message: String?,
-  onDismissMessage: () -> Unit,
-  onConfigureModel: (String, String, String?) -> Unit,
-) {
-  var provider by rememberSaveable { mutableStateOf("") }
-  var modelId by rememberSaveable { mutableStateOf("") }
-  var displayName by rememberSaveable { mutableStateOf("") }
-  val canSubmit = isConnected && !inFlight && provider.isNotBlank() && modelId.isNotBlank()
-
-  ClawPanel(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)) {
-    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-      Text(text = "Configure model", style = ClawTheme.type.section, color = ClawTheme.colors.text)
-      Text(
-        text = "Add or update a provider model ID. Allowlist-only models are managed outside this screen.",
-        style = ClawTheme.type.caption.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
-        color = ClawTheme.colors.textMuted,
-      )
-      ClawTextField(value = provider, onValueChange = { provider = it }, placeholder = "Provider, e.g. openai")
-      ClawTextField(value = modelId, onValueChange = { modelId = it }, placeholder = "Model ID, e.g. gpt-5.5")
-      ClawTextField(value = displayName, onValueChange = { displayName = it }, placeholder = "Display name (optional)")
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        ClawPrimaryButton(
-          text = if (inFlight) "Saving" else "Save model",
-          onClick = {
-            onConfigureModel(provider.trim(), modelId.trim(), displayName.trim().ifEmpty { null })
-            modelId = ""
-            displayName = ""
-          },
-          enabled = canSubmit,
-          modifier = Modifier.weight(1f),
-        )
-      }
-      message?.let { text ->
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-          Text(text = text, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, modifier = Modifier.weight(1f))
-          TextButton(onClick = onDismissMessage) {
-            Text("Dismiss")
           }
         }
       }
@@ -400,10 +269,6 @@ private fun ProviderMetricTile(
 @Composable
 private fun ProviderListRow(
   row: ProviderRow,
-  actionInFlight: Boolean,
-  testResults: Map<String, GatewayModelTestResult>,
-  onTestModel: (String, String) -> Unit,
-  onRemoveModel: (GatewayModelSummary) -> Unit,
 ) {
   Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -419,10 +284,6 @@ private fun ProviderListRow(
         row.models.forEach { model ->
           ProviderModelRow(
             model = model,
-            testResult = testResults[modelResultKey(model.provider, model.id)],
-            actionInFlight = actionInFlight,
-            onTest = { onTestModel(model.provider, model.id) },
-            onRemove = { onRemoveModel(model) },
           )
         }
       }
@@ -433,10 +294,6 @@ private fun ProviderListRow(
 @Composable
 private fun ProviderModelRow(
   model: GatewayModelSummary,
-  testResult: GatewayModelTestResult?,
-  actionInFlight: Boolean,
-  onTest: () -> Unit,
-  onRemove: () -> Unit,
 ) {
   Surface(shape = RoundedCornerShape(ClawTheme.radii.row), color = ClawTheme.colors.surface, border = BorderStroke(1.dp, ClawTheme.colors.border)) {
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -445,15 +302,11 @@ private fun ProviderModelRow(
           Text(text = model.name, style = ClawTheme.type.body, color = ClawTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
           Text(text = model.id, style = ClawTheme.type.caption.copy(fontSize = 12.2.sp, lineHeight = 15.sp), color = ClawTheme.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        ModelAvailabilityPill(model = model, testResult = testResult)
+        ModelAvailabilityPill(model = model)
       }
       val caps = modelCapabilities(model)
       if (caps.isNotEmpty()) {
         Text(text = caps, style = ClawTheme.type.caption.copy(fontSize = 12.sp, lineHeight = 15.sp), color = ClawTheme.colors.textSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-      }
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ClawSecondaryButton(text = "Test", onClick = onTest, enabled = !actionInFlight, modifier = Modifier.weight(1f))
-        ClawSecondaryButton(text = "Remove", onClick = onRemove, enabled = !actionInFlight, modifier = Modifier.weight(1f))
       }
     }
   }
@@ -471,12 +324,9 @@ private fun ProviderStatusPill(
 }
 
 @Composable
-private fun ModelAvailabilityPill(
-  model: GatewayModelSummary,
-  testResult: GatewayModelTestResult?,
-) {
-  val label = testResult?.status ?: modelAvailabilityLabel(model.available)
-  val ready = testResult?.available ?: model.available
+private fun ModelAvailabilityPill(model: GatewayModelSummary) {
+  val label = modelAvailabilityLabel(model.available)
+  val ready = model.available
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
     Box(modifier = Modifier.size(4.5.dp).clip(CircleShape).background(availabilityColor(ready)))
     Text(text = label, style = ClawTheme.type.caption.copy(fontSize = 12.2.sp, lineHeight = 15.sp), color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)

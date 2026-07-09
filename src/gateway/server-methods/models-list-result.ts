@@ -26,7 +26,7 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
-import { readConfigFileSnapshot } from "../../config/config.js";
+import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isSecretRef } from "../../config/types.secrets.js";
@@ -334,10 +334,10 @@ export async function buildModelsListResult(params: {
   const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId) ?? resolveDefaultAgentWorkspaceDir();
   const view = resolveModelsListView(params.params);
   if (view === "provider-config") {
-    const sourceSnapshot = await readConfigFileSnapshot();
+    const sourceConfig = getRuntimeConfigSourceSnapshot() ?? cfg;
     return {
       models: await buildPublicModelsListEntries({
-        catalog: buildProviderConfigModelCatalog(sourceSnapshot.sourceConfig),
+        catalog: buildProviderConfigModelCatalog(sourceConfig),
         cfg,
         agentId,
         workspaceDir,
