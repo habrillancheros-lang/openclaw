@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,13 @@ internal fun ProvidersModelsScreen(
   val refreshing by viewModel.providerModelCatalogRefreshing.collectAsState()
   val errorText by viewModel.providerModelCatalogErrorText.collectAsState()
   val providerRows = providerRows(providers = providers, models = models)
+
+  LaunchedEffect(isConnected) {
+    if (isConnected) {
+      viewModel.refreshProviderModelCatalog()
+    }
+  }
+
   ClawScaffold(
     contentPadding = PaddingValues(start = 20.dp, top = 13.dp, end = 20.dp, bottom = 6.dp),
     contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
