@@ -232,11 +232,14 @@ export function createBlockReplyCoalescer(params: {
     if (!bufferText || shouldAbort()) {
       return;
     }
+    // Keep payload shape identical to flush() so visibility-class gates
+    // (commentary suppression, status-notice filtering) apply uniformly.
     const payload: ReplyPayload = {
       text: bufferText,
       replyToId: bufferReplyToId,
       audioAsVoice: bufferAudioAsVoice,
       isReasoning: bufferIsReasoning,
+      isCommentary: bufferIsCommentary,
       isCompactionNotice: bufferIsCompactionNotice,
       isFallbackNotice: bufferIsFallbackNotice,
       isStatusNotice: bufferIsStatusNotice,

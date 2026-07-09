@@ -1282,6 +1282,26 @@ describe("block reply coalescer", () => {
     // already-flushed text.
     expect(flushes).toEqual(["Hello world"]);
   });
+
+  it("stop() preserves isCommentary so commentary suppression gates still apply", () => {
+    const flushes: Array<{ text?: string; isCommentary?: boolean }> = [];
+    const coalescer = createBlockReplyCoalescer({
+      config: { minChars: 800, maxChars: 2000, idleMs: 1000, joiner: "\n\n" },
+      shouldAbort: () => false,
+      onFlush: (payload) => {
+        flushes.push({ text: payload.text, isCommentary: payload.isCommentary });
+      },
+    });
+
+    // Commentary payloads carry an isCommentary flag that downstream
+    // delivery gates use to suppress or filter them. stop() must
+    // preserve that flag so buffered commentary isn't delivered as
+    // normal reply text.
+    coalescer.enqueue({ text: "Thinking step…", isCommentary: true });
+    coalescer.stop();
+
+    expect(flushes).toEqual([{ text: "Thinking step…", isCommentary: true }]);
+  });
 });
 
 describe("createReplyReferencePlanner", () => {
