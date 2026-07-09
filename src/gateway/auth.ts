@@ -363,9 +363,10 @@ function shouldAllowTailscaleHeaderAuth(authSurface: GatewayAuthSurface): boolea
   return authSurface === "ws-control-ui" || authSurface === "http-control-ui";
 }
 
-function authorizeTrustedProxyBrowserOrigin(params: {
+function authorizeHttpBrowserOrigin(params: {
   authSurface: GatewayAuthSurface;
   browserOriginPolicy?: AuthorizeGatewayConnectParams["browserOriginPolicy"];
+  failureReason: string;
 }): { ok: false; reason: string } | null {
   if (params.authSurface !== "http" && params.authSurface !== "http-control-ui") {
     return null;
@@ -386,7 +387,7 @@ function authorizeTrustedProxyBrowserOrigin(params: {
   if (originCheck.ok) {
     return null;
   }
-  return { ok: false, reason: "trusted_proxy_origin_not_allowed" };
+  return { ok: false, reason: params.failureReason };
 }
 
 function authorizeTokenAuth(params: {
@@ -508,9 +509,10 @@ async function authorizeGatewayConnectCore(
     });
 
     if ("user" in result) {
-      const originResult = authorizeTrustedProxyBrowserOrigin({
+      const originResult = authorizeHttpBrowserOrigin({
         authSurface,
         browserOriginPolicy: params.browserOriginPolicy,
+        failureReason: "trusted_proxy_origin_not_allowed",
       });
       if (originResult) {
         return originResult;
@@ -553,6 +555,18 @@ async function authorizeGatewayConnectCore(
       tailscaleWhois,
     });
     if (tailscaleCheck.ok) {
+      // A verified tailnet identity is not enough for browser-triggered HTTP
+      // reads: a cross-origin page in the operator's browser could otherwise
+      // ride the ambient Tailscale identity. Enforce the same Control UI
+      // browser-origin policy the WS surface applies before auth.
+      const originResult = authorizeHttpBrowserOrigin({
+        authSurface,
+        browserOriginPolicy: params.browserOriginPolicy,
+        failureReason: "tailscale_origin_not_allowed",
+      });
+      if (originResult) {
+        return originResult;
+      }
       limiter?.reset(ip, rateLimitScope);
       return {
         ok: true,

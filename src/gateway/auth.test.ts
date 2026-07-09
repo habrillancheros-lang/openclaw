@@ -492,6 +492,76 @@ describe("gateway auth", () => {
     expect(res.reason).toBe("token_missing");
   });
 
+  it("rejects a disallowed browser Origin on tokenless tailscale control-ui HTTP reads", async () => {
+    // A cross-origin page in the operator's browser must not be able to read
+    // bootstrap config or media by riding the ambient Tailscale identity — the
+    // same boundary the WS Control UI surface enforces with its pre-auth
+    // origin gate.
+    const res = await authorizeControlUiHttpGatewayConnect({
+      auth: { mode: "token", token: "secret", allowTailscale: true },
+      connectAuth: null,
+      tailscaleWhois: createTailscaleWhois(),
+      req: createTailscaleForwardedReq(),
+      browserOriginPolicy: {
+        requestHost: "ai-hub.bone-egret.ts.net",
+        origin: "https://evil.example.com",
+        allowedOrigins: [],
+      },
+    });
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe("tailscale_origin_not_allowed");
+  });
+
+  it("accepts a same-origin browser Origin on tokenless tailscale control-ui HTTP reads", async () => {
+    // The dashboard itself, loaded over Tailscale Serve, is same-origin with
+    // the request host and must keep working when the browser sends Origin.
+    const res = await authorizeControlUiHttpGatewayConnect({
+      auth: { mode: "token", token: "secret", allowTailscale: true },
+      connectAuth: null,
+      tailscaleWhois: createTailscaleWhois(),
+      req: createTailscaleForwardedReq(),
+      browserOriginPolicy: {
+        requestHost: "ai-hub.bone-egret.ts.net",
+        origin: "https://ai-hub.bone-egret.ts.net",
+        allowedOrigins: [],
+      },
+    });
+    expect(res).toEqual({ ok: true, method: "tailscale", user: "peter" });
+  });
+
+  it("accepts an allowlisted browser Origin on tokenless tailscale control-ui HTTP reads", async () => {
+    const res = await authorizeControlUiHttpGatewayConnect({
+      auth: { mode: "token", token: "secret", allowTailscale: true },
+      connectAuth: null,
+      tailscaleWhois: createTailscaleWhois(),
+      req: createTailscaleForwardedReq(),
+      browserOriginPolicy: {
+        requestHost: "ai-hub.bone-egret.ts.net",
+        origin: "https://dashboard.example.com",
+        allowedOrigins: ["https://dashboard.example.com"],
+      },
+    });
+    expect(res).toEqual({ ok: true, method: "tailscale", user: "peter" });
+  });
+
+  it("leaves the ws-control-ui surface to its own pre-auth origin gate", async () => {
+    // The WS connection handler rejects disallowed browser origins before auth
+    // runs; the HTTP origin helper must stay scoped to HTTP surfaces so the WS
+    // boundary is enforced exactly once, in one place.
+    const res = await authorizeWsControlUiGatewayConnect({
+      auth: { mode: "token", token: "secret", allowTailscale: true },
+      connectAuth: null,
+      tailscaleWhois: createTailscaleWhois(),
+      req: createTailscaleForwardedReq(),
+      browserOriginPolicy: {
+        requestHost: "ai-hub.bone-egret.ts.net",
+        origin: "https://evil.example.com",
+        allowedOrigins: [],
+      },
+    });
+    expect(res).toEqual({ ok: true, method: "tailscale", user: "peter" });
+  });
+
   it("uses proxy-aware request client IP by default for rate-limit checks", async () => {
     const limiter = await expectTokenMismatchWithLimiter({
       reqHeaders: { "x-forwarded-for": "203.0.113.10" },
