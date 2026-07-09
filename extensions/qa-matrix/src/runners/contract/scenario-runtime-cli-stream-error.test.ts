@@ -39,17 +39,13 @@ function latestChild(): ChildProcess {
   return child as ChildProcess;
 }
 
-function forceKillChild(child: ChildProcess | undefined): void {
-  if (!child?.pid) {
+async function waitForChildClose(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
     return;
   }
-  try {
-    if (process.platform === "win32") {
-      child.kill("SIGKILL");
-      return;
-    }
-    process.kill(-child.pid, "SIGKILL");
-  } catch {}
+  await new Promise<void>((resolve) => {
+    child.once("close", () => resolve());
+  });
 }
 
 describe("Matrix QA CLI runtime stream errors", () => {
@@ -74,7 +70,7 @@ describe("Matrix QA CLI runtime stream errors", () => {
 
       await expect(session.wait()).rejects.toThrow(/stdout stream error: stdout pipe failed/u);
     } finally {
-      forceKillChild(child);
+      await waitForChildClose(child);
       await rm(root, { force: true, recursive: true });
     }
   });
@@ -95,7 +91,7 @@ describe("Matrix QA CLI runtime stream errors", () => {
 
       await expect(session.wait()).rejects.toThrow(/stderr stream error: stderr pipe failed/u);
     } finally {
-      forceKillChild(child);
+      await waitForChildClose(child);
       await rm(root, { force: true, recursive: true });
     }
   });
