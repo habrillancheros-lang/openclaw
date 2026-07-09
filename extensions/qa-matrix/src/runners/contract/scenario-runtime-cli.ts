@@ -263,9 +263,28 @@ export function startMatrixQaOpenClawCli(params: {
     killMatrixQaCliChild(child, "SIGTERM");
     scheduleForcedCleanup();
   }, params.timeoutMs);
+  const finishStreamError = (stream: "stderr" | "stdout", error: Error) => {
+    if (closed || timedOut || killRequested) {
+      return;
+    }
+    clearTimeout(timeout);
+    killRequested = true;
+    killMatrixQaCliChild(child, "SIGTERM");
+    scheduleForcedCleanup();
+    finish(
+      buildMatrixQaCliResult({
+        args: params.args,
+        exitCode: 1,
+        output: readOutput(),
+      }),
+      new Error(`${stream} stream error: ${formatErrorMessage(error)}`),
+    );
+  };
 
   child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+  child.stdout.on("error", (error) => finishStreamError("stdout", error));
   child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+  child.stderr.on("error", (error) => finishStreamError("stderr", error));
   if (params.stdin !== undefined) {
     child.stdin.end(params.stdin);
   }
