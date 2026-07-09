@@ -2171,7 +2171,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 157,
+      "line": 158,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Needs attention",
       "surface": "android",
@@ -2179,7 +2179,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 204,
+      "line": 203,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Loading",
       "surface": "android",
@@ -2187,71 +2187,15 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 204,
+      "line": 203,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "No providers",
       "surface": "android",
       "id": "native.android.a8af20d207693faa"
     },
     {
-      "kind": "ui-named-argument",
-      "line": 236,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Ready",
-      "surface": "android",
-      "id": "native.android.07ade123217b0689"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 237,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Models",
-      "surface": "android",
-      "id": "native.android.bbe270b421ba7ee0"
-    },
-    {
-      "kind": "ui-named-argument",
-      "line": 238,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Needs",
-      "surface": "android",
-      "id": "native.android.b36b0c2003a82b53"
-    },
-    {
       "kind": "conditional-branch",
-      "line": 241,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Connect your Gateway to view provider model config.",
-      "surface": "android",
-      "id": "native.android.98a6bd2f200572fb"
-    },
-    {
-      "kind": "conditional-branch",
-      "line": 241,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Refresh to load provider model config and readiness from your Gateway.",
-      "surface": "android",
-      "id": "native.android.8b11a0c508d48f54"
-    },
-    {
-      "kind": "conditional-branch",
-      "line": 245,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Refresh",
-      "surface": "android",
-      "id": "native.android.7a7bcb60c83ed920"
-    },
-    {
-      "kind": "conditional-branch",
-      "line": 245,
-      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
-      "source": "Refreshing",
-      "surface": "android",
-      "id": "native.android.f4b6dd970359c304"
-    },
-    {
-      "kind": "conditional-branch",
-      "line": 279,
+      "line": 235,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "${row.modelCount} provider models",
       "surface": "android",
@@ -2259,15 +2203,71 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 279,
+      "line": 235,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "No provider model IDs",
       "surface": "android",
       "id": "native.android.1f201057f59d108b"
     },
     {
+      "kind": "ui-named-argument",
+      "line": 255,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Ready",
+      "surface": "android",
+      "id": "native.android.07ade123217b0689"
+    },
+    {
+      "kind": "ui-named-argument",
+      "line": 256,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Models",
+      "surface": "android",
+      "id": "native.android.bbe270b421ba7ee0"
+    },
+    {
+      "kind": "ui-named-argument",
+      "line": 257,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Needs",
+      "surface": "android",
+      "id": "native.android.b36b0c2003a82b53"
+    },
+    {
       "kind": "conditional-branch",
-      "line": 347,
+      "line": 260,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Connect your Gateway to view provider model config.",
+      "surface": "android",
+      "id": "native.android.98a6bd2f200572fb"
+    },
+    {
+      "kind": "conditional-branch",
+      "line": 260,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Refresh to load provider model config and readiness from your Gateway.",
+      "surface": "android",
+      "id": "native.android.8b11a0c508d48f54"
+    },
+    {
+      "kind": "conditional-branch",
+      "line": 264,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Refresh",
+      "surface": "android",
+      "id": "native.android.7a7bcb60c83ed920"
+    },
+    {
+      "kind": "conditional-branch",
+      "line": 264,
+      "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
+      "source": "Refreshing",
+      "surface": "android",
+      "id": "native.android.f4b6dd970359c304"
+    },
+    {
+      "kind": "conditional-branch",
+      "line": 341,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Available",
       "surface": "android",
@@ -2275,7 +2275,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 348,
+      "line": 342,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Unavailable",
       "surface": "android",
@@ -2283,7 +2283,7 @@
     },
     {
       "kind": "conditional-branch",
-      "line": 349,
+      "line": 343,
       "path": "apps/android/app/src/main/java/ai/openclaw/app/ui/ProvidersModelsScreen.kt",
       "source": "Unknown",
       "surface": "android",
