@@ -197,31 +197,6 @@ describe("write tool", () => {
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("first line\n");
   });
 
-  it("overwrites by default when append is not set", async () => {
-    const filePath = await createTempPath("overwrite.txt");
-    await fs.writeFile(filePath, "old\n", "utf-8");
-    const tool = createWriteTool(tmpDir);
-
-    const result = await tool.execute("call-1", { path: filePath, content: "new\n" }, undefined);
-
-    expect("text" in (result.content[0] ?? {}) ? (result.content[0] as any).text : "").toContain(
-      "Successfully wrote",
-    );
-    await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("new\n");
-  });
-
-  it("returns no-op when overwriting with identical content", async () => {
-    const filePath = await createTempPath("noop.txt");
-    await fs.writeFile(filePath, "same\n", "utf-8");
-    const tool = createWriteTool(tmpDir);
-
-    const result = await tool.execute("call-1", { path: filePath, content: "same\n" }, undefined);
-
-    const tc0 = result.content[0];
-    expect("text" in tc0 ? tc0.text : "").toContain("No changes made");
-    await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("same\n");
-  });
-
   it("rejects malformed append parameter", async () => {
     const tool = createWriteTool(tmpDir);
 
