@@ -1,11 +1,16 @@
 {
-  "fallbackKeys": [],
-  "generatedAt": "2026-07-08T13:50:17.959Z",
+  "fallbackKeys": [
+    "workboard.allBoards",
+    "workboard.boardFilter",
+    "workboard.boardFilterNone",
+    "workboard.boardFilterNoneHelp"
+  ],
+  "generatedAt": "2026-07-08T14:16:39.476Z",
   "locale": "ko",
   "model": "gpt-5.5",
   "provider": "openai",
-  "sourceHash": "46a510a0c1922e82db6836aedafbded1b740535fc1aa22071f5398692b5aeee9",
-  "totalKeys": 1669,
+  "sourceHash": "1ab24cf913ac5f737d0f09a73a45e95a3b287e7d1ad6c8d72c301272bb8ee639",
+  "totalKeys": 1673,
   "translatedKeys": 1669,
   "workflow": 1
 }
