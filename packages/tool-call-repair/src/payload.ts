@@ -416,17 +416,21 @@ function readJsonToolArguments(record: Record<string, unknown>): Record<string, 
 function extractJsonToolCallNameAndArgs(
   record: Record<string, unknown>,
   options?: PlainTextToolCallParseOptions,
-): { name: string; arguments: Record<string, unknown> } | null {
+): { name: string; arguments: Record<string, unknown> }[] {
   const allowedToolNames = options?.allowedToolNames
     ? new Set(options.allowedToolNames)
     : undefined;
 
   // Format 1: {"tool_calls": [...]} — OpenAI wrapper.
+  // Produce one block per valid entry so multi-tool wrapper responses are not silently truncated.
   const toolCalls = record.tool_calls ?? record.toolCalls;
   if (Array.isArray(toolCalls) && toolCalls.length > 0) {
-    const first = toolCalls[0];
-    if (first && typeof first === "object" && !Array.isArray(first)) {
-      const tc = first as Record<string, unknown>;
+    const results: { name: string; arguments: Record<string, unknown> }[] = [];
+    for (const entry of toolCalls) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+      const tc = entry as Record<string, unknown>;
       const fn = tc.function;
       if (fn && typeof fn === "object" && !Array.isArray(fn)) {
         const fnRecord = fn as Record<string, unknown>;
@@ -434,7 +438,8 @@ function extractJsonToolCallNameAndArgs(
         if (name && (!allowedToolNames || allowedToolNames.has(name))) {
           const args = readJsonToolArguments(fnRecord);
           if (args) {
-            return { name, arguments: args };
+            results.push({ name, arguments: args });
+            continue;
           }
         }
       }
@@ -442,11 +447,11 @@ function extractJsonToolCallNameAndArgs(
       if (name && (!allowedToolNames || allowedToolNames.has(name))) {
         const args = readJsonToolArguments(tc);
         if (args) {
-          return { name, arguments: args };
+          results.push({ name, arguments: args });
         }
       }
     }
-    return null;
+    return results;
   }
 
   // Format 2: {"function": {"name": "...", "arguments": {...}}}
@@ -457,7 +462,7 @@ function extractJsonToolCallNameAndArgs(
     if (name && (!allowedToolNames || allowedToolNames.has(name))) {
       const args = readJsonToolArguments(fn);
       if (args) {
-        return { name, arguments: args };
+        return [{ name, arguments: args }];
       }
     }
   }
@@ -468,7 +473,7 @@ function extractJsonToolCallNameAndArgs(
     if (!allowedToolNames || allowedToolNames.has(flatName)) {
       const args = readJsonToolArguments(record);
       if (args) {
-        return { name: flatName, arguments: args };
+        return [{ name: flatName, arguments: args }];
       }
     }
   }
@@ -487,19 +492,19 @@ function extractJsonToolCallNameAndArgs(
     if (!allowedToolNames || allowedToolNames.has(flatName)) {
       const args = readJsonToolArguments(record);
       if (args) {
-        return { name: flatName, arguments: args };
+        return [{ name: flatName, arguments: args }];
       }
     }
   }
 
-  return null;
+  return [];
 }
 
-function parseJsonToolCallBlockAt(
+function parseJsonToolCallBlocksAt(
   text: string,
   start: number,
   options?: PlainTextToolCallParseOptions,
-): PlainTextToolCallBlock | null {
+): PlainTextToolCallBlock[] | null {
   const cursor = skipWhitespace(text, start);
   if (text[cursor] !== "{") {
     return null;
@@ -519,21 +524,25 @@ function parseJsonToolCallBlockAt(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return null;
   }
-  const result = extractJsonToolCallNameAndArgs(parsed as Record<string, unknown>, options);
-  if (!result) {
+  const results = extractJsonToolCallNameAndArgs(parsed as Record<string, unknown>, options);
+  if (results.length === 0) {
     return null;
   }
-  return {
+  return results.map((result) => ({
     arguments: result.arguments,
     end: jsonEnd,
     name: result.name,
     raw: rawJson,
     start: cursor,
-  };
+  }));
 }
 
 function parseJsonToolCallBlockEndAt(text: string, start: number): number | null {
-  return parseJsonToolCallBlockAt(text, start)?.end ?? null;
+  const cursor = skipWhitespace(text, start);
+  if (text[cursor] !== "{") {
+    return null;
+  }
+  return findJsonObjectEnd(text, cursor, DEFAULT_MAX_PLAIN_TEXT_TOOL_PAYLOAD_BYTES);
 }
 
 export function parseStandalonePlainTextToolCallBlocks(
@@ -543,10 +552,19 @@ export function parseStandalonePlainTextToolCallBlocks(
   const blocks: PlainTextToolCallBlock[] = [];
   let cursor = skipWhitespace(text, 0);
   while (cursor < text.length) {
+    // Try JSON parser first — a single JSON object may produce multiple blocks
+    // for OpenAI-style tool_calls wrappers with more than one entry.
+    const jsonBlocks = parseJsonToolCallBlocksAt(text, cursor, options);
+    if (jsonBlocks) {
+      for (const block of jsonBlocks) {
+        blocks.push(block);
+      }
+      cursor = skipWhitespace(text, jsonBlocks[0]!.end);
+      continue;
+    }
     const block =
       parsePlainTextToolCallBlockAt(text, cursor, options) ??
-      parseXmlishPlainTextToolCallBlockAt(text, cursor, options) ??
-      parseJsonToolCallBlockAt(text, cursor, options);
+      parseXmlishPlainTextToolCallBlockAt(text, cursor, options);
     if (!block) {
       return null;
     }

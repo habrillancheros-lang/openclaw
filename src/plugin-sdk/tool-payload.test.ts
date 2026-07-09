@@ -315,6 +315,32 @@ describe("parseStandalonePlainTextToolCallBlocks", () => {
     ]);
   });
 
+  it("promotes every entry in a multi-call OpenAI-style tool_calls wrapper", () => {
+    const raw = JSON.stringify({
+      tool_calls: [
+        { function: { name: "get_weather", arguments: { location: "Paris" } } },
+        { function: { name: "get_time", arguments: { timezone: "UTC" } } },
+      ],
+    });
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toHaveLength(2);
+    expect(blocks![0]).toEqual({
+      name: "get_weather",
+      arguments: { location: "Paris" },
+      start: 0,
+      end: raw.length,
+      raw,
+    });
+    expect(blocks![1]).toEqual({
+      name: "get_time",
+      arguments: { timezone: "UTC" },
+      start: 0,
+      end: raw.length,
+      raw,
+    });
+  });
+
   it("parses JSON tool calls with stringified arguments", () => {
     const raw = '{"name":"get_weather","arguments":"{\\"location\\":\\"Paris\\"}"}';
     const blocks = parseStandalonePlainTextToolCallBlocks(raw);
@@ -477,6 +503,23 @@ describe("stripPlainTextToolCallBlocks", () => {
           "before",
           JSON.stringify({
             tool_calls: [{ function: { name: "get_weather", arguments: { location: "Paris" } } }],
+          }),
+          "after",
+        ].join("\n"),
+      ),
+    ).toBe("before\nafter");
+  });
+
+  it("strips multi-call OpenAI-style tool_calls JSON wrapper", () => {
+    expect(
+      stripPlainTextToolCallBlocks(
+        [
+          "before",
+          JSON.stringify({
+            tool_calls: [
+              { function: { name: "get_weather", arguments: { location: "Paris" } } },
+              { function: { name: "get_time", arguments: { timezone: "UTC" } } },
+            ],
           }),
           "after",
         ].join("\n"),
