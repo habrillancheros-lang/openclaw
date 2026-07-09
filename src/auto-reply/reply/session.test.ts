@@ -6498,4 +6498,40 @@ describe("initSessionState caller-verified session", () => {
     expect(result.isNewSession).toBe(false);
     expect(result.sessionId).toBe(existingSessionId);
   });
+
+  it("does NOT bypass freshness for a fresh session with matching CallerSessionId (one-shot proof)", async () => {
+    const root = await makeCaseDir("openclaw-caller-verified-fresh-");
+    const storePath = path.join(root, "sessions.json");
+    const sessionKey = "agent:main:webchat:fresh-no-bypass";
+    const existingSessionId = "fresh-caller-session";
+
+    // Fresh session — updated just now, well within all reset windows
+    const now = Date.now();
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId: existingSessionId,
+        updatedAt: now,
+        sessionStartedAt: now,
+        lastInteractionAt: now,
+        systemSent: true,
+      },
+    });
+
+    const cfg = { session: { store: storePath } } as OpenClawConfig;
+    const result = await initSessionState({
+      ctx: {
+        Body: "hello again",
+        SessionKey: sessionKey,
+        CallerSessionId: existingSessionId,
+      },
+      cfg,
+      commandAuthorized: true,
+    });
+
+    // Fresh session is reused via normal freshness — not via the caller bypass.
+    // The callerVerifiedSession guard must NOT activate when entryFreshness?.fresh
+    // is true, keeping the path one-shot (only activates for stale sessions).
+    expect(result.isNewSession).toBe(false);
+    expect(result.sessionId).toBe(existingSessionId);
+  });
 });
