@@ -59,7 +59,8 @@
       "pluginApi": ">=2026.6.11"
     },
     "build": {
-      "openclawVersion": "2026.6.11"
+      "openclawVersion": "2026.6.11",
+      "runtimeFormat": "cjs"
     },
     "release": {
       "publishToClawHub": true,
