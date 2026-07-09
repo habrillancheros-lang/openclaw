@@ -393,6 +393,67 @@ describe("memory tools", () => {
     expect(getMemorySearchManagerMockCalls()).toBe(0);
   });
 
+  it("passes source actor context to corpus supplement searches", async () => {
+    const search = vi.fn(async () => [
+      {
+        corpus: "wiki",
+        path: "entities/participant-redacted.md",
+        title: "Participant Redacted",
+        kind: "entity",
+        score: 4,
+        snippet: "Participant wiki entry",
+      },
+    ]);
+    registerMemoryCorpusSupplement("memory-wiki", {
+      search,
+      get: async () => null,
+    });
+
+    const sourceActor = {
+      id: "signal:participant-redacted",
+      peerId: "signal:peer-redacted",
+      displayName: "Participant Redacted",
+      role: "participant",
+      context: "signal",
+    } as const;
+    const tool = createMemorySearchToolOrThrow({ sourceActor });
+    await tool.execute("call_wiki_actor", { query: "participant", corpus: "wiki" });
+
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "participant",
+        sourceActor,
+      }),
+    );
+  });
+
+  it("keeps corpus supplement searches compatible without source actor context", async () => {
+    const search = vi.fn(async () => [
+      {
+        corpus: "wiki",
+        path: "entities/shared-topic.md",
+        title: "Shared Topic",
+        kind: "entity",
+        score: 4,
+        snippet: "Shared topic wiki entry",
+      },
+    ]);
+    registerMemoryCorpusSupplement("memory-wiki", {
+      search,
+      get: async () => null,
+    });
+
+    const tool = createMemorySearchToolOrThrow();
+    await tool.execute("call_wiki_no_actor", { query: "shared topic", corpus: "wiki" });
+
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "shared topic",
+        sourceActor: undefined,
+      }),
+    );
+  });
+
   it("includes memory results in corpus=all even when wiki scores are numerically higher (#77337)", async () => {
     // Wiki uses integer point scores (up to ~100+); memory uses cosine similarity (0-1).
     // Raw-score sort would starve memory hits when maxResults <= number of wiki hits.
@@ -635,20 +696,28 @@ describe("memory tools", () => {
       text: "",
       path: params.relPath,
     }));
+    const sourceActor = {
+      id: "signal:participant-redacted",
+      peerId: "signal:peer-redacted",
+      displayName: "Participant Redacted",
+      role: "participant",
+      context: "signal",
+    } as const;
+    const get = vi.fn(async () => ({
+      corpus: "wiki" as const,
+      path: "memory/entities/alpha.md",
+      title: "Alpha",
+      kind: "entity",
+      content: "Alpha wiki entry after empty miss",
+      fromLine: 3,
+      lineCount: 5,
+    }));
     registerMemoryCorpusSupplement("memory-wiki", {
       search: async () => [],
-      get: async () => ({
-        corpus: "wiki",
-        path: "memory/entities/alpha.md",
-        title: "Alpha",
-        kind: "entity",
-        content: "Alpha wiki entry after empty miss",
-        fromLine: 3,
-        lineCount: 5,
-      }),
+      get,
     });
 
-    const tool = createMemoryGetToolOrThrow();
+    const tool = createMemoryGetToolOrThrow(createDefaultMemoryToolConfig(), { sourceActor });
     const result = await tool.execute("call_get_all_empty_miss_fallback", {
       path: "memory/entities/alpha.md",
       from: 3,
@@ -665,6 +734,12 @@ describe("memory tools", () => {
       fromLine: 3,
       lineCount: 5,
     });
+    expect(get).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lookup: "memory/entities/alpha.md",
+        sourceActor,
+      }),
+    );
   });
 
   it("preserves an empty in-file range for memory_get corpus=all", async () => {
@@ -728,5 +803,44 @@ describe("memory tools", () => {
       disabled: true,
       error: "primary read failed",
     });
+  });
+
+  it("passes source actor context to corpus supplement reads", async () => {
+    setMemoryReadFileImpl(async () => {
+      throw new Error("path required");
+    });
+    const get = vi.fn(async () => ({
+      corpus: "wiki",
+      path: "entities/participant-redacted.md",
+      title: "Participant Redacted",
+      kind: "entity",
+      content: "Participant wiki entry",
+      fromLine: 1,
+      lineCount: 1,
+    }));
+    registerMemoryCorpusSupplement("memory-wiki", {
+      search: async () => [],
+      get,
+    });
+
+    const sourceActor = {
+      id: "signal:participant-redacted",
+      peerId: "signal:peer-redacted",
+      displayName: "Participant Redacted",
+      role: "participant",
+      context: "signal",
+    } as const;
+    const tool = createMemoryGetToolOrThrow(createDefaultMemoryToolConfig(), { sourceActor });
+    await tool.execute("call_get_actor", {
+      path: "entities/participant-redacted.md",
+      corpus: "all",
+    });
+
+    expect(get).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lookup: "entities/participant-redacted.md",
+        sourceActor,
+      }),
+    );
   });
 });

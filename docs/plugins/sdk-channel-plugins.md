@@ -512,6 +512,25 @@ If you only need `implicitMentionKindWhen` and `resolveInboundMentionDecision`,
 import from `openclaw/plugin-sdk/channel-mention-gating` to avoid loading
 unrelated inbound runtime helpers.
 
+## Inbound source actor attribution
+
+When a channel can distinguish the conversation from the human or system that
+sent a turn, pass a stable `sender.sourceActor` into
+`buildChannelInboundEventContext`. The context builder exposes it as
+`SourceActor` plus flattened `SourceActorId`, `SourceActorPeerId`,
+`SourceActorDisplayName`, `SourceActorRole`, and `SourceActorContext` fields for
+hooks, diagnostics, prompt templates, and memory integrations.
+
+`SourceActor` is the canonical structured value. The flattened
+`SourceActor*` fields mirror it for prompt templates and integrations that only
+accept scalar context fields; keep them in sync with the structured object. Use
+one of `operator`, `participant`, `self`, `system`, or `external` for
+`role`.
+
+Use channel-native stable identifiers for `id`/`peerId` and keep private display
+names in `displayName`. Do not hardcode product- or deployment-specific people
+in a channel plugin; map those identities in the owning integration if needed.
+
 ## Walkthrough
 
 <Steps>

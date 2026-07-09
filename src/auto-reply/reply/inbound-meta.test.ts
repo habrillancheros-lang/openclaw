@@ -446,6 +446,28 @@ describe("buildInboundUserContextPrefix", () => {
     expect(parseConversationInfoPayload(text)["source_modality"]).toBe("voice");
   });
 
+  it("includes source actor fields in per-turn conversation metadata", () => {
+    const text = buildInboundUserContextPrefix({
+      ChatType: "group",
+      OriginatingChannel: "signal",
+      SourceActor: {
+        id: "signal:participant-redacted",
+        peerId: "signal:peer-redacted",
+        displayName: "Participant Redacted",
+        role: "participant",
+        context: "signal",
+      },
+    } as TemplateContext);
+
+    expect(parseConversationInfoPayload(text)).toMatchObject({
+      source_actor_id: "signal:participant-redacted",
+      source_actor_peer_id: "signal:peer-redacted",
+      source_actor_display_name: "Participant Redacted",
+      source_actor_role: "participant",
+      source_actor_context: "signal",
+    });
+  });
+
   it("derives a source modality from media when the channel does not provide one", () => {
     const text = buildInboundUserContextPrefix({
       ChatType: "direct",

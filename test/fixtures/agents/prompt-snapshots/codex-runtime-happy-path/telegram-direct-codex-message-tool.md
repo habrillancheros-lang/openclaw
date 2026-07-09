@@ -233,16 +233,16 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 534
   },
   "totalTextOnly": {
-    "chars": 26252,
-    "roughTokens": 6563
+    "chars": 26278,
+    "roughTokens": 6570
   },
   "totalWithDynamicToolsJson": {
-    "chars": 79414,
-    "roughTokens": 19854
+    "chars": 79440,
+    "roughTokens": 19860
   },
   "userInputText": {
-    "chars": 1033,
-    "roughTokens": 259
+    "chars": 1059,
+    "roughTokens": 265
   }
 }
 ```
@@ -515,6 +515,7 @@ Conversation info (untrusted metadata):
 {
   "chat_id": "user:1000001",
   "message_id": "tg-msg-0001",
+  "sender_id": "1000001",
   "sender": {
     "id": "1000001",
     "name": "Pash",

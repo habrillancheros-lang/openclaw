@@ -19,9 +19,26 @@ export type MentionSource =
   | "explicit_bot"
   | "subteam"
   | "mention_pattern"
+  | "native"
   | "implicit_thread"
   | "command_bypass"
   | "none";
+
+export type SourceActorRole = "operator" | "participant" | "self" | "system" | "external";
+
+/**
+ * Canonical participant/source actor attribution for the current inbound turn.
+ * Values are channel-supplied metadata for routing, diagnostics, and memory
+ * attribution; consumers must not treat display names or peer ids as trusted
+ * authorization facts.
+ */
+export type SourceActorContext = {
+  id: string;
+  peerId?: string;
+  displayName?: string;
+  role?: SourceActorRole;
+  context?: string;
+};
 
 export type InboundSourceModality = "text" | "voice" | "audio" | "image" | "video" | "document";
 
@@ -261,6 +278,18 @@ export type MsgContext = {
   SenderTag?: string;
   SenderE164?: string;
   SenderIsBot?: boolean;
+  /** Canonical participant/source actor attribution for hooks, memory, and diagnostics. */
+  SourceActor?: SourceActorContext;
+  /** Template-friendly mirror of `SourceActor.id`; keep synchronized with `SourceActor`. */
+  SourceActorId?: string;
+  /** Template-friendly mirror of `SourceActor.peerId`; channel-supplied and untrusted. */
+  SourceActorPeerId?: string;
+  /** Template-friendly mirror of `SourceActor.displayName`; channel-supplied and untrusted. */
+  SourceActorDisplayName?: string;
+  /** Template-friendly mirror of `SourceActor.role`; keep synchronized with `SourceActor`. */
+  SourceActorRole?: SourceActorRole;
+  /** Template-friendly mirror of `SourceActor.context`; keep synchronized with `SourceActor`. */
+  SourceActorContext?: string;
   Timestamp?: number;
   LocationLat?: number;
   LocationLon?: number;
@@ -279,6 +308,14 @@ export type MsgContext = {
   WasMentioned?: boolean;
   /** Effective channel-owned mention policy before any plugin-binding bypass. */
   GroupRequireMention?: boolean;
+  /** True when this channel can decide whether the current bot target was mentioned. */
+  CanDetectMention?: boolean;
+  /** True when provider mention metadata or mention-pattern text was present. */
+  HasAnyMention?: boolean;
+  /** Final mention decision after native/text detection and policy fallback. */
+  EffectiveWasMentioned?: boolean;
+  /** True when require-mention policy skipped this group turn. */
+  MentionShouldSkip?: boolean;
   /** True when this turn explicitly mentioned the current bot target. */
   ExplicitlyMentionedBot?: boolean;
   /** Provider-native explicit user mention ids present on this turn. */
