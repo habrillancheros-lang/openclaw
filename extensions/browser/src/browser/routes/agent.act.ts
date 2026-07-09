@@ -356,11 +356,11 @@ async function waitForExistingSessionCondition(
     const guardCompletedWait = async () => {
       await assertExistingSessionPostInteractionNavigationAllowed({
         ...targetParams,
-        ...budget(),
+        ...baseOptions,
         ssrfPolicy: params.ssrfPolicy,
         initialTabTargetIds,
-        readLocation: async () => await target.probeUrl(budget()),
-        listTabs: async () => await target.listTabs(budget()),
+        readLocation: async () => await target.probeUrl(baseOptions),
+        listTabs: async () => await target.listTabs(baseOptions),
       });
     };
 

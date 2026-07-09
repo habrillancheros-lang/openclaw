@@ -337,6 +337,24 @@ describe("existing-session interaction navigation guard", () => {
     expect(chromeMcpTargetMocks.evaluateDocument).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps post-wait navigation verification outside the predicate deadline", async () => {
+    chromeMcpTargetMocks.evaluateDocument.mockImplementationOnce(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 240);
+      });
+      return { kind: "result", ready: true };
+    });
+
+    const response = await runAction({
+      kind: "wait",
+      fn: "() => true",
+      timeoutMs: 250,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(chromeMcpTargetMocks.probeUrl).toHaveBeenCalled();
+  });
+
   it("preserves infrastructure and predicate errors", async () => {
     chromeMcpTargetMocks.evaluateDocument.mockRejectedValueOnce(
       new Error("Chrome MCP unavailable"),
