@@ -1968,8 +1968,11 @@ describe("active-memory plugin", () => {
       },
     );
 
-    expect(lastEmbeddedRunParams().skipPromptBuildHooks).toBe(true);
-
+    // The core-side opt-out is stack-scoped (see
+    // runWithPromptBuildHookDispatch/shouldSkipPromptBuildHooks in
+    // attempt.prompt-helpers.ts), not a param this mock captures, so this
+    // test only proves the extension's own prompt still reaches the sub-run
+    // when dispatched from within its before_prompt_build handler.
     const prompt = lastEmbeddedPrompt();
     expect(prompt).toContain("You are a memory search agent.");
     expect(prompt).toContain("Additional operator instructions:");
