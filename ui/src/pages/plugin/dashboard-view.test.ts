@@ -156,7 +156,7 @@ describe("full-bleed tab layout (#101148)", () => {
   it("toggles the tab layout via dashboard.tab.update from the header button", () => {
     const host = document.createElement("div");
     document.body.append(host);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = {
       request,
       addEventListener: vi.fn(() => () => {}),
@@ -205,7 +205,7 @@ describe("widget gallery (#101149)", () => {
   it("opens the gallery and browses a registry index (client fetch)", async () => {
     const host = document.createElement("div");
     document.body.append(host);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = galleryClient(request);
     const state = getDashboardState(host);
     state.loaded = true;
@@ -248,7 +248,7 @@ describe("widget gallery (#101149)", () => {
   it("surfaces capabilities then installs a pending widget (never approves)", async () => {
     const host = document.createElement("div");
     document.body.append(host);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = galleryClient(request);
     const state = getDashboardState(host);
     state.loaded = true;
@@ -319,7 +319,7 @@ describe("drag ghost (#4)", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const client = {
-      request: vi.fn(async () => ({})),
+      request: vi.fn(async (..._args: unknown[]) => ({})),
       addEventListener: vi.fn(() => () => {}),
     } as unknown as GatewayBrowserClient;
     const state = getDashboardState(host);

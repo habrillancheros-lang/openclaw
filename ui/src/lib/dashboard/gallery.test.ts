@@ -99,7 +99,7 @@ describe("fetchWidgetBundle", () => {
 
 describe("installGalleryWidget", () => {
   it("installs via dashboard.widget.install with the fetched bytes and never approves", async () => {
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = { request } as unknown as GatewayBrowserClient;
     const bundle = {
       name: "weather",
