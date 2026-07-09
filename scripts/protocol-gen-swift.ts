@@ -100,7 +100,7 @@ const DEFAULTED_OPTIONAL_INIT_PARAM_ENTRIES: readonly [string, readonly string[]
   ["PluginApprovalRequestParams", ["approvalReviewerDeviceIds"]],
   ["DevicePairSetupCodeResult", ["gatewayUrls"]],
   ["AgentSummary", ["thinkingLevels", "thinkingOptions", "thinkingDefault"]],
-  ["ModelChoice", ["available", "contextTokens", "input"]],
+  ["ModelChoice", ["api", "available", "contextTokens", "input"]],
 ];
 
 const DEFAULTED_OPTIONAL_INIT_PARAMS: Record<string, Set<string>> = Object.fromEntries(

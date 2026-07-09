@@ -138,7 +138,18 @@ describe("models.list", () => {
           providers: {
             openai: {
               baseUrl: "https://source.example.com",
-              models: [{ id: "source-model", name: "Source Model" }],
+              api: "openai-responses",
+              models: [
+                {
+                  id: "source-model",
+                  name: "Source Model",
+                  contextWindow: 128_000,
+                  contextTokens: 96_000,
+                  params: { temperature: 0.2 },
+                  compat: { supportsDeveloperRole: false },
+                  mediaInput: { image: { maxBytes: 1_000_000 } },
+                },
+              ],
             },
           },
         },
@@ -164,7 +175,10 @@ describe("models.list", () => {
                 id: "source-model",
                 name: "Source Model",
                 provider: "openai",
+                api: "openai-responses",
                 available: false,
+                contextWindow: 128_000,
+                contextTokens: 96_000,
               },
             ],
           },

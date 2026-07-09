@@ -704,7 +704,7 @@ context.
 - `"all"`: full gateway catalog, bypassing `agents.defaults.models`. Use for
   diagnostics/discovery UIs, not normal model pickers.
 
-Model rows can include `available`, `contextWindow`, `contextTokens`,
+Model rows can include `api`, `available`, `contextWindow`, `contextTokens`,
 `reasoning`, and `input` capability metadata in addition to the required id,
 name, and provider fields.
 

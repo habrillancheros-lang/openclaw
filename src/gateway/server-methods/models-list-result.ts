@@ -50,13 +50,20 @@ function resolveModelsListView(params: Record<string, unknown>): ModelsListView 
   return typeof params.view === "string" ? (params.view as ModelsListView) : "default";
 }
 
-// Runtime-only model params are useful inside provider routing, but exposing
-// them here would leak provider invocation details into the Control UI API.
-function omitRuntimeModelParams(entry: ModelCatalogEntry): ModelCatalogEntry {
-  const { params: _params, ...rest } = entry as ModelCatalogEntry & {
-    params?: Record<string, unknown>;
+// Keep the wire projection aligned with ModelChoiceSchema. Runtime adapter,
+// compatibility, and request-shaping details stay inside provider routing.
+function toPublicModelsListEntry(entry: ModelCatalogEntry): ModelsListEntry {
+  return {
+    id: entry.id,
+    name: entry.name,
+    provider: entry.provider,
+    ...(entry.alias !== undefined ? { alias: entry.alias } : {}),
+    ...(entry.api !== undefined ? { api: entry.api } : {}),
+    ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+    ...(entry.contextTokens !== undefined ? { contextTokens: entry.contextTokens } : {}),
+    ...(entry.reasoning !== undefined ? { reasoning: entry.reasoning } : {}),
+    ...(entry.input !== undefined ? { input: entry.input } : {}),
   };
-  return rest;
 }
 
 function configuredProviderCatalogEntry(params: {
@@ -288,7 +295,7 @@ async function buildPublicModelsListEntry(params: {
   agentId: string;
   providerAuthChecker?: ModelsListProviderAuthChecker;
 }): Promise<ModelsListEntry> {
-  const publicEntry = omitRuntimeModelParams(params.entry);
+  const publicEntry = toPublicModelsListEntry(params.entry);
   if (!params.providerAuthChecker) {
     return publicEntry;
   }

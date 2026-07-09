@@ -75,6 +75,7 @@ describe("ModelsListResultSchema", () => {
             id: "vision-model",
             name: "Vision Model",
             provider: "example",
+            api: "openai-responses",
             available: true,
             contextWindow: 128_000,
             contextTokens: 96_000,
