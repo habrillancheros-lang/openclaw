@@ -117,6 +117,19 @@ class MainActivity : AppCompatActivity() {
     }
   }
 
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<String>,
+    grantResults: IntArray,
+  ) {
+    if (::permissionRequester.isInitialized &&
+      permissionRequester.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    ) {
+      return
+    }
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+  }
+
   /**
    * Wires MainViewModel only after Activity first draw and background prefs warm-up.
    */
