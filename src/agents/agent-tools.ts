@@ -93,6 +93,7 @@ import {
 } from "./tool-policy-pipeline.js";
 import {
   expandToolGroups,
+  filterRuntimeMaterializationAllowlistEntries,
   hasRestrictiveAllowPolicy,
   mergeAlsoAllowPolicy,
   normalizeToolName,
@@ -1162,7 +1163,30 @@ export function createOpenClawCodingTools(options?: {
     }),
   });
   if (shouldInheritEffectiveToolAllowlist) {
-    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, subagentFiltered);
+    // Concrete parent tools drop deferred MCP/LSP/plugin selectors that only
+    // materialize at runtime; re-filter those tokens through the SAME layers that
+    // produced subagentFiltered so the child rebuilds them without escalating. (#85030)
+    const inheritedRuntimeToolAllowlist = filterRuntimeMaterializationAllowlistEntries({
+      entries: pluginToolAllowlist,
+      policies: [
+        profilePolicyWithAlsoAllow,
+        providerProfilePolicyWithAlsoAllow,
+        globalPolicyWithToolSearchControls,
+        globalProviderPolicyWithToolSearchControls,
+        agentPolicyWithToolSearchControls,
+        agentProviderPolicyWithToolSearchControls,
+        groupPolicyWithToolSearchControls,
+        senderPolicyWithToolSearchControls,
+        sandboxToolPolicyWithToolSearchControls,
+        ownerOnlyCoreToolPolicy,
+        subagentPolicyWithToolSearchControls,
+        inheritedToolPolicy,
+        options?.runtimeToolAllowlist ? { allow: options.runtimeToolAllowlist } : undefined,
+      ],
+    });
+    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, subagentFiltered, {
+      preserveRuntimeToolAllowlistEntries: inheritedRuntimeToolAllowlist,
+    });
   }
   if (shouldCaptureCronCreatorToolAllowlist) {
     replaceWithEffectiveCronCreatorToolAllowlist(

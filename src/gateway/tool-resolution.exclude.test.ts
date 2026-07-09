@@ -6,7 +6,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 type CreateOpenClawToolsArg = {
   cronCreatorToolAllowlist?: Array<string | { name: string; pluginId?: string }>;
+  inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
+  pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];
 };
 
@@ -44,7 +46,9 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
   function readCreateToolsArgs(index = 0): {
     cronCreatorToolAllowlist?: Array<string | { name: string; pluginId?: string }>;
+    inheritedToolAllowlist?: string[];
     inheritedToolDenylist?: string[];
+    pluginToolAllowlist?: string[];
     pluginToolDenylist?: string[];
   } {
     const args = hoisted.createOpenClawToolsMock.mock.calls[index]?.[0];
@@ -53,7 +57,9 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     }
     return args as {
       cronCreatorToolAllowlist?: Array<string | { name: string; pluginId?: string }>;
+      inheritedToolAllowlist?: string[];
       inheritedToolDenylist?: string[];
+      pluginToolAllowlist?: string[];
       pluginToolDenylist?: string[];
     };
   }
@@ -143,5 +149,72 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       { name: "read" },
       { name: "cron" },
     ]);
+  });
+
+  it("preserves runtime materialization allow tokens for spawned subagents", () => {
+    resolveGatewayScopedTools({
+      cfg: {
+        tools: {
+          subagents: {
+            tools: {
+              allow: [
+                "read",
+                "sessions_spawn",
+                "bundle-mcp",
+                "probe__search",
+                "lsp_hover_typescript",
+                "custom_plugin_tool",
+              ],
+            },
+          },
+        },
+      } as OpenClawConfig,
+      sessionKey: "agent:main:subagent:worker",
+      surface: "loopback",
+    });
+
+    const args = readCreateToolsArgs();
+    // Deferred selectors (bundle-mcp/probe__search/lsp_*) survive into the child
+    // allowlist even though they are not concrete tools; a plain unknown token
+    // (custom_plugin_tool) does not.
+    expect(args.pluginToolAllowlist).toEqual([
+      "read",
+      "sessions_spawn",
+      "bundle-mcp",
+      "probe__search",
+      "lsp_hover_typescript",
+      "custom_plugin_tool",
+    ]);
+    expect(args.inheritedToolAllowlist).toEqual([
+      "read",
+      "sessions_spawn",
+      "bundle-mcp",
+      "probe__search",
+      "lsp_hover_typescript",
+    ]);
+  });
+
+  it("does not restore broad runtime selectors removed by a narrower subagent policy", () => {
+    resolveGatewayScopedTools({
+      cfg: {
+        tools: {
+          profile: "coding",
+          subagents: {
+            tools: {
+              allow: ["read", "sessions_spawn", "probe__search"],
+            },
+          },
+        },
+      } as OpenClawConfig,
+      sessionKey: "agent:main:subagent:worker",
+      surface: "loopback",
+    });
+
+    const args = readCreateToolsArgs();
+    // bundle-mcp is allowed by the coding profile but denied by the narrower
+    // subagent allow, so it must not leak into the child; probe__search does.
+    expect(args.pluginToolAllowlist).toContain("bundle-mcp");
+    expect(args.pluginToolAllowlist).toContain("probe__search");
+    expect(args.inheritedToolAllowlist).toEqual(["read", "sessions_spawn", "probe__search"]);
   });
 });

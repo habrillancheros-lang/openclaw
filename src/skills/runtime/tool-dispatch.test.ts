@@ -7,6 +7,7 @@ type CreateOpenClawToolsArg = {
     skillCommand?: { skillFile?: string };
   };
   cronCreatorToolAllowlist?: Array<string | { name: string; pluginId?: string }>;
+  inheritedToolAllowlist?: string[];
 };
 
 const hoisted = vi.hoisted(() => {
