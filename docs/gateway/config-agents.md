@@ -798,6 +798,7 @@ Optional sandboxing for the embedded agent. See [Sandboxing](/gateway/sandboxing
         backend: "docker", // docker (default) | ssh | openshell
         scope: "agent", // session | agent (default) | shared
         workspaceAccess: "none", // none (default) | ro | rw
+        sessionToolsVisibility: "spawned", // spawned (default) | all
         workspaceRoot: "~/.openclaw/sandboxes",
         docker: {
           image: "openclaw-sandbox:bookworm-slim",
@@ -895,6 +896,11 @@ Defaults shown above (`off`/`docker`/`agent`/`none`/`bookworm-slim` image/`none`
 
 When `backend: "openshell"` is selected, runtime-specific settings move to
 `plugins.entries.openshell.config`.
+
+**Session tools visibility:**
+
+- `sessionToolsVisibility`: clamps sandboxed session tools to spawned sessions by default (`"spawned"`). Set `"all"` to allow that sandboxed agent to use the configured `tools.sessions.visibility` scope without the sandbox clamp.
+- Per-agent `agents.list[].sandbox.sessionToolsVisibility` overrides `agents.defaults.sandbox.sessionToolsVisibility` for that agent.
 
 **SSH backend config:**
 
