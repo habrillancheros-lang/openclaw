@@ -12,6 +12,13 @@ vi.mock("./twilio.js", () => ({
   sendSmsViaTwilio,
 }));
 
+type TestInboundTurn = {
+  routeSessionKey: string;
+  delivery: {
+    deliver: (output: { text: string }) => Promise<void>;
+  };
+};
+
 function createAccount(overrides: Partial<ResolvedSmsAccount> = {}): ResolvedSmsAccount {
   return {
     accountId: "default",
@@ -45,7 +52,7 @@ function createRuntime() {
           messageSid: string;
           accountSid: string;
         }) => unknown;
-        resolveTurn: (ingested: unknown) => Promise<{ routeSessionKey: string }>;
+        resolveTurn: (ingested: unknown) => Promise<TestInboundTurn>;
       };
     }) => void
   >();
@@ -163,5 +170,80 @@ describe("dispatchSmsInboundEvent", () => {
       }),
     );
     expect(turn.routeSessionKey).toBe("agent:main:sms:direct:+15551234567");
+  });
+
+  it("normalizes inbound Twilio RCS senders for allowlist, session routing, and replies", async () => {
+    const { runtime, resolveAgentRoute, run, buildContext, resolveStorePath } = createRuntime();
+    resolveAgentRoute.mockReturnValue({
+      agentId: "main",
+      accountId: "default",
+      sessionKey: "agent:main:sms:direct:+15551234567",
+    });
+    buildContext.mockReturnValue({ SessionKey: "agent:main:sms:direct:+15551234567" });
+    resolveStorePath.mockReturnValue("/tmp/openclaw-sessions");
+
+    await dispatchSmsInboundEvent({
+      cfg: {},
+      account: createAccount({
+        dmPolicy: "allowlist",
+        allowFrom: ["+15551234567"],
+      }),
+      channelRuntime: runtime,
+      msg: {
+        from: "rcs:+1 (555) 123-4567",
+        to: "rcs:+15557654321",
+        body: "hello over rcs",
+        messageSid: "SM-rcs-inbound",
+        accountSid: "AC123",
+      },
+    });
+
+    expect(resolveAgentRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        peer: {
+          kind: "direct",
+          id: "+15551234567",
+        },
+      }),
+    );
+
+    const runParams = run.mock.calls[0]?.[0];
+    const ingested = runParams.adapter.ingest({
+      from: "rcs:+1 (555) 123-4567",
+      to: "rcs:+15557654321",
+      body: "hello over rcs",
+      messageSid: "SM-rcs-inbound",
+      accountSid: "AC123",
+    });
+    const turn = await runParams.adapter.resolveTurn(ingested);
+
+    expect(buildContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: "sms:+15551234567",
+        sender: expect.objectContaining({
+          id: "+15551234567",
+        }),
+        conversation: expect.objectContaining({
+          id: "+15551234567",
+        }),
+        reply: {
+          to: "sms:+15551234567",
+        },
+        extra: expect.objectContaining({
+          MessageSid: "SM-rcs-inbound",
+          To: "rcs:+15557654321",
+        }),
+      }),
+    );
+    expect(turn.routeSessionKey).toBe("agent:main:sms:direct:+15551234567");
+
+    await turn.delivery.deliver({ text: "reply" });
+
+    expect(sendSmsViaTwilio).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "+15551234567",
+        text: "reply",
+      }),
+    );
   });
 });
