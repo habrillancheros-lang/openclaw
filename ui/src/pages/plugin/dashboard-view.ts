@@ -1120,7 +1120,9 @@ function renderHistoryList(
               <span class="dashboard-history__version"
                 >${t("dashboard.history.version", { version: String(entry.version) })}</span
               >
-              <span class="dashboard-history__time">${formatRelativeTimestamp(entry.savedAt)}</span>
+              <span class="dashboard-history__time"
+                >${formatRelativeTimestamp(Date.parse(entry.savedAt))}</span
+              >
               ${entry.version === newestVersion
                 ? html`<span class="dashboard-history__latest"
                     >${t("dashboard.history.latest")}</span
