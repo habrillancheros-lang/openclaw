@@ -274,7 +274,6 @@ export function detectSlackProgressChromeReaction(text: string): string | undefi
     return undefined;
   }
 
-  const hasBacktickCommand = /`[^`\n]{1,240}`/.test(body);
   const progressLabelMatch =
     /^(write|read|edit|update|message|email|search|save|print|run|exec|bash|cmd|apply\s+patch|web\s+search)(?:$|\s*:\s*|\s+`|\s+)([\s\S]*)$/i.exec(
       body,
@@ -291,6 +290,7 @@ export function detectSlackProgressChromeReaction(text: string): string | undefi
       progressLabelRemainder,
     );
   const progressLabel = progressLabelMatch?.[1]?.toLowerCase().replace(/\s+/g, " ") ?? "";
+  const hasStandaloneBacktickCommand = /^`[^`\n]{1,240}`$/.test(body);
   const isPlainCommandProgressRemainder =
     /^(exec|run|bash|cmd)$/.test(progressLabel) &&
     Boolean(progressLabelRemainder) &&
@@ -303,10 +303,19 @@ export function detectSlackProgressChromeReaction(text: string): string | undefi
   const hasSentencePunctuation = /[.!?](?:\s|$)/.test(body);
   const wordCount = (body.match(/[A-Za-z0-9_/-]+/g) ?? []).length;
 
-  if ((hasBacktickCommand || hasProgressLabel) && lineCount <= 2 && !hasSentencePunctuation) {
+  if (
+    (hasStandaloneBacktickCommand || hasProgressLabel) &&
+    lineCount <= 2 &&
+    !hasSentencePunctuation
+  ) {
     return reaction;
   }
-  if (hasBacktickCommand && wordCount <= 12 && lineCount <= 3 && !hasSentencePunctuation) {
+  if (
+    hasStandaloneBacktickCommand &&
+    wordCount <= 12 &&
+    lineCount <= 3 &&
+    !hasSentencePunctuation
+  ) {
     return reaction;
   }
   return undefined;

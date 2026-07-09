@@ -483,6 +483,9 @@ describe("sendMessageSlack customize-scope fallback", () => {
       detectSlackProgressChromeReaction(":hammer_and_wrench: I ran `pnpm test` and it passed."),
     ).toBeUndefined();
     expect(
+      detectSlackProgressChromeReaction(":hammer_and_wrench: I ran `pnpm test` and it passed"),
+    ).toBeUndefined();
+    expect(
       detectSlackProgressChromeReaction("✍️ I wrote the summary and verified production."),
     ).toBeUndefined();
   });
