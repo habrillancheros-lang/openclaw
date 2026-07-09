@@ -1104,6 +1104,56 @@ describe("pw-tools-core interaction navigation guard", () => {
     }
   });
 
+  it("rechecks policy after navigation destroys document-handle capture", async () => {
+    const listeners = new Set<(frame: object) => void>();
+    const mainFrame = {};
+    const documentHandle = { dispose: vi.fn(async () => {}) };
+    const resultHandle = {
+      jsonValue: vi.fn(async () => ({ kind: "ready" })),
+      dispose: vi.fn(async () => {}),
+    };
+    const page = {
+      mainFrame: vi.fn(() => mainFrame),
+      on: vi.fn((event: string, listener: (frame: object) => void) => {
+        if (event === "framenavigated") {
+          listeners.add(listener);
+        }
+      }),
+      off: vi.fn((event: string, listener: (frame: object) => void) => {
+        if (event === "framenavigated") {
+          listeners.delete(listener);
+        }
+      }),
+      evaluateHandle: vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          for (const listener of listeners) {
+            listener(mainFrame);
+          }
+          throw new Error("Execution context was destroyed during navigation");
+        })
+        .mockResolvedValueOnce(documentHandle),
+      waitForFunction: vi.fn(async () => resultHandle),
+      url: vi.fn(() => "https://example.com/allowed"),
+    };
+    setPwToolsCoreCurrentPage(page);
+
+    await mod.waitForViaPlaywright({
+      cdpUrl: "http://127.0.0.1:18792",
+      fn: "() => true",
+      ssrfPolicy: { allowPrivateNetwork: false },
+    });
+
+    expect(page.evaluateHandle).toHaveBeenCalledTimes(2);
+    expect(page.waitForFunction).toHaveBeenCalledOnce();
+    expect(getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely).toHaveBeenCalledTimes(
+      3,
+    );
+    expect(
+      getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely.mock.invocationCallOrder[1],
+    ).toBeLessThan(page.evaluateHandle.mock.invocationCallOrder[1]!);
+  });
+
   it("rechecks a same-url replacement document before restarting the predicate", async () => {
     const firstDocument = {
       evaluate: vi.fn(async () => {

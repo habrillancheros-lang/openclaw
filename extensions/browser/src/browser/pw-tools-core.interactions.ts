@@ -1294,7 +1294,31 @@ async function waitForFunctionAcrossAllowedNavigations(opts: {
     while (Date.now() < deadline) {
       await run(assertCurrentPageAllowed());
       // A generic object stays a non-adoptable JSHandle; navigation invalidates it.
-      const documentHandle = await run(opts.page.evaluateHandle(() => ({ document })));
+      const documentHandle = await (async () => {
+        const navPage = opts.page as unknown as NavigationObservablePage;
+        let mainFrameNavigated = false;
+        const onFrameNavigated = (frame: Frame) => {
+          if (isMainFrameNavigation(navPage, frame)) {
+            mainFrameNavigated = true;
+          }
+        };
+        navPage.on?.("framenavigated", onFrameNavigated);
+        try {
+          return await run(opts.page.evaluateHandle(() => ({ document })));
+        } catch (error) {
+          // Playwright can lose the execution context while an allowed navigation
+          // commits. Retry only when its own main-frame event proves that race.
+          if (mainFrameNavigated) {
+            return null;
+          }
+          throw error;
+        } finally {
+          navPage.off?.("framenavigated", onFrameNavigated);
+        }
+      })();
+      if (!documentHandle) {
+        continue;
+      }
       try {
         await run(assertCurrentPageAllowed());
         const remainingMs = deadline - Date.now();
