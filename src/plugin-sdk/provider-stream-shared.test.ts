@@ -1065,6 +1065,71 @@ describe("createPlainTextToolCallCompatWrapper", () => {
     ]);
   });
 
+  // #97750 mixed-content leak: a turn may emit leading visible prose and THEN a fully-closed,
+  // parametrized invoke block. The display path already strips this line-standalone block; the
+  // persist/normalize path must reach parity so the stored message never carries raw invoke XML.
+  // Tags are assembled from an `lt` fragment so this source file never embeds a literal complete
+  // tool-call block that harness/tooling could misparse; the runtime strings are byte-identical.
+  const lt = "<";
+  const invokeMarker = `${lt}invoke`;
+  const mkParam = (ns: string, name: string, value: string) =>
+    `${lt}${ns}parameter name="${name}">${value}${lt}/${ns}parameter>`;
+  const mkMixedLeak = (ns: string) =>
+    `老板...正常。\n\ncount\n${lt}${ns}invoke name="exec">\n` +
+    `${mkParam(ns, "command", "echo hi")}\n${mkParam(ns, "yieldMs", "10000")}\n${lt}/${ns}invoke>`;
+
+  for (const { label, ns } of [
+    { label: "bare", ns: "" },
+    { label: "namespaced", ns: "mm:" },
+  ]) {
+    it(`scrubs a mixed leading-prose then parametrized ${label} invoke at done`, async () => {
+      const raw = mkMixedLeak(ns);
+      const baseStreamFn: StreamFn = () =>
+        createEventStream([
+          { type: "text_delta", contentIndex: 0, delta: raw },
+          {
+            type: "done",
+            reason: "stop",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: raw }],
+              stopReason: "stop",
+            },
+          },
+        ]);
+      const events = await collectCompatEventsWithTools(baseStreamFn, ["exec", "read"]);
+
+      // The persisted/normalized done message is the durable artifact that previously leaked raw
+      // invoke XML to chat; assert parity with the display strip on it (the raw provider text_delta
+      // is re-sanitized by the display layer and never sent as a channel token-delta).
+      const done = events.at(-1) as { message?: { content?: Array<{ text?: string }> } };
+      const persistedText = done.message?.content?.[0]?.text ?? "";
+      expect(persistedText).not.toContain(invokeMarker);
+      expect(persistedText).not.toContain("echo hi");
+      // Prose up to the tool-call boundary is preserved, and the parametrized block is NOT
+      // auto-promoted (leading prose makes it non-standalone).
+      expect(persistedText).toContain("count");
+      expect(persistedText).toContain("老板");
+      expect(hasToolCallStart(events)).toBe(false);
+    });
+  }
+
+  async function collectCompatEventsWithTools(
+    baseStreamFn: StreamFn,
+    toolNames: readonly string[],
+  ): Promise<unknown[]> {
+    const wrapped = createPlainTextToolCallCompatWrapper(baseStreamFn);
+    const events: unknown[] = [];
+    for await (const event of wrapped(
+      {} as never,
+      { tools: toolNames.map((name) => ({ name })) } as never,
+      {},
+    ) as AsyncIterable<unknown>) {
+      events.push(event);
+    }
+    return events;
+  }
+
   it("scrubs a self-closing zero-parameter invoke with no prose to an empty message", async () => {
     // Angie constraint 1: a pure self-close block (no trailing prose) must not be
     // over-buffered into a promotion or leave residual XML; it scrubs clean at done.

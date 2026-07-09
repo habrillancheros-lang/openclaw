@@ -19,6 +19,7 @@ import {
 import {
   parseOverCapPlainTextToolCallPrefix,
   parseStandalonePlainTextToolCallBlocks,
+  stripPlainTextToolCallBlocks,
   type OverCapPlainTextToolCallPrefix,
 } from "./payload.js";
 
@@ -1373,6 +1374,46 @@ function leadingToolCallBlockVisibleProse(
   return null;
 }
 
+// Line-scanning strip that mirrors the display path (sanitizeAssistantVisibleText ->
+// stripPlainTextToolCallBlocks): removes only full-line-standalone leaked invoke blocks and
+// keeps surrounding visible prose. Strict scrub with no code-region predicate, matching the
+// plugin-SDK default; blocks that strip to whitespace-only are dropped so persisted content
+// carries no residual empty tool-call block. Returns changed=false (identity) when nothing
+// matched, so callers can preserve existing pass-through behavior.
+function stripLineStandaloneToolCallBlocksFromContent(content: unknown): {
+  changed: boolean;
+  content: unknown;
+} {
+  if (typeof content === "string") {
+    const stripped = stripPlainTextToolCallBlocks(content);
+    return stripped === content
+      ? { changed: false, content }
+      : { changed: true, content: stripped };
+  }
+  if (!Array.isArray(content)) {
+    return { changed: false, content };
+  }
+  let changed = false;
+  const nextContent: unknown[] = [];
+  for (const block of content) {
+    const record = asRecord(block);
+    if (record?.type !== "text" || typeof record.text !== "string") {
+      nextContent.push(block);
+      continue;
+    }
+    const stripped = stripPlainTextToolCallBlocks(record.text);
+    if (stripped === record.text) {
+      nextContent.push(block);
+      continue;
+    }
+    changed = true;
+    if (stripped.trim()) {
+      nextContent.push({ ...record, text: stripped });
+    }
+  }
+  return changed ? { changed, content: nextContent } : { changed: false, content };
+}
+
 /**
  * Scrubs final messages whose streamed plain-text tool-call prefix exceeded the buffer cap,
  * or that ended at `done` while a buffered tool-call prefix was still unclosed (truncated stream).
@@ -1396,7 +1437,15 @@ export function scrubOverCapPlainTextToolCallMessage(params: {
       : null;
   if (bufferState === "impossible") {
     if (candidateText.length <= TEXT_TOOL_CALL_BUFFER_MAX_CHARS) {
-      return undefined;
+      // Persist parity with the display path: a turn that mixes leading visible prose with a
+      // trailing, fully-closed invoke block (parametrized or not) classifies as "impossible"
+      // (the prose means it is not a buffered tool-call prefix) and is under-cap, so it would
+      // otherwise flush unchanged and leak raw invoke XML to chat. Promotion cannot run here (a
+      // non-zero-offset block never parses as standalone), so strip the leaked block line-by-line
+      // exactly as sanitizeAssistantVisibleText does and let the caller wrap it as scrubbed.
+      // Behavior is unchanged when nothing strips (#97750).
+      const lineStripped = stripLineStandaloneToolCallBlocksFromContent(record.content);
+      return lineStripped.changed ? { ...record, content: lineStripped.content } : undefined;
     }
     const visibleText = stripSerializedToolCallPrefixes(candidateText, params.matcher);
     if (visibleText?.trim() && !Array.isArray(record.content)) {
