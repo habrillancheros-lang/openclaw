@@ -93,7 +93,6 @@ type ProviderStatus = {
 const ONEPASSWORD_PROVIDER_ALIAS = "onepassword";
 const SECRET_PROVIDER_ALIAS_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const MODEL_PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const EXEC_SECRET_REF_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$/;
 const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
 
 function writeLine(message = ""): void {
@@ -137,11 +136,24 @@ function assertValidModelProviderId(label: string, value: string): void {
   }
 }
 
+function isValidOnePasswordSecretRefId(value: string): boolean {
+  if (value.length < 1 || value.length > 2048) {
+    return false;
+  }
+  if (value.startsWith("/") || value.trim() !== value) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code > 0x7e || code === 0x5c) {
+      return false;
+    }
+  }
+  return !value.split("/").some((part) => part === "." || part === "..");
+}
+
 function assertValidOnePasswordSecretId(label: string, value: string): void {
-  if (
-    !EXEC_SECRET_REF_ID_PATTERN.test(value) ||
-    value.split("/").some((part) => part === "." || part === "..")
-  ) {
+  if (!isValidOnePasswordSecretRefId(value)) {
     throw new Error(`Invalid ${label} 1Password SecretRef id: ${value}`);
   }
 }
@@ -500,6 +512,7 @@ async function runSetup(options: SetupOptions): Promise<void> {
   writeLine(`Targets: ${plan.targets.length}`);
   writeLine("");
   writeLine("Next steps:");
+  writeLine("  openclaw plugins enable 1password");
   writeLine(`  openclaw secrets apply --from ${planPath} --dry-run --allow-exec`);
   writeLine(`  openclaw secrets apply --from ${planPath} --allow-exec`);
   writeLine("  openclaw secrets audit --check --allow-exec");

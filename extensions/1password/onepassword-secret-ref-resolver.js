@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
+import path from "node:path";
 
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -82,11 +83,18 @@ function resolveSecretReference(id) {
 }
 
 function resolveOpCommand() {
-  return process.env.CLAW_1PASSWORD_OP?.trim() || "op";
+  const command = process.env.CLAW_1PASSWORD_OP?.trim();
+  if (!command) {
+    throw new Error("CLAW_1PASSWORD_OP must be set to the absolute path of the 1Password CLI.");
+  }
+  if (!path.isAbsolute(command)) {
+    throw new Error(`CLAW_1PASSWORD_OP must be an absolute path: ${command}`);
+  }
+  return command;
 }
 
 function opMissingMessage(command) {
-  return `1Password CLI "${command}" is not installed or is not on PATH. Install the official 1Password CLI v2, or set CLAW_1PASSWORD_OP to its absolute path.`;
+  return `1Password CLI "${command}" is not installed or cannot be executed. Install the official 1Password CLI v2, and set CLAW_1PASSWORD_OP to its absolute path.`;
 }
 
 function errorMessage(error) {
@@ -96,7 +104,7 @@ function errorMessage(error) {
 function runOpRead(secretReference) {
   return new Promise((resolve, reject) => {
     const opCommand = resolveOpCommand();
-    const child = spawn(opCommand, ["read", secretReference], {
+    const child = spawn(opCommand, ["read", "--no-newline", secretReference], {
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -119,7 +127,7 @@ function runOpRead(secretReference) {
     });
     child.on("exit", (code) => {
       if (code === 0) {
-        resolve(stdout.trimEnd());
+        resolve(stdout);
         return;
       }
       reject(new Error(`op read failed (${code}): ${stderr.trim() || stdout.trim()}`));
@@ -154,7 +162,7 @@ async function main() {
   writeResponse(await resolveFromOnePassword(request.ids));
 }
 
-main().catch((error) => {
+main().catch((/** @type {unknown} */ error) => {
   const message = errorMessage(error);
   writeResponse({
     protocolVersion: 1,

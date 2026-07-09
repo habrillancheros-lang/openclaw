@@ -31,16 +31,17 @@ describe("Docker plugin selection", () => {
   it("resolves manifest ids and source directory names deterministically", () => {
     const extensionsRoot = tempDirs.make("openclaw-docker-plugin-selection-");
     writePlugin(extensionsRoot, "source-only");
+    writePlugin(extensionsRoot, "1password");
     writePlugin(extensionsRoot, "provider-source", "provider-id");
 
     const result = runSelector(
       extensionsRoot,
-      "source-only,provider-id provider-source,provider-id",
+      "source-only,1password,provider-id provider-source,provider-id",
     );
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toBe("provider-source\nsource-only\n");
+    expect(result.stdout).toBe("1password\nprovider-source\nsource-only\n");
   });
 
   it("fails closed for unknown, invalid, and ambiguous ids", () => {

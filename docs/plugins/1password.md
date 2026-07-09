@@ -23,7 +23,8 @@ deployments, use one of the non-interactive auth modes supported by
 
 - 1Password CLI v2 (`op`) installed on the host or container that runs the
   Gateway.
-- `op` on `PATH`, or `CLAW_1PASSWORD_OP` set to the absolute CLI path.
+- `CLAW_1PASSWORD_OP` set to the absolute CLI path. The resolver does not
+  search `PATH` while handling credentials.
 - 1Password auth environment available to the Gateway service.
 
 Bundled means OpenClaw includes the SecretRef resolver plugin. It does not mean
@@ -41,9 +42,9 @@ export CLAW_1PASSWORD_OP="$(command -v op)"
 
 For containerized deployments, either build an OpenClaw image that also installs
 the Linux `op` binary, or stage/mount a Linux `op` binary into the running
-container. Set `CLAW_1PASSWORD_OP` to that path if it is not on `PATH`. The auth
-environment variables must be present in the Gateway service process, not only
-in the shell that edits config.
+container. Set `CLAW_1PASSWORD_OP` to the absolute path inside the container.
+The auth environment variables must be present in the Gateway service process,
+not only in the shell that edits config.
 
 ## Status
 
@@ -65,9 +66,10 @@ openclaw 1password setup \
   --openrouter-id op://openclaw/OpenRouter/credential
 ```
 
-Then apply and reload:
+Then enable the plugin, apply, and reload:
 
 ```bash
+openclaw plugins enable 1password
 openclaw secrets apply --from /tmp/openclaw-1password-secrets-*.json --dry-run --allow-exec
 openclaw secrets apply --from /tmp/openclaw-1password-secrets-*.json --allow-exec
 openclaw secrets reload
@@ -205,7 +207,7 @@ openclaw secrets audit --allow-exec
 ## Troubleshooting
 
 If resolution fails with a missing CLI error, install `op` on the Gateway host
-or set `CLAW_1PASSWORD_OP` to its absolute path.
+and set `CLAW_1PASSWORD_OP` to its absolute path.
 
 If `op` works in your interactive shell but OpenClaw cannot resolve the
 SecretRef, check the Gateway service environment. Service managers, containers,

@@ -87,6 +87,7 @@ describe("plugin manifest", () => {
         "OP_CONNECT_TOKEN",
       ]),
     });
+    expect(integration?.passEnv).not.toContain("PATH");
     expect(integration?.passEnv).not.toContain("CLAW_1PASSWORD_VALUES_JSON");
     expect(integration).not.toHaveProperty("trustedDirs");
     expect(fs.readFileSync(resolverPath, "utf8")).toContain("#!/usr/bin/env node");
@@ -134,7 +135,7 @@ describe("1Password SecretRef resolver", () => {
       `#!/usr/bin/env node
 const fs = require("node:fs");
 fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));
-process.stdout.write("not-a-real-value\\n");
+process.stdout.write("not-a-real-value \\t");
 `,
       { mode: 0o755 },
     );
@@ -154,12 +155,13 @@ process.stdout.write("not-a-real-value\\n");
     expect(JSON.parse(result.stdout)).toEqual({
       protocolVersion: 1,
       values: {
-        "op://Engineering/OpenRouter/apiKey": "not-a-real-value",
+        "op://Engineering/OpenRouter/apiKey": "not-a-real-value \t",
       },
       errors: {},
     });
     expect(JSON.parse(fs.readFileSync(logPath, "utf8"))).toEqual([
       "read",
+      "--no-newline",
       "op://Engineering/OpenRouter/apiKey",
     ]);
   });
@@ -173,7 +175,7 @@ process.stdout.write("not-a-real-value\\n");
       `#!/usr/bin/env node
 const fs = require("node:fs");
 fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));
-process.stdout.write("not-a-real-value\\n");
+process.stdout.write("not-a-real-value");
 `,
       { mode: 0o755 },
     );
@@ -200,8 +202,54 @@ process.stdout.write("not-a-real-value\\n");
     });
     expect(JSON.parse(fs.readFileSync(logPath, "utf8"))).toEqual([
       "read",
+      "--no-newline",
       "op://Engineering/OpenRouter/apiKey",
     ]);
+  });
+
+  it("requires an absolute op CLI path", async () => {
+    const result = await runResolver({
+      request: {
+        protocolVersion: 1,
+        provider: "onepassword",
+        ids: ["op://Engineering/OpenRouter/apiKey"],
+      },
+      env: {
+        CLAW_1PASSWORD_OP: "op",
+      },
+    });
+
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(result.stdout)).toEqual({
+      protocolVersion: 1,
+      values: {},
+      errors: {
+        "op://Engineering/OpenRouter/apiKey": {
+          message: "CLAW_1PASSWORD_OP must be an absolute path: op",
+        },
+      },
+    });
+  });
+
+  it("returns an actionable error when the op CLI path is not configured", async () => {
+    const result = await runResolver({
+      request: {
+        protocolVersion: 1,
+        provider: "onepassword",
+        ids: ["op://Engineering/OpenRouter/apiKey"],
+      },
+    });
+
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(result.stdout)).toEqual({
+      protocolVersion: 1,
+      values: {},
+      errors: {
+        "op://Engineering/OpenRouter/apiKey": {
+          message: "CLAW_1PASSWORD_OP must be set to the absolute path of the 1Password CLI.",
+        },
+      },
+    });
   });
 
   it("returns an actionable error when the op CLI is missing", async () => {
@@ -223,7 +271,7 @@ process.stdout.write("not-a-real-value\\n");
       errors: {
         "op://Engineering/OpenRouter/apiKey": {
           message:
-            '1Password CLI "/does/not/exist/op" is not installed or is not on PATH. Install the official 1Password CLI v2, or set CLAW_1PASSWORD_OP to its absolute path.',
+            '1Password CLI "/does/not/exist/op" is not installed or cannot be executed. Install the official 1Password CLI v2, and set CLAW_1PASSWORD_OP to its absolute path.',
         },
       },
     });

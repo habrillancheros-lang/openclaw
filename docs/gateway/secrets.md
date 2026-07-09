@@ -148,8 +148,7 @@ One object shape everywhere:
     Validation:
 
     - `provider` must match `^[a-z][a-z0-9_-]{0,63}$`
-    - `id` must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$` (supports selectors such as `secret#json_key`)
-    - `id` must not contain `.` or `..` as slash-delimited path segments (for example `a/../b` is rejected)
+    - `id` must be 1-2048 printable ASCII characters, with no leading/trailing whitespace, control characters, backslashes, or `.`/`..` path segments (supports selectors such as `secret#json_key` and native refs such as `op://Vault/Item/field?attribute=value%20one`)
 
   </Tab>
 </Tabs>

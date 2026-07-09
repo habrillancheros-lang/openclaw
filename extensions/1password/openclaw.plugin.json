@@ -24,7 +24,6 @@
       "noOutputTimeoutMs": 5000,
       "maxOutputBytes": 1048576,
       "passEnv": [
-        "PATH",
         "OP_SERVICE_ACCOUNT_TOKEN",
         "OP_CONNECT_HOST",
         "OP_CONNECT_TOKEN",

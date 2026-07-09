@@ -108,6 +108,19 @@ describe("1Password CLI helpers", () => {
     ]);
   });
 
+  it("accepts native 1Password refs with spaces and encoded selectors", () => {
+    expect(
+      testing.parseProviderKeyMappings([
+        "openai=op://Personal/OpenClaw QA API Key/password?attribute=value%20one",
+      ]),
+    ).toEqual([
+      {
+        providerId: "openai",
+        secretId: "op://Personal/OpenClaw QA API Key/password?attribute=value%20one",
+      },
+    ]);
+  });
+
   it("parses config target mappings", () => {
     expect(
       testing.parseConfigTargetMappings([
@@ -140,6 +153,14 @@ describe("1Password CLI helpers", () => {
     expect(() => testing.parseProviderKeyMappings(["openai=op://openclaw/../credential"])).toThrow(
       "Invalid --provider-key openai 1Password SecretRef id",
     );
+  });
+
+  it("rejects ids outside the shared exec SecretRef grammar", () => {
+    for (const id of ["/absolute/path", "op://openclaw\\OpenAI\\credential", "op://vault/clé"]) {
+      expect(() => testing.parseProviderKeyMappings([`openai=${id}`])).toThrow(
+        "Invalid --provider-key openai 1Password SecretRef id",
+      );
+    }
   });
 
   it("rejects unsupported config target paths", () => {

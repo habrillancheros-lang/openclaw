@@ -782,12 +782,6 @@ importers:
         specifier: workspace:*
         version: link:../..
 
-  extensions/featherless:
-    devDependencies:
-      '@openclaw/plugin-sdk':
-        specifier: workspace:*
-        version: link:../../packages/plugin-sdk
-
   extensions/file-transfer:
     dependencies:
       minimatch:

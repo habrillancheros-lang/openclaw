@@ -26,7 +26,10 @@ export const VALID_EXEC_SECRET_REF_IDS = [
   "a..b/c",
   "a/.../b",
   "a/.well-known/key",
+  "bad id",
+  "op://Personal/OpenClaw QA API Key/password?attribute=value%20one",
   `a/${"b".repeat(254)}`,
+  `a/${"b".repeat(2046)}`,
 ] as const;
 
 export const INVALID_EXEC_SECRET_REF_IDS = [
@@ -39,7 +42,9 @@ export const INVALID_EXEC_SECRET_REF_IDS = [
   "a/..",
   "a/.",
   "/absolute/path",
-  "bad id",
+  "bad\nid",
+  " bad",
+  "bad ",
   "a\\b",
-  `a${"b".repeat(256)}`,
+  `a/${"b".repeat(2047)}`,
 ] as const;
