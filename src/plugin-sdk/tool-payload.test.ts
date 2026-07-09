@@ -250,6 +250,106 @@ describe("parseStandalonePlainTextToolCallBlocks", () => {
 
     expect(blocks).toBeNull();
   });
+
+  // JSON-format plain-text tool calls
+
+  it("parses flat JSON tool calls with name + arguments", () => {
+    const raw = '{"name":"get_weather","arguments":{"location":"Paris"}}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("parses JSON tool calls with function wrapper", () => {
+    const raw = '{"function":{"name":"get_weather","arguments":{"location":"Paris"}}}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("parses JSON tool calls with type field", () => {
+    const raw = '{"name":"get_weather","type":"tool_call","parameters":{"location":"Paris"}}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("parses OpenAI-style tool_calls array wrapper", () => {
+    const raw = JSON.stringify({
+      tool_calls: [{ function: { name: "get_weather", arguments: { location: "Paris" } } }],
+    });
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("parses JSON tool calls with stringified arguments", () => {
+    const raw = '{"name":"get_weather","arguments":"{\\"location\\":\\"Paris\\"}"}';
+    const blocks = parseStandalonePlainTextToolCallBlocks(raw);
+
+    expect(blocks).toEqual([
+      {
+        name: "get_weather",
+        arguments: { location: "Paris" },
+        start: 0,
+        end: raw.length,
+        raw,
+      },
+    ]);
+  });
+
+  it("rejects JSON tool calls not in allowedToolNames", () => {
+    expect(
+      parseStandalonePlainTextToolCallBlocks(
+        '{"name":"get_weather","arguments":{"location":"Paris"}}',
+        { allowedToolNames: ["read"] },
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects mixed JSON + prose text", () => {
+    expect(
+      parseStandalonePlainTextToolCallBlocks(
+        'Hello, let me call {"name":"get_weather","arguments":{"location":"Paris"}} for you.',
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects plain JSON objects without tool-call shape", () => {
+    expect(parseStandalonePlainTextToolCallBlocks('{"foo":"bar"}')).toBeNull();
+  });
 });
 
 describe("stripPlainTextToolCallBlocks", () => {
@@ -360,5 +460,27 @@ describe("stripPlainTextToolCallBlocks", () => {
     expect(stripPlainTextToolCallBlocks(["before", block, "after"].join("\n"))).toBe(
       "before\nafter",
     );
+  });
+
+  it("strips standalone JSON-format tool calls", () => {
+    expect(
+      stripPlainTextToolCallBlocks(
+        ["before", '{"name":"get_weather","arguments":{"location":"Paris"}}', "after"].join("\n"),
+      ),
+    ).toBe("before\nafter");
+  });
+
+  it("strips OpenAI-style tool_calls JSON wrapper", () => {
+    expect(
+      stripPlainTextToolCallBlocks(
+        [
+          "before",
+          JSON.stringify({
+            tool_calls: [{ function: { name: "get_weather", arguments: { location: "Paris" } } }],
+          }),
+          "after",
+        ].join("\n"),
+      ),
+    ).toBe("before\nafter");
   });
 });
