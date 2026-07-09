@@ -1,26 +1,11 @@
 {
-  "fallbackKeys": [
-    "dashboard.gallery.browse",
-    "dashboard.gallery.capabilities",
-    "dashboard.gallery.empty",
-    "dashboard.gallery.install",
-    "dashboard.gallery.noCapabilities",
-    "dashboard.gallery.open",
-    "dashboard.gallery.pendingNote",
-    "dashboard.gallery.subtitle",
-    "dashboard.gallery.title",
-    "dashboard.gallery.urlLabel",
-    "dashboard.gallery.urlPlaceholder",
-    "dashboard.gallery.view",
-    "dashboard.header.fullBleedEnter",
-    "dashboard.header.fullBleedExit"
-  ],
-  "generatedAt": "2026-07-07T23:08:12.708Z",
+  "fallbackKeys": [],
+  "generatedAt": "2026-07-09T21:48:28.594Z",
   "locale": "hi",
   "model": "gpt-5.5",
   "provider": "openai",
-  "sourceHash": "190657f2bce963f1af919338758b3f3174f8f4f2c9d639075b14716fa5f3efe3",
-  "totalKeys": 1699,
-  "translatedKeys": 1685,
+  "sourceHash": "29f050522ed5e36a953f4d52172663ddbaa1bfad88318f2e23eed191cdebb191",
+  "totalKeys": 1835,
+  "translatedKeys": 1835,
   "workflow": 1
 }
