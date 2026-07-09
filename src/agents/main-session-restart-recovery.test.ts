@@ -9,6 +9,7 @@ import {
   writeSessionStoreForTestAsync,
 } from "../config/sessions/test-helpers.js";
 import { callGateway } from "../gateway/call.js";
+import * as sessionTranscriptReaders from "../gateway/session-transcript-readers.js";
 import {
   getAgentEventLifecycleGeneration,
   registerAgentRunContext,
@@ -24,6 +25,7 @@ import {
   markStartupOrphanedMainSessionsForRecovery,
   recoverStartupOrphanedMainSessions,
   recoverRestartAbortedMainSessions,
+  scheduleRestartAbortedMainSessionRecovery,
 } from "./main-session-restart-recovery.js";
 import type { SessionLockInspection } from "./session-write-lock.js";
 
@@ -34,7 +36,8 @@ vi.mock("../gateway/call.js", () => ({
 let tmpDir: string;
 
 beforeEach(async () => {
-  vi.clearAllMocks();
+  vi.mocked(callGateway).mockReset();
+  vi.mocked(callGateway).mockResolvedValue({ runId: "run-resumed" });
   resetAgentRunContextForTest();
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-main-restart-recovery-"));
 });
@@ -149,6 +152,7 @@ describe("main-session-restart-recovery", () => {
     const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
     expect(result).toEqual({ marked: 1, skipped: 1 });
     expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
     expect(store["agent:main:completed"]?.abortedLastRun).toBeUndefined();
     expect(store["agent:main:subagent:child"]?.abortedLastRun).toBeUndefined();
     expect(store["cron:nightly"]?.abortedLastRun).toBeUndefined();
@@ -444,6 +448,37 @@ describe("main-session-restart-recovery", () => {
     expect(store["agent:main:main"]?.restartRecoveryRuns).toBeUndefined();
   });
 
+  it("does not charge another recovery attempt for an already marked session", async () => {
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+      },
+    });
+
+    const result = await markRestartAbortedMainSessions({
+      stateDir: tmpDir,
+      sessionKeys: ["agent:main:main"],
+      sessionIds: ["main-session"],
+      activeRuns: [
+        {
+          runId: "repeat-restart-run",
+          lifecycleGeneration: "pre-restart",
+          sessionKey: "agent:main:main",
+          sessionId: "main-session",
+        },
+      ],
+    });
+
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
+    expect(result).toEqual({ marked: 1, skipped: 0 });
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+  });
+
   it("preserves current-generation markers across repeated restart marking", async () => {
     const sessionsDir = await makeSessionsDir();
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
@@ -484,6 +519,58 @@ describe("main-session-restart-recovery", () => {
       {
         runId: "second-restart-run",
         lifecycleGeneration,
+      },
+    ]);
+  });
+
+  it("preserves prior-generation restart recovery markers across repeated restart marking", async () => {
+    const sessionsDir = await makeSessionsDir();
+    const currentLifecycleGeneration = getAgentEventLifecycleGeneration();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        restartRecoveryRuns: [
+          {
+            runId: "initial-wedged-run",
+            lifecycleGeneration: "previous-generation",
+          },
+          {
+            runId: "first-recovery-run",
+            lifecycleGeneration: "previous-recovery-generation",
+          },
+        ],
+      },
+    });
+
+    await markRestartAbortedMainSessions({
+      stateDir: tmpDir,
+      sessionKeys: ["agent:main:main"],
+      sessionIds: ["main-session"],
+      activeRuns: [
+        {
+          runId: "second-recovery-run",
+          lifecycleGeneration: currentLifecycleGeneration,
+          sessionKey: "agent:main:main",
+          sessionId: "main-session",
+        },
+      ],
+    });
+
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.restartRecoveryRuns).toEqual([
+      {
+        runId: "first-recovery-run",
+        lifecycleGeneration: "previous-recovery-generation",
+      },
+      {
+        runId: "initial-wedged-run",
+        lifecycleGeneration: "previous-generation",
+      },
+      {
+        runId: "second-recovery-run",
+        lifecycleGeneration: currentLifecycleGeneration,
       },
     ]);
   });
@@ -631,6 +718,7 @@ describe("main-session-restart-recovery", () => {
     const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
     expect(result).toEqual({ marked: 1, skipped: 1 });
     expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
     expect(store["agent:main:subagent:child"]?.abortedLastRun).toBeUndefined();
     expect(store["agent:main:other"]?.abortedLastRun).toBeUndefined();
   });
@@ -752,6 +840,509 @@ describe("main-session-restart-recovery", () => {
     expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
   });
 
+  it("tombstones exhausted restart-aborted sessions before resume", async () => {
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+        restartRecoveryRuns: [
+          { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+          { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+          { runId: "recovery-run-2", lifecycleGeneration: "gen-3" },
+        ],
+        restartRecoveryDeliveryContext: {
+          channel: "discord",
+          to: "discord:dm:123",
+          accountId: "main",
+          threadId: "thread-1",
+        },
+      },
+    });
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 0, skipped: 1 });
+    expect(callGateway).toHaveBeenCalledOnce();
+    const gatewayCall = vi.mocked(callGateway).mock.calls[0]?.[0] as
+      | { method?: string; params?: Record<string, unknown> }
+      | undefined;
+    expect(gatewayCall?.method).toBe("message.action");
+    expect(gatewayCall?.params).toMatchObject({
+      channel: "discord",
+      action: "send",
+      accountId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "main-session",
+    });
+    expect(gatewayCall?.params?.params).toMatchObject({
+      to: "discord:dm:123",
+      threadId: "thread-1",
+      bestEffort: true,
+    });
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(false);
+    expect(store["agent:main:main"]?.status).toBe("failed");
+    expect(store["agent:main:main"]?.endedAt).toEqual(expect.any(Number));
+    expect(store["agent:main:main"]?.runtimeMs).toBe(0);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 2,
+      wedgedAt: expect.any(Number),
+      wedgedReason: expect.stringContaining("accepted resume attempts"),
+    });
+    expect(store["agent:main:main"]?.mainRestartRecovery?.wedgedReason).not.toContain(
+      "doctor --fix",
+    );
+  });
+
+  it("does not tombstone a rotated row after exhausted recovery notice", async () => {
+    const sessionsDir = await makeSessionsDir();
+    const storePath = path.join(sessionsDir, "sessions.json");
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+        mainRestartRecovery: {
+          automaticAttempts: 2,
+          lastAttemptAt: Date.now() - 1_000,
+          lastRunId: "recovery-run-2",
+        },
+        restartRecoveryDeliveryContext: {
+          channel: "discord",
+          to: "discord:dm:123",
+          accountId: "main",
+        },
+      },
+    });
+    vi.mocked(callGateway).mockImplementationOnce(async () => {
+      const store = readSessionStoreForTest(storePath);
+      await writeSessionStoreForTestAsync(storePath, {
+        ...store,
+        "agent:main:main": {
+          ...store["agent:main:main"],
+          sessionId: "new-main-session",
+          updatedAt: Date.now(),
+          status: "running",
+          abortedLastRun: true,
+          mainRestartRecovery: {
+            automaticAttempts: 1,
+            lastAttemptAt: Date.now(),
+            lastRunId: "new-recovery-run",
+          },
+        },
+      });
+      return {};
+    });
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 0, skipped: 1 });
+    expect(callGateway).toHaveBeenCalledOnce();
+    const store = readSessionStoreForTest(storePath);
+    expect(store["agent:main:main"]?.sessionId).toBe("new-main-session");
+    expect(store["agent:main:main"]?.status).toBe("running");
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 1,
+      lastRunId: "new-recovery-run",
+    });
+    expect(store["agent:main:main"]?.mainRestartRecovery).not.toHaveProperty("wedgedAt");
+  });
+
+  it("resumes when restart-recovery markers have not reached the retry ceiling", async () => {
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+        restartRecoveryRuns: [
+          { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+          { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+        ],
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 1, failed: 0, skipped: 0 });
+    expect(callGateway).toHaveBeenCalledOnce();
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"), { skipCache: true });
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(false);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 2,
+      lastAttemptAt: expect.any(Number),
+      lastRunId: "run-resumed",
+    });
+  });
+
+  it("persists the durable recovery attempt before dispatching the accepted run", async () => {
+    const sessionsDir = await makeSessionsDir();
+    let attemptDuringDispatch: SessionEntry["mainRestartRecovery"];
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+    vi.mocked(callGateway).mockImplementationOnce(async () => {
+      const store = loadSessionStore(path.join(sessionsDir, "sessions.json"), {
+        skipCache: true,
+      });
+      attemptDuringDispatch = store["agent:main:main"]?.mainRestartRecovery;
+      return { runId: "run-resumed" };
+    });
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 1, failed: 0, skipped: 0 });
+    expect(attemptDuringDispatch).toMatchObject({
+      automaticAttempts: 1,
+      lastAttemptAt: expect.any(Number),
+      lastRunId: expect.any(String),
+    });
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"), {
+      skipCache: true,
+    });
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 1,
+      lastAttemptAt: expect.any(Number),
+      lastRunId: "run-resumed",
+    });
+  });
+
+  it("does not recreate main recovery state when the accepted run already cleared it", async () => {
+    const sessionsDir = await makeSessionsDir();
+    const storePath = path.join(sessionsDir, "sessions.json");
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+    vi.mocked(callGateway).mockImplementationOnce(async () => {
+      const store = readSessionStoreForTest(storePath);
+      expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+        automaticAttempts: 1,
+        lastRunId: expect.any(String),
+      });
+      await writeSessionStoreForTestAsync(storePath, {
+        ...store,
+        "agent:main:main": {
+          ...store["agent:main:main"],
+          status: "done",
+          abortedLastRun: false,
+          endedAt: Date.now(),
+          runtimeMs: 1_000,
+          restartRecoveryRuns: undefined,
+          mainRestartRecovery: undefined,
+        },
+      });
+      return { runId: "run-resumed" };
+    });
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 1, failed: 0, skipped: 0 });
+    const store = readSessionStoreForTest(storePath);
+    expect(store["agent:main:main"]?.status).toBe("done");
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+    expect(store["agent:main:main"]).not.toHaveProperty("restartRecoveryRuns");
+  });
+
+  it("does not reserve recovery when the scanned row was already cleared", async () => {
+    const sessionsDir = await makeSessionsDir();
+    const storePath = path.join(sessionsDir, "sessions.json");
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+    const readSessionMessagesAsync = sessionTranscriptReaders.readSessionMessagesAsync;
+    vi.spyOn(sessionTranscriptReaders, "readSessionMessagesAsync").mockImplementationOnce(
+      async (...args) => {
+        const messages = await readSessionMessagesAsync(...args);
+        const store = readSessionStoreForTest(storePath);
+        await writeSessionStoreForTestAsync(storePath, {
+          ...store,
+          "agent:main:main": {
+            ...store["agent:main:main"],
+            status: "done",
+            abortedLastRun: false,
+            endedAt: Date.now(),
+            runtimeMs: 1_000,
+            restartRecoveryRuns: undefined,
+            mainRestartRecovery: undefined,
+          },
+        });
+        return messages;
+      },
+    );
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 0, skipped: 1 });
+    expect(callGateway).not.toHaveBeenCalled();
+    const store = readSessionStoreForTest(storePath);
+    expect(store["agent:main:main"]?.status).toBe("done");
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+    expect(store["agent:main:main"]).not.toHaveProperty("restartRecoveryRuns");
+  });
+
+  it("does not overwrite a concurrent main recovery reservation", async () => {
+    const sessionsDir = await makeSessionsDir();
+    const storePath = path.join(sessionsDir, "sessions.json");
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+        mainRestartRecovery: {
+          automaticAttempts: 1,
+          lastAttemptAt: Date.now() - 1_000,
+          lastRunId: "recovery-run-1",
+        },
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+    const readSessionMessagesAsync = sessionTranscriptReaders.readSessionMessagesAsync;
+    vi.spyOn(sessionTranscriptReaders, "readSessionMessagesAsync").mockImplementationOnce(
+      async (...args) => {
+        const messages = await readSessionMessagesAsync(...args);
+        const store = readSessionStoreForTest(storePath);
+        await writeSessionStoreForTestAsync(storePath, {
+          ...store,
+          "agent:main:main": {
+            ...store["agent:main:main"],
+            mainRestartRecovery: {
+              automaticAttempts: 2,
+              lastAttemptAt: Date.now(),
+              lastRunId: "other-reservation",
+            },
+          },
+        });
+        return messages;
+      },
+    );
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 0, skipped: 1 });
+    expect(callGateway).not.toHaveBeenCalled();
+    const store = readSessionStoreForTest(storePath);
+    expect(store["agent:main:main"]?.status).toBe("running");
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 2,
+      lastRunId: "other-reservation",
+    });
+  });
+
+  it("charges accepted recovery dispatches with a restart recovery marker", async () => {
+    const sessionsDir = await makeSessionsDir();
+    const lifecycleGeneration = getAgentEventLifecycleGeneration();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+        restartRecoveryRuns: [
+          { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+          { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+        ],
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 1, failed: 0, skipped: 0 });
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"), { skipCache: true });
+    expect(store["agent:main:main"]?.restartRecoveryRuns).toEqual([
+      { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+      { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+      { runId: "run-resumed", lifecycleGeneration },
+    ]);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 2,
+      lastAttemptAt: expect.any(Number),
+      lastRunId: "run-resumed",
+    });
+  });
+
+  it("does not persist a durable attempt when the resume call fails before acceptance", async () => {
+    vi.mocked(callGateway).mockRejectedValueOnce(new Error("gateway unavailable"));
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 1, skipped: 0 });
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+  });
+
+  it("fails unreadable transcript paths without charging the marker floor", async () => {
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+        restartRecoveryRuns: [
+          { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+          { runId: "previous-recovery-run", lifecycleGeneration: "gen-2" },
+        ],
+      },
+    });
+    await fs.mkdir(path.join(sessionsDir, "main-session.jsonl"));
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 1, skipped: 0 });
+    expect(callGateway).not.toHaveBeenCalled();
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"), { skipCache: true });
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]?.status).toBe("failed");
+    expect(store["agent:main:main"]?.endedAt).toEqual(expect.any(Number));
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+  });
+
+  it("tombstones old released rows whose restart recovery run markers are already exhausted", async () => {
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+        restartRecoveryRuns: [
+          { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+          { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+          { runId: "recovery-run-2", lifecycleGeneration: "gen-3" },
+          { runId: "recovery-run-3", lifecycleGeneration: "gen-4" },
+        ],
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 0, skipped: 1 });
+    expect(callGateway).not.toHaveBeenCalled();
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(false);
+    expect(store["agent:main:main"]?.status).toBe("failed");
+    expect(store["agent:main:main"]?.endedAt).toEqual(expect.any(Number));
+    expect(store["agent:main:main"]?.runtimeMs).toBe(0);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 2,
+      wedgedAt: expect.any(Number),
+      wedgedReason: expect.stringContaining("accepted resume attempts"),
+    });
+  });
+
+  it("does not charge the durable fuse after scheduled dispatch failures", async () => {
+    vi.mocked(callGateway)
+      .mockRejectedValueOnce(new Error("gateway unavailable"))
+      .mockRejectedValueOnce(new Error("gateway unavailable"))
+      .mockRejectedValueOnce(new Error("gateway unavailable"));
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+
+    scheduleRestartAbortedMainSessionRecovery({
+      stateDir: tmpDir,
+      delayMs: 0,
+      maxRetries: 3,
+    });
+    for (let i = 0; i < 100 && vi.mocked(callGateway).mock.calls.length < 3; i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 10);
+      });
+    }
+
+    let store = loadSessionStore(path.join(sessionsDir, "sessions.json"), { skipCache: true });
+    for (
+      let i = 0;
+      i < 100 &&
+      (vi.mocked(callGateway).mock.calls.length < 3 ||
+        store["agent:main:main"]?.mainRestartRecovery !== undefined);
+      i++
+    ) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      store = loadSessionStore(path.join(sessionsDir, "sessions.json"), { skipCache: true });
+    }
+
+    expect(callGateway).toHaveBeenCalledTimes(3);
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]?.status).toBe("running");
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+  });
+
   it("resumes marked sessions with a tool-result transcript tail", async () => {
     const sessionsDir = await makeSessionsDir();
     await writeStore(sessionsDir, {
@@ -776,8 +1367,18 @@ describe("main-session-restart-recovery", () => {
     expect(resumeParams.sessionKey).toBe("agent:main:main");
     expect(resumeParams.deliver).toBe(false);
     expect(resumeParams.lane).toBe("main");
+    expect(resumeParams.inputProvenance).toEqual({
+      kind: "internal_system",
+      sourceSessionKey: "agent:main:main",
+      sourceTool: "main_session_restart_recovery",
+    });
     const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
     expect(store["agent:main:main"]?.abortedLastRun).toBe(false);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 1,
+      lastAttemptAt: expect.any(Number),
+      lastRunId: "run-resumed",
+    });
   });
 
   it("delivers resumed marked sessions through the current run recovery context", async () => {
@@ -912,6 +1513,7 @@ describe("main-session-restart-recovery", () => {
     const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
     expect(store["agent:main:main"]?.status).toBe("failed");
     expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
   });
 
   it("resumes marked sessions with a durable pending final delivery payload (Phase 2)", async () => {
@@ -1225,6 +1827,8 @@ describe("main-session-restart-recovery", () => {
     expect(store["agent:main:cron:nightly"]?.abortedLastRun).toBeUndefined();
     expect(store["agent:main:completed"]?.abortedLastRun).toBeUndefined();
     expect(store["agent:main:already-marked"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+    expect(store["agent:main:already-marked"]).not.toHaveProperty("mainRestartRecovery");
     expect(store["agent:main:completed"]?.restartRecoveryRuns).toHaveLength(1);
     expect(store["agent:main:already-marked"]?.restartRecoveryRuns).toHaveLength(1);
 
@@ -1234,7 +1838,162 @@ describe("main-session-restart-recovery", () => {
     expect(callGateway).toHaveBeenCalledTimes(2);
     store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
     expect(store["agent:main:main"]?.abortedLastRun).toBe(false);
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 1,
+      lastRunId: "run-resumed",
+    });
     expect(store["agent:main:already-marked"]?.abortedLastRun).toBe(false);
+    expect(store["agent:main:already-marked"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 1,
+      lastRunId: "run-resumed",
+    });
+  });
+
+  it("tombstones startup-orphaned main sessions after two accepted recovery dispatches", async () => {
+    vi.mocked(callGateway)
+      .mockResolvedValueOnce({ runId: "recovery-run-1" })
+      .mockResolvedValueOnce({ runId: "recovery-run-2" })
+      .mockResolvedValueOnce({ runId: "recovery-run-3" });
+    const cutoff = Date.now();
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: cutoff - 10_000,
+        status: "running",
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "run the tool" },
+      { role: "toolResult", content: "done" },
+    ]);
+
+    await markStartupOrphanedMainSessionsForRecovery({
+      stateDir: tmpDir,
+      updatedBeforeMs: cutoff,
+    });
+    let store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.mainRestartRecovery).toBeUndefined();
+
+    expect(await recoverRestartAbortedMainSessions({ stateDir: tmpDir })).toEqual({
+      recovered: 1,
+      failed: 0,
+      skipped: 0,
+    });
+    store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 1,
+      lastRunId: "recovery-run-1",
+    });
+    await markStartupOrphanedMainSessionsForRecovery({
+      stateDir: tmpDir,
+      updatedBeforeMs: Date.now(),
+    });
+    expect(await recoverRestartAbortedMainSessions({ stateDir: tmpDir })).toEqual({
+      recovered: 1,
+      failed: 0,
+      skipped: 0,
+    });
+    store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 2,
+      lastRunId: "recovery-run-2",
+    });
+    await markStartupOrphanedMainSessionsForRecovery({
+      stateDir: tmpDir,
+      updatedBeforeMs: Date.now(),
+    });
+
+    expect(await recoverRestartAbortedMainSessions({ stateDir: tmpDir })).toEqual({
+      recovered: 0,
+      failed: 0,
+      skipped: 1,
+    });
+    expect(callGateway).toHaveBeenCalledTimes(2);
+    store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.status).toBe("failed");
+    expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+      automaticAttempts: 2,
+      lastRunId: "recovery-run-2",
+      wedgedAt: expect.any(Number),
+      wedgedReason: expect.stringContaining("accepted resume attempts"),
+    });
+  });
+
+  it("tombstones startup-orphaned main sessions after slow accepted recovery re-wedges", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const firstBoot = new Date("2026-06-09T10:00:00.000Z");
+      vi.setSystemTime(firstBoot);
+      vi.mocked(callGateway)
+        .mockResolvedValueOnce({ runId: "slow-recovery-run-1" })
+        .mockResolvedValueOnce({ runId: "slow-recovery-run-2" })
+        .mockResolvedValueOnce({ runId: "slow-recovery-run-3" });
+      const sessionsDir = await makeSessionsDir();
+      await writeStore(sessionsDir, {
+        "agent:main:main": {
+          sessionId: "main-session",
+          updatedAt: Date.now() - 10_000,
+          status: "running",
+        },
+      });
+      await writeTranscript(sessionsDir, "main-session", [
+        { role: "user", content: "run the tool" },
+        { role: "toolResult", content: "done" },
+      ]);
+
+      await markStartupOrphanedMainSessionsForRecovery({
+        stateDir: tmpDir,
+        updatedBeforeMs: Date.now(),
+      });
+      expect(await recoverRestartAbortedMainSessions({ stateDir: tmpDir })).toEqual({
+        recovered: 1,
+        failed: 0,
+        skipped: 0,
+      });
+      let store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
+      expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+        automaticAttempts: 1,
+        lastRunId: "slow-recovery-run-1",
+      });
+
+      vi.setSystemTime(new Date(firstBoot.getTime() + 5 * 60_000));
+      await markStartupOrphanedMainSessionsForRecovery({
+        stateDir: tmpDir,
+        updatedBeforeMs: Date.now(),
+      });
+      expect(await recoverRestartAbortedMainSessions({ stateDir: tmpDir })).toEqual({
+        recovered: 1,
+        failed: 0,
+        skipped: 0,
+      });
+      store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
+      expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+        automaticAttempts: 2,
+        lastRunId: "slow-recovery-run-2",
+      });
+
+      vi.setSystemTime(new Date(firstBoot.getTime() + 10 * 60_000));
+      await markStartupOrphanedMainSessionsForRecovery({
+        stateDir: tmpDir,
+        updatedBeforeMs: Date.now(),
+      });
+      expect(await recoverRestartAbortedMainSessions({ stateDir: tmpDir })).toEqual({
+        recovered: 0,
+        failed: 0,
+        skipped: 1,
+      });
+      expect(callGateway).toHaveBeenCalledTimes(2);
+      store = readSessionStoreForTest(path.join(sessionsDir, "sessions.json"));
+      expect(store["agent:main:main"]?.status).toBe("failed");
+      expect(store["agent:main:main"]?.mainRestartRecovery).toMatchObject({
+        automaticAttempts: 2,
+        lastRunId: "slow-recovery-run-2",
+        wedgedAt: expect.any(Number),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("recovers only the configured store for duplicate startup-orphaned session keys", async () => {
@@ -1304,6 +2063,32 @@ describe("main-session-restart-recovery", () => {
     const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
     expect(store["agent:main:main"]?.status).toBe("failed");
     expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
+  });
+
+  it("does not charge the retry budget for an unresumable transcript tail", async () => {
+    const sessionsDir = await makeSessionsDir();
+    await writeStore(sessionsDir, {
+      "agent:main:main": {
+        sessionId: "main-session",
+        updatedAt: Date.now() - 10_000,
+        status: "running",
+        abortedLastRun: true,
+      },
+    });
+    await writeTranscript(sessionsDir, "main-session", [
+      { role: "user", content: "hello" },
+      { role: "assistant", content: "partial answer" },
+    ]);
+
+    const result = await recoverRestartAbortedMainSessions({ stateDir: tmpDir });
+
+    expect(result).toEqual({ recovered: 0, failed: 1, skipped: 0 });
+    expect(callGateway).not.toHaveBeenCalled();
+    const store = loadSessionStore(path.join(sessionsDir, "sessions.json"));
+    expect(store["agent:main:main"]?.status).toBe("failed");
+    expect(store["agent:main:main"]?.abortedLastRun).toBe(true);
+    expect(store["agent:main:main"]).not.toHaveProperty("mainRestartRecovery");
   });
 
   it("sends a visible notice through legacy session route before failing an unresumable main session", async () => {

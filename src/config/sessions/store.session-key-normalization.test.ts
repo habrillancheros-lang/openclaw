@@ -208,6 +208,159 @@ describe("session store key normalization", () => {
     expect(store[CANONICAL_KEY]?.origin?.provider).toBe("webchat");
   });
 
+  it("clears main recovery markers but preserves subagent recovery when recording inbound metadata", async () => {
+    await fs.writeFile(
+      storePath,
+      JSON.stringify(
+        {
+          [CANONICAL_KEY]: {
+            sessionId: "recovered-session",
+            updatedAt: 1,
+            abortedLastRun: true,
+            restartRecoveryRuns: [
+              { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+              { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+            ],
+            mainRestartRecovery: {
+              automaticAttempts: 2,
+              lastAttemptAt: 3,
+              lastRunId: "recovery-run-1",
+            },
+            subagentRecovery: {
+              automaticAttempts: 2,
+              lastAttemptAt: 3,
+              wedgedAt: 4,
+              wedgedReason: "automatic_attempt_budget_exceeded",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf-8",
+    );
+    clearSessionStoreCacheForTest();
+
+    await recordInboundSessionMeta({
+      storePath,
+      sessionKey: MIXED_CASE_KEY,
+      ctx: createInboundContext(),
+    });
+
+    const store = loadSessionStore(storePath, { skipCache: true });
+    expect(store[CANONICAL_KEY]?.abortedLastRun).toBe(false);
+    expect(store[CANONICAL_KEY]?.restartRecoveryRuns).toBeUndefined();
+    expect(store[CANONICAL_KEY]).not.toHaveProperty("mainRestartRecovery");
+    expect(store[CANONICAL_KEY]?.subagentRecovery).toEqual({
+      automaticAttempts: 2,
+      lastAttemptAt: 3,
+      wedgedAt: 4,
+      wedgedReason: "automatic_attempt_budget_exceeded",
+    });
+    expect(store[CANONICAL_KEY]?.origin?.provider).toBe("webchat");
+  });
+
+  it("preserves automatic recovery state when inbound metadata clear is disabled", async () => {
+    await fs.writeFile(
+      storePath,
+      JSON.stringify(
+        {
+          [CANONICAL_KEY]: {
+            sessionId: "outbound-session",
+            updatedAt: 1,
+            abortedLastRun: true,
+            restartRecoveryRuns: [
+              { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+              { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+            ],
+            mainRestartRecovery: {
+              automaticAttempts: 2,
+              lastAttemptAt: 3,
+              lastRunId: "recovery-run-1",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf-8",
+    );
+    clearSessionStoreCacheForTest();
+
+    await recordInboundSessionMeta({
+      storePath,
+      sessionKey: MIXED_CASE_KEY,
+      ctx: createInboundContext(),
+      clearAutomaticRecoveryState: false,
+    });
+
+    const store = loadSessionStore(storePath, { skipCache: true });
+    expect(store[CANONICAL_KEY]?.abortedLastRun).toBe(true);
+    expect(store[CANONICAL_KEY]?.restartRecoveryRuns).toEqual([
+      { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+      { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+    ]);
+    expect(store[CANONICAL_KEY]?.mainRestartRecovery).toEqual({
+      automaticAttempts: 2,
+      lastAttemptAt: 3,
+      lastRunId: "recovery-run-1",
+    });
+    expect(store[CANONICAL_KEY]?.origin?.provider).toBe("webchat");
+  });
+
+  it("clears main recovery markers but preserves subagent recovery when updating the last route", async () => {
+    await fs.writeFile(
+      storePath,
+      JSON.stringify(
+        {
+          [CANONICAL_KEY]: {
+            sessionId: "route-session",
+            updatedAt: 1,
+            abortedLastRun: true,
+            restartRecoveryRuns: [
+              { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+              { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+            ],
+            mainRestartRecovery: {
+              automaticAttempts: 2,
+              lastAttemptAt: 3,
+              lastRunId: "recovery-run-1",
+            },
+            subagentRecovery: {
+              automaticAttempts: 2,
+              lastAttemptAt: 3,
+              wedgedAt: 4,
+              wedgedReason: "automatic_attempt_budget_exceeded",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf-8",
+    );
+    clearSessionStoreCacheForTest();
+
+    await updateSessionLastRoute({
+      storePath,
+      sessionKey: CANONICAL_KEY,
+      channel: "webchat",
+      to: "webchat:user-1",
+    });
+
+    const store = loadSessionStore(storePath, { skipCache: true });
+    expect(store[CANONICAL_KEY]?.abortedLastRun).toBe(false);
+    expect(store[CANONICAL_KEY]?.restartRecoveryRuns).toBeUndefined();
+    expect(store[CANONICAL_KEY]).not.toHaveProperty("mainRestartRecovery");
+    expect(store[CANONICAL_KEY]?.subagentRecovery).toEqual({
+      automaticAttempts: 2,
+      lastAttemptAt: 3,
+      wedgedAt: 4,
+      wedgedReason: "automatic_attempt_budget_exceeded",
+    });
+    expect(store[CANONICAL_KEY]?.lastTo).toBe("webchat:user-1");
+  });
+
   it("records Signal group metadata under the mixed-case opaque group id", async () => {
     await recordInboundSessionMeta({
       storePath,

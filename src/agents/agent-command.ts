@@ -16,7 +16,10 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveSessionWorkStartError } from "../config/sessions/lifecycle.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import {
+  buildAutomaticRestartRecoveryClearPatch,
+  type SessionEntry,
+} from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withLocalGatewayRequestScope } from "../gateway/local-request-context.js";
 import {
@@ -49,6 +52,7 @@ import {
   scopeLegacySessionKeyToAgent,
 } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
+import { isMainSessionRestartRecoveryInputProvenance } from "../sessions/input-provenance.js";
 import { applyVerboseOverride } from "../sessions/level-overrides.js";
 import {
   applyModelOverrideToSessionEntry,
@@ -911,6 +915,9 @@ async function agentCommandInternal(
       ? AbortSignal.any([prepared.opts.abortSignal, lifecycleAbortController.signal])
       : lifecycleAbortController.signal,
   };
+  const isRestartRecoveryResumeRun = isMainSessionRestartRecoveryInputProvenance(
+    opts.inputProvenance,
+  );
   const {
     body,
     transcriptBody,
@@ -1034,8 +1041,12 @@ async function agentCommandInternal(
           sessionEntry: entry,
         });
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+        const automaticRecoveryClearPatch = isRestartRecoveryResumeRun
+          ? {}
+          : buildAutomaticRestartRecoveryClearPatch(entry);
         const next: SessionEntry = {
           ...entry,
+          ...automaticRecoveryClearPatch,
           sessionId,
           updatedAt: now,
           sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
@@ -1362,8 +1373,12 @@ async function agentCommandInternal(
           updatedAt: now,
           sessionStartedAt: now,
         };
+        const automaticRecoveryClearPatch = isRestartRecoveryResumeRun
+          ? {}
+          : buildAutomaticRestartRecoveryClearPatch(current);
         const next: SessionEntry = {
           ...current,
+          ...automaticRecoveryClearPatch,
           sessionId,
           updatedAt: now,
           sessionStartedAt: current.sessionStartedAt ?? now,
@@ -1381,23 +1396,30 @@ async function agentCommandInternal(
 
       // Persist explicit /command overrides to the session store when we have a key.
       const hasInitialSessionOverrides = Boolean(thinkOverride || verboseOverride);
-      const shouldPersistInitialSessionTouch =
-        opts.skipInitialSessionTouch !== true || hasInitialSessionOverrides;
+      const shouldWriteInitialSessionTouch =
+        !isRestartRecoveryResumeRun &&
+        (opts.skipInitialSessionTouch !== true || hasInitialSessionOverrides);
+      const shouldPersistInitialSessionState =
+        shouldWriteInitialSessionTouch || hasInitialSessionOverrides;
       if (
         sessionStore &&
         sessionKey &&
         !suppressVisibleSessionEffects &&
-        shouldPersistInitialSessionTouch
+        shouldPersistInitialSessionState
       ) {
         const now = Date.now();
         const entry = sessionStore[sessionKey] ??
           sessionEntry ?? { sessionId, updatedAt: now, sessionStartedAt: now };
+        const automaticRecoveryClearPatch = isRestartRecoveryResumeRun
+          ? {}
+          : buildAutomaticRestartRecoveryClearPatch(entry);
         const next: SessionEntry = {
           ...entry,
+          ...automaticRecoveryClearPatch,
           sessionId,
           updatedAt: now,
           sessionStartedAt: entry.sessionStartedAt ?? now,
-          lastInteractionAt: now,
+          ...(shouldWriteInitialSessionTouch ? { lastInteractionAt: now } : {}),
         };
         if (thinkOverride) {
           next.thinkingLevel = thinkOverride;
@@ -2370,6 +2392,7 @@ async function agentCommandInternal(
             fallbackModel,
             result,
             touchInteraction:
+              !isRestartRecoveryResumeRun &&
               opts.bootstrapContextRunKind !== "cron" &&
               !isHeartbeatLifecycleRun &&
               !opts.internalEvents?.length,

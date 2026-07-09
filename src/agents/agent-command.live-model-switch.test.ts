@@ -1444,6 +1444,46 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     expect(state.updateSessionStoreAfterAgentRunMock).toHaveBeenCalledTimes(1);
   });
 
+  it("clears stale automatic recovery state when a local user run is admitted", async () => {
+    setupSingleAttemptFallback();
+    state.runAgentAttemptMock.mockResolvedValue(makeSuccessResult("openai", "gpt-5.4"));
+    setupSessionTouchStore();
+    const entry = (state.sessionStoreMock as Record<string, SessionEntry>)["agent:main:main"];
+    entry.abortedLastRun = true;
+    entry.restartRecoveryRuns = [
+      { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+      { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
+      { runId: "recovery-run-2", lifecycleGeneration: "gen-3" },
+    ];
+    entry.mainRestartRecovery = {
+      automaticAttempts: 2,
+      lastAttemptAt: 3,
+      lastRunId: "recovery-run-2",
+    };
+    entry.subagentRecovery = {
+      automaticAttempts: 2,
+      lastAttemptAt: 3,
+      wedgedAt: 4,
+      wedgedReason: "automatic_attempt_budget_exceeded",
+    };
+
+    await runBasicAgentCommand();
+
+    const firstPersistedEntry = (
+      state.persistSessionEntryMock.mock.calls[0]?.[0] as { entry?: SessionEntry } | undefined
+    )?.entry;
+    expect(firstPersistedEntry?.abortedLastRun).toBe(false);
+    expect(firstPersistedEntry?.restartRecoveryRuns).toBeUndefined();
+    expect(firstPersistedEntry?.mainRestartRecovery).toBeUndefined();
+    expect(firstPersistedEntry?.subagentRecovery).toEqual({
+      automaticAttempts: 2,
+      lastAttemptAt: 3,
+      wedgedAt: 4,
+      wedgedReason: "automatic_attempt_budget_exceeded",
+    });
+    expect(state.updateSessionStoreAfterAgentRunMock).toHaveBeenCalledTimes(1);
+  });
+
   it("threads lifecycle ownership into normal delivery", async () => {
     setupSingleAttemptFallback();
     state.runAgentAttemptMock.mockResolvedValue(makeSuccessResult("openai", "gpt-5.4"));
@@ -1562,6 +1602,53 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     });
     expect(touchWrites).toHaveLength(0);
     expect(state.updateSessionStoreAfterAgentRunMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps restart-recovery resumes non-interactive through session updates", async () => {
+    setupSingleAttemptFallback();
+    state.runAgentAttemptMock.mockResolvedValue(makeSuccessResult("openai", "gpt-5.4"));
+    setupSessionTouchStore();
+    const entry = (state.sessionStoreMock as Record<string, SessionEntry>)["agent:main:main"];
+    entry.abortedLastRun = true;
+    entry.restartRecoveryRuns = [{ runId: "initial-wedged-run", lifecycleGeneration: "gen-1" }];
+    entry.mainRestartRecovery = {
+      automaticAttempts: 1,
+      lastAttemptAt: 3,
+      lastRunId: "recovery-run-1",
+    };
+
+    await agentCommand({
+      message: "hello",
+      to: "+1234567890",
+      inputProvenance: {
+        kind: "internal_system",
+        sourceTool: "main_session_restart_recovery",
+      },
+    });
+
+    const touchWrites = state.persistSessionEntryMock.mock.calls.filter((call) => {
+      const touchEntry = (call[0] as { entry?: Record<string, unknown> } | undefined)?.entry;
+      return touchEntry?.lastInteractionAt !== undefined;
+    });
+    expect(touchWrites).toHaveLength(0);
+    const persistedEntries = state.persistSessionEntryMock.mock.calls
+      .map((call) => (call[0] as { entry?: SessionEntry } | undefined)?.entry)
+      .filter((value): value is SessionEntry => Boolean(value));
+    expect(persistedEntries.length).toBeGreaterThan(0);
+    for (const persistedEntry of persistedEntries) {
+      expect(persistedEntry.abortedLastRun).toBe(true);
+      expect(persistedEntry.restartRecoveryRuns).toEqual([
+        { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
+      ]);
+      expect(persistedEntry.mainRestartRecovery).toEqual({
+        automaticAttempts: 1,
+        lastAttemptAt: 3,
+        lastRunId: "recovery-run-1",
+      });
+    }
+    expectRecordFields(mockCallArg(state.updateSessionStoreAfterAgentRunMock), {
+      touchInteraction: false,
+    });
   });
 
   it("uses channel model override as the initial run model for channel-backed sessions", async () => {

@@ -33,6 +33,7 @@ import {
   isSubagentSessionKey,
   resolveAgentIdFromSessionKey,
 } from "../routing/session-key.js";
+import { MAIN_SESSION_RESTART_RECOVERY_SOURCE_TOOL } from "../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import {
   deliveryContextFromSession,
@@ -44,6 +45,11 @@ import {
   listActiveEmbeddedRunSessionIds,
   listActiveEmbeddedRunSessionKeys,
 } from "./embedded-agent-runner/run-state.js";
+import {
+  evaluateMainRestartRecoveryGate,
+  markMainRestartRecoveryAttempt,
+  markMainRestartRecoveryWedged,
+} from "./main-session-recovery-state.js";
 import { resolveAgentSessionDirs } from "./session-dirs.js";
 import type { SessionLockInspection } from "./session-write-lock.js";
 
@@ -65,6 +71,21 @@ function shouldSkipMainRecovery(entry: SessionEntry, sessionKey: string): boolea
   }
   return (
     isSubagentSessionKey(sessionKey) || isCronSessionKey(sessionKey) || isAcpSessionKey(sessionKey)
+  );
+}
+
+function recordRestartRecoveryRunMarker(entry: SessionEntry, run: RestartRecoveryRun): void {
+  const recoveryRuns = new Map<string, RestartRecoveryRun>();
+  for (const existingRun of entry.restartRecoveryRuns ?? []) {
+    if (existingRun.runId !== run.runId) {
+      recoveryRuns.set(`${existingRun.runId}\u0000${existingRun.lifecycleGeneration}`, existingRun);
+    }
+  }
+  recoveryRuns.set(`${run.runId}\u0000${run.lifecycleGeneration}`, run);
+  entry.restartRecoveryRuns = [...recoveryRuns.values()].toSorted((a, b) =>
+    a.runId === b.runId
+      ? a.lifecycleGeneration.localeCompare(b.lifecycleGeneration)
+      : a.runId.localeCompare(b.runId),
   );
 }
 
@@ -259,34 +280,15 @@ export async function markRestartAbortedMainSessions(params: {
             entry.endedAt = undefined;
             entry.runtimeMs = undefined;
           }
-          const recoveryRuns = new Map<string, RestartRecoveryRun>();
-          for (const run of entry.restartRecoveryRuns ?? []) {
-            if (run.lifecycleGeneration === currentLifecycleGeneration) {
-              recoveryRuns.set(`${run.runId}\u0000${run.lifecycleGeneration}`, run);
-            }
-          }
-          const replaceActiveRunMarker = (run: RestartRecoveryRun) => {
-            for (const [key, existingRun] of recoveryRuns) {
-              if (existingRun.runId === run.runId) {
-                recoveryRuns.delete(key);
-              }
-            }
-            recoveryRuns.set(`${run.runId}\u0000${run.lifecycleGeneration}`, run);
-          };
           for (const run of registeredActiveRuns) {
-            replaceActiveRunMarker(run);
+            recordRestartRecoveryRunMarker(entry, run);
           }
           for (const run of matchingActiveRuns) {
-            replaceActiveRunMarker({
+            recordRestartRecoveryRunMarker(entry, {
               runId: run.runId,
               lifecycleGeneration: run.lifecycleGeneration,
             });
           }
-          entry.restartRecoveryRuns = [...recoveryRuns.values()].toSorted((a, b) =>
-            a.runId === b.runId
-              ? a.lifecycleGeneration.localeCompare(b.lifecycleGeneration)
-              : a.runId.localeCompare(b.runId),
-          );
           entry.updatedAt = Date.now();
           replacements.push({ sessionKey, entry });
           counts.marked++;
@@ -436,6 +438,49 @@ function buildResumeMessage(pendingFinalDeliveryText?: string | null): string {
   return base;
 }
 
+async function markMainRestartRecoveryWedgedInStore(params: {
+  expectedSessionId?: string;
+  storePath: string;
+  sessionKey: string;
+  reason: string;
+  runId?: string;
+}): Promise<boolean> {
+  const wedged = await applyRestartRecoveryLifecycle<boolean>({
+    storePath: params.storePath,
+    update: (entries) => {
+      const current = entries.find((entry) => entry.sessionKey === params.sessionKey);
+      const entry = current?.entry;
+      const now = Date.now();
+      if (
+        !entry ||
+        entry.sessionId !== params.expectedSessionId ||
+        entry.status !== "running" ||
+        entry.abortedLastRun !== true
+      ) {
+        return { result: false };
+      }
+      const gate = evaluateMainRestartRecoveryGate(entry, now);
+      if (gate.allowed || !gate.shouldMarkWedged) {
+        return { result: false };
+      }
+      markMainRestartRecoveryWedged({
+        entry,
+        now,
+        runId: params.runId,
+        reason: gate.reason,
+      });
+      return {
+        result: true,
+        replacements: [{ sessionKey: params.sessionKey, entry }],
+      };
+    },
+  });
+  if (wedged) {
+    log.warn(`tombstoned main-session restart recovery: ${params.sessionKey} (${params.reason})`);
+  }
+  return wedged;
+}
+
 async function markSessionFailed(params: {
   storePath: string;
   sessionKey: string;
@@ -560,13 +605,107 @@ function resolveRestartRecoveryDeliveryContext(params: {
   };
 }
 
+type MainRestartRecoveryAttemptReservation =
+  | {
+      reserved: true;
+      previousMainRestartRecovery: SessionEntry["mainRestartRecovery"];
+      previousUpdatedAt: SessionEntry["updatedAt"];
+      reservationRunId: string;
+      recoveryAttempt: number;
+    }
+  | { reserved: false };
+
+async function reserveMainRestartRecoveryAttempt(params: {
+  expectedSessionId?: string;
+  recoveryAttempt: number;
+  reservationRunId: string;
+  sessionKey: string;
+  storePath: string;
+}): Promise<MainRestartRecoveryAttemptReservation> {
+  return await applyRestartRecoveryLifecycle<MainRestartRecoveryAttemptReservation>({
+    storePath: params.storePath,
+    requireWriteSuccess: true,
+    update: (entries) => {
+      const current = entries.find((entry) => entry.sessionKey === params.sessionKey);
+      const entry = current?.entry;
+      if (
+        !entry ||
+        entry.sessionId !== params.expectedSessionId ||
+        entry.status !== "running" ||
+        entry.abortedLastRun !== true
+      ) {
+        return { result: { reserved: false as const } };
+      }
+      const now = Date.now();
+      const gate = evaluateMainRestartRecoveryGate(entry, now);
+      if (!gate.allowed || gate.nextAttempt !== params.recoveryAttempt) {
+        return { result: { reserved: false as const } };
+      }
+      const previousMainRestartRecovery =
+        entry.mainRestartRecovery === undefined
+          ? undefined
+          : structuredClone(entry.mainRestartRecovery);
+      const previousUpdatedAt = entry.updatedAt;
+      markMainRestartRecoveryAttempt({
+        entry,
+        now,
+        runId: params.reservationRunId,
+        attempt: params.recoveryAttempt,
+      });
+      return {
+        result: {
+          reserved: true as const,
+          previousMainRestartRecovery,
+          previousUpdatedAt,
+          reservationRunId: params.reservationRunId,
+          recoveryAttempt: params.recoveryAttempt,
+        },
+        replacements: [{ sessionKey: params.sessionKey, entry }],
+      };
+    },
+  });
+}
+
+async function rollbackMainRestartRecoveryAttempt(params: {
+  reservation: Extract<MainRestartRecoveryAttemptReservation, { reserved: true }>;
+  sessionKey: string;
+  storePath: string;
+}): Promise<void> {
+  await applyRestartRecoveryLifecycle({
+    storePath: params.storePath,
+    update: (entries) => {
+      const current = entries.find((entry) => entry.sessionKey === params.sessionKey);
+      const entry = current?.entry;
+      if (
+        !entry ||
+        entry.mainRestartRecovery?.lastRunId !== params.reservation.reservationRunId ||
+        entry.mainRestartRecovery?.automaticAttempts !== params.reservation.recoveryAttempt
+      ) {
+        return { result: undefined };
+      }
+      entry.mainRestartRecovery =
+        params.reservation.previousMainRestartRecovery === undefined
+          ? undefined
+          : structuredClone(params.reservation.previousMainRestartRecovery);
+      entry.updatedAt = params.reservation.previousUpdatedAt;
+      return {
+        result: undefined,
+        replacements: [{ sessionKey: params.sessionKey, entry }],
+      };
+    },
+  });
+}
+
+type MainSessionResumeResult = "resumed" | "skipped" | "failed";
+
 async function resumeMainSession(params: {
   cfg?: OpenClawConfig;
   entry: SessionEntry;
+  recoveryAttempt: number;
   storePath: string;
   sessionKey: string;
   pendingFinalDeliveryText?: string | null;
-}): Promise<boolean> {
+}): Promise<MainSessionResumeResult> {
   const sanitizedPendingText =
     typeof params.pendingFinalDeliveryText === "string"
       ? sanitizePendingFinalDeliveryText(params.pendingFinalDeliveryText)
@@ -576,13 +715,31 @@ async function resumeMainSession(params: {
     entry: params.entry,
     sessionKey: params.sessionKey,
   });
+  let reservation: MainRestartRecoveryAttemptReservation | undefined;
+  let dispatchAccepted = false;
   try {
+    const idempotencyKey = crypto.randomUUID();
+    reservation = await reserveMainRestartRecoveryAttempt({
+      expectedSessionId: params.entry.sessionId,
+      recoveryAttempt: params.recoveryAttempt,
+      reservationRunId: idempotencyKey,
+      sessionKey: params.sessionKey,
+      storePath: params.storePath,
+    });
+    if (!reservation.reserved) {
+      return "skipped";
+    }
     const agentParams: Record<string, unknown> = {
       message: buildResumeMessage(sanitizedPendingText),
       sessionKey: params.sessionKey,
-      idempotencyKey: crypto.randomUUID(),
+      idempotencyKey,
       deliver: Boolean(deliveryContext),
       lane: CommandLane.Main,
+      inputProvenance: {
+        kind: "internal_system",
+        sourceSessionKey: params.sessionKey,
+        sourceTool: MAIN_SESSION_RESTART_RECOVERY_SOURCE_TOOL,
+      },
     };
     if (deliveryContext) {
       agentParams.channel = deliveryContext.channel;
@@ -595,11 +752,13 @@ async function resumeMainSession(params: {
         agentParams.threadId = String(deliveryContext.threadId);
       }
     }
-    await callGateway<{ runId: string }>({
+    const acceptedRun = await callGateway<{ runId?: string }>({
       method: "agent",
       params: agentParams,
       timeoutMs: 10_000,
     });
+    dispatchAccepted = true;
+    const acceptedRunId = normalizeOptionalString(acceptedRun?.runId);
     await applyRestartRecoveryLifecycle({
       storePath: params.storePath,
       update: (entries) => {
@@ -609,8 +768,21 @@ async function resumeMainSession(params: {
           return { result: undefined };
         }
         const now = Date.now();
+        if (acceptedRunId) {
+          if (entry.mainRestartRecovery?.lastRunId !== idempotencyKey) {
+            return { result: undefined };
+          }
+          entry.mainRestartRecovery = {
+            ...entry.mainRestartRecovery,
+            lastRunId: acceptedRunId,
+          };
+          entry.updatedAt = now;
+          recordRestartRecoveryRunMarker(entry, {
+            runId: acceptedRunId,
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+          });
+        }
         entry.abortedLastRun = false;
-        entry.updatedAt = now;
         if (entry.pendingFinalDelivery || entry.pendingFinalDeliveryText) {
           if (sanitizedPendingText) {
             entry.pendingFinalDeliveryLastAttemptAt = now;
@@ -639,10 +811,25 @@ async function resumeMainSession(params: {
         sanitizedPendingText ? " (with pending payload)" : ""
       }`,
     );
-    return true;
+    return "resumed";
   } catch (err) {
+    if (!dispatchAccepted && reservation?.reserved) {
+      try {
+        await rollbackMainRestartRecoveryAttempt({
+          reservation,
+          sessionKey: params.sessionKey,
+          storePath: params.storePath,
+        });
+      } catch (rollbackErr) {
+        log.warn(
+          `failed to roll back interrupted main session recovery attempt ${params.sessionKey}: ${String(
+            rollbackErr,
+          )}`,
+        );
+      }
+    }
     log.warn(`failed to resume interrupted main session ${params.sessionKey}: ${String(err)}`);
-    return false;
+    return "failed";
   }
 }
 
@@ -781,18 +968,40 @@ async function recoverStore(params: {
       result.skipped++;
       continue;
     }
+    const recoveryGate = evaluateMainRestartRecoveryGate(entry, Date.now());
+    if (!recoveryGate.allowed) {
+      if (recoveryGate.shouldMarkWedged) {
+        await sendUnresumableSessionNotice({
+          cfg: params.cfg,
+          entry,
+          sessionKey,
+          reason: recoveryGate.reason,
+        });
+        await markMainRestartRecoveryWedgedInStore({
+          expectedSessionId: entry.sessionId,
+          storePath: params.storePath,
+          sessionKey,
+          reason: recoveryGate.reason,
+        });
+      }
+      result.skipped++;
+      continue;
+    }
 
     if (entry.pendingFinalDelivery === true && entry.pendingFinalDeliveryText) {
-      const resumed = await resumeMainSession({
+      const resumeResult = await resumeMainSession({
         cfg: params.cfg,
         entry,
+        recoveryAttempt: recoveryGate.nextAttempt,
         storePath: params.storePath,
         sessionKey,
         pendingFinalDeliveryText: entry.pendingFinalDeliveryText,
       });
-      if (resumed) {
+      if (resumeResult === "resumed") {
         params.resumedSessionKeys.add(resumeDedupeKey);
         result.recovered++;
+      } else if (resumeResult === "skipped") {
+        result.skipped++;
       } else {
         result.failed++;
       }
@@ -816,7 +1025,19 @@ async function recoverStore(params: {
         },
       );
     } catch (err) {
-      log.warn(`failed to read transcript for ${sessionKey}: ${String(err)}`);
+      const reason = `failed to read transcript for restart recovery: ${String(err)}`;
+      log.warn(`${reason} (${sessionKey})`);
+      await sendUnresumableSessionNotice({
+        cfg: params.cfg,
+        entry,
+        sessionKey,
+        reason,
+      });
+      await markSessionFailed({
+        storePath: params.storePath,
+        sessionKey,
+        reason,
+      });
       result.failed++;
       continue;
     }
@@ -838,16 +1059,19 @@ async function recoverStore(params: {
       continue;
     }
 
-    const resumed = await resumeMainSession({
+    const resumeResult = await resumeMainSession({
       cfg: params.cfg,
       entry,
+      recoveryAttempt: recoveryGate.nextAttempt,
       storePath: params.storePath,
       sessionKey,
       pendingFinalDeliveryText: entry.pendingFinalDeliveryText,
     });
-    if (resumed) {
+    if (resumeResult === "resumed") {
       params.resumedSessionKeys.add(resumeDedupeKey);
       result.recovered++;
+    } else if (resumeResult === "skipped") {
+      result.skipped++;
     } else {
       result.failed++;
     }

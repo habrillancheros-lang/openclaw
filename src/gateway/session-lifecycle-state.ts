@@ -4,7 +4,11 @@ import {
   buildAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
-import { updateSessionStoreEntry, type SessionEntry } from "../config/sessions.js";
+import {
+  buildAutomaticRestartRecoveryClearPatch,
+  updateSessionStoreEntry,
+  type SessionEntry,
+} from "../config/sessions.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import { loadSessionEntry } from "./session-utils.js";
 import type { GatewaySessionRow, SessionRunStatus } from "./session-utils.types.js";
@@ -41,6 +45,8 @@ type PersistedLifecycleSessionShape = Pick<
   | "runtimeMs"
   | "abortedLastRun"
   | "restartRecoveryRuns"
+  | "mainRestartRecovery"
+  | "subagentRecovery"
 >;
 
 type GatewaySessionLifecycleSnapshot = Partial<LifecycleSessionShape>;
@@ -186,6 +192,9 @@ export function derivePersistedSessionLifecyclePatch(params: {
     ...snapshot,
     updatedAt: typeof snapshot.updatedAt === "number" ? snapshot.updatedAt : undefined,
   };
+  if (snapshot.status === "done") {
+    Object.assign(patch, buildAutomaticRestartRecoveryClearPatch(params.entry));
+  }
   const runId = params.event.runId?.trim();
   const lifecycleGeneration = params.event.lifecycleGeneration?.trim();
   const restartRecoveryRuns = params.entry?.restartRecoveryRuns;
@@ -200,10 +209,12 @@ export function derivePersistedSessionLifecyclePatch(params: {
     const remainingRuns = restartRecoveryRuns.filter(
       (run) => run.runId !== runId || run.lifecycleGeneration !== lifecycleGeneration,
     );
-    if (remainingRuns.length > 0) {
+    if (params.entry?.abortedLastRun === true && remainingRuns.length > 0) {
       return { restartRecoveryRuns: remainingRuns };
     }
-    patch.restartRecoveryRuns = undefined;
+    if (snapshot.status !== "done") {
+      patch.restartRecoveryRuns = remainingRuns.length > 0 ? remainingRuns : undefined;
+    }
   }
   return patch;
 }

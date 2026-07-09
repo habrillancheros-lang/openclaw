@@ -135,6 +135,42 @@ describe("session lifecycle state", () => {
     });
   });
 
+  it("clears main recovery markers but preserves subagent recovery when a normal lifecycle end completes", () => {
+    expectPersistedLifecyclePatch({
+      entry: {
+        status: "running",
+        abortedLastRun: true,
+        restartRecoveryRuns: [
+          {
+            runId: "accepted-main-recovery-run",
+            lifecycleGeneration: "post-restart",
+          },
+        ],
+        mainRestartRecovery: {
+          automaticAttempts: 2,
+          lastAttemptAt: 1_600,
+          lastRunId: "accepted-main-recovery-run",
+        },
+        subagentRecovery: {
+          automaticAttempts: 2,
+          lastAttemptAt: 1_600,
+          wedgedAt: 1_700,
+          wedgedReason: "automatic_attempt_budget_exceeded",
+        },
+      },
+      data: {
+        phase: "end",
+        startedAt: 1_200,
+        endedAt: 1_900,
+      },
+      expected: {
+        ...terminalPatch(1_200, 1_900, "done", false),
+        restartRecoveryRuns: undefined,
+        mainRestartRecovery: undefined,
+      },
+    });
+  });
+
   it("maps aborted stop reasons to killed", () => {
     expectPersistedLifecyclePatch({
       entry: { startedAt: 1_100 },
@@ -318,6 +354,35 @@ describe("session lifecycle state", () => {
             lifecycleGeneration: "pre-restart",
           },
         ],
+      },
+    });
+  });
+
+  it("persists accepted recovery run completion while an initial marker remains", () => {
+    expectPersistedLifecyclePatch({
+      entry: {
+        status: "running",
+        abortedLastRun: false,
+        restartRecoveryRuns: [
+          {
+            runId: "startup-orphan:agent:main:main",
+            lifecycleGeneration: "post-restart",
+          },
+          {
+            runId: "accepted-recovery-run",
+            lifecycleGeneration: "post-restart",
+          },
+        ],
+      },
+      runId: "accepted-recovery-run",
+      lifecycleGeneration: "post-restart",
+      data: {
+        phase: "end",
+        endedAt: 1_800,
+      },
+      expected: {
+        ...terminalPatch(1_050, 1_800, "done", false),
+        restartRecoveryRuns: undefined,
       },
     });
   });
