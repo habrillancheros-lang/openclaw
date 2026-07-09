@@ -187,7 +187,7 @@ describe("drag ghost (#4)", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const client = {
-      request: vi.fn(async () => ({})),
+      request: vi.fn(async (..._args: unknown[]) => ({})),
       addEventListener: vi.fn(() => () => {}),
     } as unknown as GatewayBrowserClient;
     const state = getDashboardState(host);

@@ -32,7 +32,7 @@ type MockClient = Pick<GatewayBrowserClient, "request" | "addEventListener">;
 
 function mockClient(overrides: Partial<MockClient> = {}): GatewayBrowserClient {
   return {
-    request: vi.fn(async () => ({})),
+    request: vi.fn(async (..._args: unknown[]) => ({})),
     addEventListener: vi.fn(() => () => {}),
     ...overrides,
   } as unknown as GatewayBrowserClient;
@@ -152,7 +152,7 @@ describe("optimistic mutations", () => {
     const host = {};
     const state = getDashboardState(host);
     state.workspace = normalizeWorkspace(sampleDoc);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = mockClient({ request: request as never });
     await setWidgetCollapsed(state, client, { slug: "main", widgetId: "w1", collapsed: true });
     expect(state.workspace?.tabs[0].widgets[0].collapsed).toBe(true);
@@ -173,7 +173,7 @@ describe("optimistic mutations", () => {
     const host = {};
     const state = getDashboardState(host);
     state.workspace = normalizeWorkspace(sampleDoc);
-    const request = vi.fn(async () => ({}));
+    const request = vi.fn(async (..._args: unknown[]) => ({}));
     const client = mockClient({ request: request as never });
 
     await moveWidget(state, client, {
