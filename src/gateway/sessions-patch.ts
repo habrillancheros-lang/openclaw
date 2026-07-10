@@ -146,6 +146,7 @@ export async function projectSessionsPatchEntry(params: {
   agentId?: string;
   patch: SessionsPatchParams;
   loadGatewayModelCatalog?: () => Promise<ModelCatalogEntry[]>;
+  pluginOwnerId?: string;
 }): Promise<{ ok: true; entry: SessionEntry } | { ok: false; error: ErrorShape }> {
   const { cfg, storeKey, patch } = params;
   const now = Date.now();
@@ -191,6 +192,7 @@ export async function projectSessionsPatchEntry(params: {
   };
 
   const existing = params.existingEntry;
+  const pluginOwnerId = normalizeOptionalString(params.pluginOwnerId);
   // Existing entries without session ids are placeholder aliases; assigning an id makes them real.
   const next: SessionEntry = existing?.sessionId
     ? {
@@ -202,6 +204,7 @@ export async function projectSessionsPatchEntry(params: {
         sessionId: randomUUID(),
         sessionFile: undefined,
         updatedAt: Math.max(existing?.updatedAt ?? 0, now),
+        ...(pluginOwnerId ? { pluginOwnerId } : {}),
       };
   if (existing && !existing.sessionId) {
     delete next.label;
@@ -726,6 +729,7 @@ export async function applySessionsPatchToStore(params: {
   agentId?: string;
   patch: SessionsPatchParams;
   loadGatewayModelCatalog?: () => Promise<ModelCatalogEntry[]>;
+  pluginOwnerId?: string;
 }): Promise<{ ok: true; entry: SessionEntry } | { ok: false; error: ErrorShape }> {
   const projected = await projectSessionsPatchEntry({
     cfg: params.cfg,
@@ -735,6 +739,7 @@ export async function applySessionsPatchToStore(params: {
     agentId: params.agentId,
     patch: params.patch,
     loadGatewayModelCatalog: params.loadGatewayModelCatalog,
+    pluginOwnerId: params.pluginOwnerId,
   });
   if (projected.ok) {
     params.store[params.storeKey] = projected.entry;

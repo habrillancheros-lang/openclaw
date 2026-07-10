@@ -742,6 +742,66 @@ test("sessions.patch limits plugin-runtime mutations to sessions owned by that p
   ).toBe("patched by owner");
 });
 
+test("sessions.patch rejects plugin-runtime patches on legacy ownerless sessions", async () => {
+  const { storePath } = await createSessionStoreDir();
+  await writeSessionStore({
+    entries: {
+      "agent:main:dreaming-narrative-ownerless": sessionStoreEntry("sess-ownerless"),
+    },
+  });
+
+  const pluginClient = {
+    connect: {
+      scopes: ["operator.admin"],
+    },
+    internal: {
+      pluginRuntimeOwnerId: "memory-core",
+    },
+  } as never;
+
+  const patchOwnerless = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-ownerless",
+      label: "patched by plugin",
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(patchOwnerless.ok).toBe(false);
+  expect(patchOwnerless.error?.message).toContain("did not create it");
+});
+
+test("sessions.patch stamps pluginOwnerId when patch creates a new session", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const pluginClient = {
+    connect: {
+      scopes: ["operator.admin"],
+    },
+    internal: {
+      pluginRuntimeOwnerId: "memory-core",
+    },
+  } as never;
+
+  const patchCreate = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-new",
+      label: "created by patch",
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(patchCreate.ok).toBe(true);
+  const created = loadSessionStore(storePath, { skipCache: true })[
+    "agent:main:dreaming-narrative-new"
+  ];
+  expect(created?.pluginOwnerId).toBe("memory-core");
+  expect(created?.label).toBe("created by patch");
+});
+
 test("sessions.delete scopes selected global deletes to the requested agent", async () => {
   const globalStores = await createConfiguredGlobalAgentSessionStore({ writePrimeStore: true });
 

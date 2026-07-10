@@ -217,7 +217,10 @@ function rejectPluginRuntimeSessionMismatch(params: {
   if (!pluginOwnerId || !params.entry) {
     return false;
   }
-  if (normalizeOptionalString(params.entry.pluginOwnerId) === pluginOwnerId) {
+  // Fail closed: plugin-runtime callers may only mutate rows they created.
+  // Legacy ownerless rows have no safe plugin authority and are rejected.
+  const entryOwnerId = normalizeOptionalString(params.entry.pluginOwnerId);
+  if (entryOwnerId === pluginOwnerId) {
     return false;
   }
   params.respond(
@@ -2172,7 +2175,9 @@ export const sessionsHandlers: GatewayRequestHandlers = {
             storeKey: primaryKey,
             agentId: requestedAgentId,
             patch: p,
+<<<<<<< HEAD
             loadGatewayModelCatalog: loadPatchModelCatalog,
+            pluginOwnerId: normalizeOptionalString(client?.internal?.pluginRuntimeOwnerId),
           }),
       });
     };
