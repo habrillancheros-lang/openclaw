@@ -4246,6 +4246,14 @@ export const chatHandlers: GatewayRequestHandlers = {
       sessionId: admittedSessionId,
       lifecycleGeneration,
     });
+    let activeChatRunRemoved = false;
+    const removeActiveChatRun = () => {
+      if (activeChatRunRemoved) {
+        return;
+      }
+      activeChatRunRemoved = true;
+      context.removeChatRun(clientRunId, clientRunId, sessionKey);
+    };
     const explicitOriginTargetsPlugin = explicitOriginTargetsPluginBinding(
       explicitOriginResult.value,
     );
@@ -5771,43 +5779,71 @@ export const chatHandlers: GatewayRequestHandlers = {
         })
         .catch(async (err: unknown) => {
           const errorMessage = String(err);
+          const abortedAtDispatchReject = activeRunAbort.controller.signal.aborted;
+          const abortMarkerPresentAtDispatchReject = context.chatAbortedRuns.has(clientRunId);
+          const abortStopReasonAtDispatchReject = activeRunAbort.entry?.abortStopReason ?? "rpc";
+          const persistErrorTranscript = async () => {
+            const emitAfterError =
+              userTurnRecorder.hasPersisted() || userTurnRecorder.isBlocked()
+                ? Promise.resolve()
+                : persistGatewayUserTurnTranscript();
+            await emitAfterError.catch((transcriptErr: unknown) => {
+              context.logGateway.warn(
+                `webchat user transcript update failed after error: ${formatForLog(transcriptErr)}`,
+              );
+            });
+          };
+          if (abortedAtDispatchReject && abortMarkerPresentAtDispatchReject) {
+            // Dispatch rejected after chat.abort already recorded/broadcast the
+            // terminal abort. Lifecycle interrupts abort the same signal without
+            // that marker, so they still need the error branch to emit a terminal event.
+            const stopReason = abortStopReasonAtDispatchReject;
+            const endedAt = Date.now();
+            const payload = buildAbortedChatSendPayload({
+              runId: clientRunId,
+              stopReason,
+              endedAt,
+            });
+            context.logGateway.warn(
+              `chat.send post-dispatch threw after abort for runId=${clientRunId}: ${formatForLog(err)}`,
+            );
+            setGatewayDedupeEntry({
+              dedupe: context.dedupe,
+              key: `chat:${clientRunId}`,
+              entry: {
+                ts: endedAt,
+                ok: true,
+                payload,
+              },
+            });
+            cleanupAdmittedRun({ force: true });
+            clearAgentRunContext(clientRunId, lifecycleGeneration);
+            removeActiveChatRun();
+            await persistErrorTranscript();
+            return;
+          }
           if (queuedFollowupEnqueued) {
             context.logGateway.warn(
               `webchat dispatch failed after followup queue admission: ${formatForLog(err)}`,
             );
-            if (!context.chatAbortedRuns.has(clientRunId)) {
-              setGatewayDedupeEntry({
-                dedupe: context.dedupe,
-                key: `chat:${clientRunId}`,
-                entry: {
-                  ts: Date.now(),
-                  ok: true,
-                  payload: { runId: clientRunId, status: "ok" as const },
-                },
-              });
-              broadcastChatFinal({
-                context,
-                runId: clientRunId,
-                sessionKey,
-                agentId,
-              });
-            }
+            setGatewayDedupeEntry({
+              dedupe: context.dedupe,
+              key: `chat:${clientRunId}`,
+              entry: {
+                ts: Date.now(),
+                ok: true,
+                payload: { runId: clientRunId, status: "ok" as const },
+              },
+            });
+            broadcastChatFinal({
+              context,
+              runId: clientRunId,
+              sessionKey,
+              agentId,
+            });
             return;
           }
-          const emitAfterError =
-            userTurnRecorder.hasPersisted() || userTurnRecorder.isBlocked()
-              ? Promise.resolve()
-              : persistGatewayUserTurnTranscript();
-          await emitAfterError.catch((transcriptErr: unknown) => {
-            context.logGateway.warn(
-              `webchat user transcript update failed after error: ${formatForLog(transcriptErr)}`,
-            );
-          });
-          if (
-            !agentRunStarted &&
-            !activeRunAbort.controller.signal.aborted &&
-            !context.chatAbortedRuns.has(clientRunId)
-          ) {
+          if (!agentRunStarted) {
             pendingDispatchLifecycleError = {
               endedAt: Date.now(),
               error: errorMessage,
@@ -5815,6 +5851,12 @@ export const chatHandlers: GatewayRequestHandlers = {
               startedAt: activeRunAbort.entry?.startedAtMs ?? now,
             };
           }
+          // Dispatch has already rejected, so the error owns the terminal state.
+          // Force abortability closed before awaited transcript fallback so a
+          // late chat.abort cannot resurrect this run as aborted.
+          context.chatAbortedRuns.delete(clientRunId);
+          cleanupAdmittedRun({ force: true });
+          removeActiveChatRun();
           const error = errorShape(ErrorCodes.UNAVAILABLE, errorMessage);
           setGatewayDedupeEntry({
             dedupe: context.dedupe,
@@ -5830,6 +5872,7 @@ export const chatHandlers: GatewayRequestHandlers = {
               error,
             },
           });
+          await persistErrorTranscript();
           broadcastChatError({
             context,
             runId: clientRunId,
@@ -5841,7 +5884,7 @@ export const chatHandlers: GatewayRequestHandlers = {
         .finally(() => {
           cleanupAdmittedRun();
           clearAgentRunContext(clientRunId, lifecycleGeneration);
-          context.removeChatRun(clientRunId, clientRunId, sessionKey);
+          removeActiveChatRun();
           if (!pendingDispatchLifecycleError) {
             return;
           }

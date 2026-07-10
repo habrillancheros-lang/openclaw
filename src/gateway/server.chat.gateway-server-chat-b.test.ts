@@ -11,7 +11,10 @@ import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
 import { invalidateSessionStoreCache } from "../config/sessions/store-cache.js";
 import type { AgentModelConfig } from "../config/types.agents-shared.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { runExclusiveSessionLifecycleMutation } from "../sessions/session-lifecycle-admission.js";
+import {
+  interruptSessionWorkAdmissions,
+  runExclusiveSessionLifecycleMutation,
+} from "../sessions/session-lifecycle-admission.js";
 import { createDeferred } from "../test-utils/deferred.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -1195,6 +1198,509 @@ describe("gateway server chat", () => {
       expect(context.removeChatRun).toHaveBeenCalledTimes(1);
     } finally {
       firstCatalog.resolve([]);
+      dispatchInboundMessageMock.mockReset();
+      testState.sessionStorePath = undefined;
+      clearConfigCache();
+      await removeTempDir(sessionDir);
+    }
+  });
+
+  test("chat.send post-dispatch rejection after abort preserves the terminal abort", async () => {
+    const sessionDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gw-"));
+    const dispatchRelease = createDeferred();
+    const runtimePersistenceRelease = createDeferred();
+    let runtimePersistenceStarted = false;
+    const runId = "idem-post-dispatch-abort-throw";
+    try {
+      testState.sessionStorePath = path.join(sessionDir, "sessions.json");
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId: "sess-main",
+            updatedAt: Date.now(),
+          },
+        },
+      });
+
+      const responses: Array<{ id: string; ok: boolean; payload?: unknown; error?: unknown }> = [];
+      const abortResponses: Array<{ ok: boolean; payload?: unknown; error?: unknown }> = [];
+      const broadcast = vi.fn();
+      const context = {
+        loadGatewayModelCatalog: vi.fn<GatewayRequestContext["loadGatewayModelCatalog"]>(),
+        logGateway: {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+          debug: vi.fn(),
+        },
+        agentRunSeq: new Map<string, number>(),
+        chatAbortControllers: new Map(),
+        chatAbortedRuns: new Map(),
+        chatRunBuffers: new Map(),
+        chatDeltaSentAt: new Map(),
+        chatDeltaLastBroadcastLen: new Map(),
+        chatDeltaLastBroadcastText: new Map(),
+        agentDeltaSentAt: new Map(),
+        bufferedAgentEvents: new Map(),
+        clearChatRunState: vi.fn(),
+        addChatRun: vi.fn(),
+        removeChatRun: vi.fn(),
+        broadcast,
+        nodeSendToSession: vi.fn(),
+        registerToolEventRecipient: vi.fn(),
+        getRuntimeConfig: () => ({}),
+        dedupe: new Map(),
+      } as unknown as GatewayRequestContext;
+      let capturedAbortSignal: AbortSignal | undefined;
+      dispatchInboundMessageMock.mockImplementationOnce(async (args: unknown) => {
+        const replyOptions = (args as { replyOptions?: GetReplyOptions }).replyOptions;
+        capturedAbortSignal = replyOptions?.abortSignal;
+        const runtimePersistence = new Promise<void>((resolve, reject) => {
+          runtimePersistenceStarted = true;
+          runtimePersistenceRelease.promise.then(resolve, reject);
+        });
+        replyOptions?.userTurnTranscriptRecorder?.markRuntimePersistencePending(runtimePersistence);
+        await dispatchRelease.promise;
+        throw new Error("dispatch exploded after abort");
+      });
+
+      const params = {
+        sessionKey: "main",
+        message: "abort after dispatch",
+        idempotencyKey: runId,
+      };
+      const client = {
+        connId: "conn-owner",
+        connect: {
+          device: { id: "dev-owner" },
+          scopes: ["operator.write"],
+        },
+      } as never;
+      const { chatHandlers } = await import("./server-methods/chat.js");
+
+      const send = Promise.resolve(
+        chatHandlers["chat.send"]({
+          req: { type: "req", id: "send", method: "chat.send", params },
+          params,
+          client,
+          isWebchatConnect: () => false,
+          respond: ((ok, payload, error) => {
+            responses.push({ id: "send", ok, payload, error });
+          }) as RespondFn,
+          context,
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(responses).toEqual([
+          {
+            id: "send",
+            ok: true,
+            payload: { runId, status: "started" },
+            error: undefined,
+          },
+        ]);
+        expect(capturedAbortSignal).toBeDefined();
+        expect(context.chatAbortControllers.has(runId)).toBe(true);
+      }, FAST_WAIT_OPTS);
+
+      await chatHandlers["chat.abort"]({
+        req: {
+          type: "req",
+          id: "abort",
+          method: "chat.abort",
+          params: { sessionKey: "main", runId },
+        },
+        params: { sessionKey: "main", runId },
+        client,
+        isWebchatConnect: () => false,
+        respond: ((ok, payload, error) => {
+          abortResponses.push({ ok, payload, error });
+        }) as RespondFn,
+        context,
+      });
+
+      expect(abortResponses).toEqual([
+        {
+          ok: true,
+          payload: { ok: true, aborted: true, runIds: [runId] },
+          error: undefined,
+        },
+      ]);
+      expect(capturedAbortSignal?.aborted).toBe(true);
+
+      expect(runtimePersistenceStarted).toBe(true);
+      dispatchRelease.resolve();
+      await vi.waitFor(() => {
+        expect(context.dedupe.get(`chat:${runId}`)).toBeDefined();
+        expect(context.chatAbortControllers.has(runId)).toBe(false);
+      }, FAST_WAIT_OPTS);
+      await expect(
+        interruptSessionWorkAdmissions({
+          scope: testState.sessionStorePath,
+          identities: ["main", "agent:main:main", "sess-main"],
+          timeoutMs: 500,
+        }),
+      ).resolves.toBe(true);
+      runtimePersistenceRelease.resolve();
+      await send;
+
+      expect(context.dedupe.get(`chat:${runId}`)?.payload).toEqual(
+        expect.objectContaining({
+          runId,
+          status: "timeout",
+          summary: "aborted",
+          stopReason: "rpc",
+          endedAt: expect.any(Number),
+        }),
+      );
+      const chatBroadcasts = broadcast.mock.calls
+        .filter(([event]) => event === "chat")
+        .map(([, payload]) => payload as { runId?: string; state?: string });
+      expect(chatBroadcasts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ runId, state: "aborted" })]),
+      );
+      expect(chatBroadcasts).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ runId, state: "error" })]),
+      );
+      await vi.waitFor(() => {
+        expect(context.removeChatRun).toHaveBeenCalledWith(runId, runId, expect.any(String));
+      }, FAST_WAIT_OPTS);
+    } finally {
+      dispatchRelease.resolve();
+      runtimePersistenceRelease.resolve();
+      dispatchInboundMessageMock.mockReset();
+      testState.sessionStorePath = undefined;
+      clearConfigCache();
+      await removeTempDir(sessionDir);
+    }
+  });
+
+  test("chat.send lifecycle-interrupted dispatch rejection emits a terminal chat event", async () => {
+    const sessionDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gw-"));
+    const dispatchEntered = createDeferred();
+    const runId = "idem-lifecycle-interrupt-after-start";
+    try {
+      testState.sessionStorePath = path.join(sessionDir, "sessions.json");
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId: "sess-main",
+            updatedAt: Date.now(),
+            status: "running",
+            startedAt: 900,
+          },
+        },
+      });
+
+      const responses: Array<{ ok: boolean; payload?: unknown; error?: unknown }> = [];
+      const broadcast = vi.fn();
+      const context = {
+        ...createDirectChatContext(),
+        broadcast,
+      } as GatewayRequestContext;
+      dispatchInboundMessageMock.mockImplementationOnce(async (args: unknown) => {
+        dispatchEntered.resolve();
+        const signal = (args as { replyOptions?: GetReplyOptions }).replyOptions?.abortSignal;
+        expect(signal).toBeDefined();
+        await new Promise<never>((_resolve, reject) => {
+          const finish = () => {
+            reject(
+              signal?.reason instanceof Error ? signal.reason : new Error("lifecycle interrupted"),
+            );
+          };
+          if (signal?.aborted) {
+            finish();
+            return;
+          }
+          signal?.addEventListener("abort", finish, { once: true });
+        });
+      });
+
+      const params = {
+        sessionKey: "main",
+        message: "interrupt after dispatch starts",
+        idempotencyKey: runId,
+      };
+      const { chatHandlers } = await import("./server-methods/chat.js");
+      const send = Promise.resolve(
+        chatHandlers["chat.send"]({
+          req: { type: "req", id: "send", method: "chat.send", params },
+          params,
+          client: null,
+          isWebchatConnect: () => false,
+          respond: ((ok, payload, error) => {
+            responses.push({ ok, payload, error });
+          }) as RespondFn,
+          context,
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(responses).toEqual([
+          {
+            ok: true,
+            payload: { runId, status: "started" },
+            error: undefined,
+          },
+        ]);
+      }, FAST_WAIT_OPTS);
+      await dispatchEntered.promise;
+
+      await interruptSessionWorkAdmissions({
+        scope: testState.sessionStorePath,
+        identities: ["main", "agent:main:main", "sess-main"],
+        timeoutMs: 1_000,
+      });
+      await send;
+
+      await vi.waitFor(() => {
+        const chatBroadcasts = broadcast.mock.calls
+          .filter(([event]) => event === "chat")
+          .map(([, payload]) => payload as { runId?: string; state?: string });
+        expect(chatBroadcasts).toEqual(
+          expect.arrayContaining([expect.objectContaining({ runId, state: "error" })]),
+        );
+      }, FAST_WAIT_OPTS);
+      expect(context.dedupe.get(`chat:${runId}`)?.payload).toEqual(
+        expect.objectContaining({
+          runId,
+          status: "error",
+          summary: "AbortError: agent run aborted for restart",
+        }),
+      );
+      expect(context.chatAbortedRuns.has(runId)).toBe(false);
+      expect(context.chatAbortControllers.has(runId)).toBe(false);
+    } finally {
+      dispatchInboundMessageMock.mockReset();
+      testState.sessionStorePath = undefined;
+      clearConfigCache();
+      await removeTempDir(sessionDir);
+    }
+  });
+
+  test("chat.send post-dispatch rejection stays error when abort arrives during error persistence", async () => {
+    const sessionDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gw-"));
+    const runtimePersistenceRelease = createDeferred();
+    let runtimePersistenceStarted = false;
+    const runId = "idem-post-dispatch-error-then-abort";
+    try {
+      testState.sessionStorePath = path.join(sessionDir, "sessions.json");
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId: "sess-main",
+            updatedAt: Date.now(),
+            status: "running",
+            startedAt: 900,
+          },
+        },
+      });
+
+      const responses: Array<{ id: string; ok: boolean; payload?: unknown; error?: unknown }> = [];
+      const abortResponses: Array<{ ok: boolean; payload?: unknown; error?: unknown }> = [];
+      const broadcast = vi.fn();
+      const broadcastToConnIds = vi.fn();
+      const context = {
+        loadGatewayModelCatalog: vi.fn<GatewayRequestContext["loadGatewayModelCatalog"]>(),
+        logGateway: {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+          debug: vi.fn(),
+        },
+        agentRunSeq: new Map<string, number>(),
+        chatAbortControllers: new Map(),
+        chatAbortedRuns: new Map(),
+        chatQueuedTurns: new Map(),
+        chatRunBuffers: new Map(),
+        chatDeltaSentAt: new Map(),
+        chatDeltaLastBroadcastLen: new Map(),
+        chatDeltaLastBroadcastText: new Map(),
+        agentDeltaSentAt: new Map(),
+        bufferedAgentEvents: new Map(),
+        clearChatRunState: vi.fn(),
+        addChatRun: vi.fn(),
+        removeChatRun: vi.fn(),
+        broadcast,
+        broadcastToConnIds,
+        getSessionEventSubscriberConnIds: () => new Set(["conn-session"]),
+        nodeSendToSession: vi.fn(),
+        registerToolEventRecipient: vi.fn(),
+        getRuntimeConfig: () => ({}),
+        dedupe: new Map(),
+      } as unknown as GatewayRequestContext;
+
+      dispatchInboundMessageMock.mockImplementationOnce(async (args: unknown) => {
+        const recorder = (args as { replyOptions?: GetReplyOptions }).replyOptions
+          ?.userTurnTranscriptRecorder;
+        const runtimePersistence = new Promise<void>((resolve, reject) => {
+          runtimePersistenceStarted = true;
+          runtimePersistenceRelease.promise.then(resolve, reject);
+        });
+        recorder?.markRuntimePersistencePending(runtimePersistence);
+        const activeAbortEntry = context.chatAbortControllers.get(runId) as
+          | { projectSessionTerminalPending?: boolean }
+          | undefined;
+        expect(activeAbortEntry).toBeDefined();
+        activeAbortEntry!.projectSessionTerminalPending = true;
+        throw new Error("dispatch failed before late abort");
+      });
+
+      const params = {
+        sessionKey: "main",
+        message: "error before abort",
+        idempotencyKey: runId,
+      };
+      const client = {
+        connId: "conn-owner",
+        connect: {
+          device: { id: "dev-owner" },
+          scopes: ["operator.write"],
+        },
+      } as never;
+      const { chatHandlers } = await import("./server-methods/chat.js");
+
+      const send = Promise.resolve(
+        chatHandlers["chat.send"]({
+          req: { type: "req", id: "send", method: "chat.send", params },
+          params,
+          client,
+          isWebchatConnect: () => false,
+          respond: ((ok, payload, error) => {
+            responses.push({ id: "send", ok, payload, error });
+          }) as RespondFn,
+          context,
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(responses).toEqual([
+          {
+            id: "send",
+            ok: true,
+            payload: { runId, status: "started" },
+            error: undefined,
+          },
+        ]);
+        expect(runtimePersistenceStarted).toBe(true);
+        expect(context.chatAbortControllers.has(runId)).toBe(false);
+        expect(context.dedupe.get(`chat:${runId}`)?.payload).toEqual(
+          expect.objectContaining({
+            runId,
+            status: "error",
+            summary: "Error: dispatch failed before late abort",
+          }),
+        );
+      }, FAST_WAIT_OPTS);
+
+      await chatHandlers["chat.abort"]({
+        req: {
+          type: "req",
+          id: "abort",
+          method: "chat.abort",
+          params: { sessionKey: "main", runId },
+        },
+        params: { sessionKey: "main", runId },
+        client,
+        isWebchatConnect: () => false,
+        respond: ((ok, payload, error) => {
+          abortResponses.push({ ok, payload, error });
+        }) as RespondFn,
+        context,
+      });
+
+      expect(abortResponses).toEqual([
+        {
+          ok: true,
+          payload: { ok: true, aborted: false, runIds: [] },
+          error: undefined,
+        },
+      ]);
+
+      await chatHandlers["chat.send"]({
+        req: { type: "req", id: "retry-pending", method: "chat.send", params },
+        params,
+        client,
+        isWebchatConnect: () => false,
+        respond: ((ok, payload, error) => {
+          responses.push({ id: "retry-pending", ok, payload, error });
+        }) as RespondFn,
+        context,
+      });
+      expect(responses.at(-1)).toEqual({
+        id: "retry-pending",
+        ok: false,
+        payload: expect.objectContaining({
+          runId,
+          status: "error",
+          summary: "Error: dispatch failed before late abort",
+        }),
+        error: expect.any(Object),
+      });
+      let chatBroadcasts = broadcast.mock.calls
+        .filter(([event]) => event === "chat")
+        .map(([, payload]) => payload as { runId?: string; state?: string });
+      expect(chatBroadcasts).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ runId, state: "aborted" })]),
+      );
+
+      runtimePersistenceRelease.resolve();
+      await send;
+      expect(context.dedupe.get(`chat:${runId}`)?.payload).toEqual(
+        expect.objectContaining({
+          runId,
+          status: "error",
+          summary: "Error: dispatch failed before late abort",
+        }),
+      );
+      await vi.waitFor(() => {
+        chatBroadcasts = broadcast.mock.calls
+          .filter(([event]) => event === "chat")
+          .map(([, payload]) => payload as { runId?: string; state?: string });
+        expect(chatBroadcasts).toEqual(
+          expect.arrayContaining([expect.objectContaining({ runId, state: "error" })]),
+        );
+      }, FAST_WAIT_OPTS);
+      expect(chatBroadcasts).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ runId, state: "aborted" })]),
+      );
+      await vi.waitFor(() => {
+        expect(broadcastToConnIds).toHaveBeenCalledWith(
+          "sessions.changed",
+          expect.objectContaining({
+            reason: "chat.dispatch-error",
+            sessionId: "sess-main",
+            status: "failed",
+            hasActiveRun: false,
+          }),
+          expect.any(Set),
+          { dropIfSlow: true },
+        );
+      }, FAST_WAIT_OPTS);
+      expect(context.chatAbortedRuns.has(runId)).toBe(false);
+
+      context.dedupe.delete(`chat:${runId}`);
+      dispatchInboundMessageMock.mockResolvedValueOnce({});
+      await chatHandlers["chat.send"]({
+        req: { type: "req", id: "retry", method: "chat.send", params },
+        params,
+        client,
+        isWebchatConnect: () => false,
+        respond: ((ok, payload, error) => {
+          responses.push({ id: "retry", ok, payload, error });
+        }) as RespondFn,
+        context,
+      });
+
+      expect(responses.at(-1)).toEqual({
+        id: "retry",
+        ok: true,
+        payload: { runId, status: "started" },
+        error: undefined,
+      });
+    } finally {
+      runtimePersistenceRelease.resolve();
       dispatchInboundMessageMock.mockReset();
       testState.sessionStorePath = undefined;
       clearConfigCache();
@@ -2669,6 +3175,186 @@ describe("gateway server chat", () => {
       failedDispatchLifecycle?.onComplete?.();
       expect(context.chatQueuedTurns.has("idem-queued-followup-post-error")).toBe(false);
     } finally {
+      dispatchInboundMessageMock.mockReset();
+      testState.sessionStorePath = undefined;
+      clearConfigCache();
+      await removeTempDir(sessionDir);
+    }
+  });
+
+  test("chat.send queued followup rejection after abort preserves the terminal abort", async () => {
+    const sessionDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gw-"));
+    const dispatchRelease = createDeferred();
+    const runId = "idem-queued-followup-abort";
+    try {
+      testState.sessionStorePath = path.join(sessionDir, "sessions.json");
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId: "sess-main",
+            updatedAt: Date.now(),
+          },
+        },
+      });
+
+      const sendResponses: Array<{ ok: boolean; payload?: unknown; error?: unknown }> = [];
+      const abortResponses: Array<{ ok: boolean; payload?: unknown; error?: unknown }> = [];
+      const broadcast = vi.fn((_event: string, _payload: unknown) => undefined);
+      const context = {
+        loadGatewayModelCatalog: vi.fn<GatewayRequestContext["loadGatewayModelCatalog"]>(),
+        logGateway: {
+          info: vi.fn(),
+          warn: vi.fn(),
+          error: vi.fn(),
+          debug: vi.fn(),
+        },
+        agentRunSeq: new Map<string, number>(),
+        chatAbortControllers: new Map(),
+        chatAbortedRuns: new Map(),
+        chatQueuedTurns: new Map(),
+        chatRunBuffers: new Map(),
+        chatDeltaSentAt: new Map(),
+        chatDeltaLastBroadcastLen: new Map(),
+        chatDeltaLastBroadcastText: new Map(),
+        agentDeltaSentAt: new Map(),
+        bufferedAgentEvents: new Map(),
+        clearChatRunState: vi.fn(),
+        addChatRun: vi.fn(),
+        removeChatRun: vi.fn(),
+        broadcast,
+        broadcastToConnIds: vi.fn(),
+        nodeSendToSession: vi.fn(),
+        registerToolEventRecipient: vi.fn(),
+        getRuntimeConfig: () => ({}),
+        dedupe: new Map(),
+      } as unknown as GatewayRequestContext;
+      let queuedLifecycle: GetReplyOptions["queuedFollowupLifecycle"];
+      dispatchInboundMessageMock.mockImplementationOnce(async (args: unknown) => {
+        queuedLifecycle = (args as { replyOptions?: GetReplyOptions }).replyOptions
+          ?.queuedFollowupLifecycle;
+        queuedLifecycle?.onEnqueued?.();
+        await dispatchRelease.promise;
+        throw new Error("queued dispatch failed after abort");
+      });
+
+      const params = {
+        sessionKey: "main",
+        message: "queued prompt aborted before dispatch rejects",
+        idempotencyKey: runId,
+      };
+      const client = {
+        connId: "conn-tui",
+        connect: {
+          client: {
+            id: GATEWAY_CLIENT_NAMES.TUI,
+            mode: GATEWAY_CLIENT_MODES.UI,
+          },
+          scopes: ["operator.write", "operator.admin"],
+        },
+      } as never;
+      const { chatHandlers } = await import("./server-methods/chat.js");
+      const send = Promise.resolve(
+        chatHandlers["chat.send"]({
+          req: { type: "req", id: "queued-followup-abort", method: "chat.send", params },
+          params,
+          client,
+          isWebchatConnect: () => true,
+          respond: ((ok, payload, error) => {
+            sendResponses.push({ ok, payload, error });
+          }) as RespondFn,
+          context,
+        }),
+      );
+
+      await vi.waitFor(() => {
+        expect(sendResponses).toEqual([
+          {
+            ok: true,
+            payload: expect.objectContaining({ runId, status: "started" }),
+            error: undefined,
+          },
+        ]);
+        expect(queuedLifecycle).toBeDefined();
+        expect(context.chatQueuedTurns.has(runId)).toBe(true);
+        expect(context.chatAbortControllers.has(runId)).toBe(true);
+      }, FAST_WAIT_OPTS);
+
+      await chatHandlers["chat.abort"]({
+        req: {
+          type: "req",
+          id: "queued-followup-abort-rpc",
+          method: "chat.abort",
+          params: { sessionKey: "main", runId },
+        },
+        params: { sessionKey: "main", runId },
+        client,
+        isWebchatConnect: () => true,
+        respond: ((ok, payload, error) => {
+          abortResponses.push({ ok, payload, error });
+        }) as RespondFn,
+        context,
+      });
+      expect(abortResponses).toEqual([
+        {
+          ok: true,
+          payload: { ok: true, aborted: true, runIds: [runId] },
+          error: undefined,
+        },
+      ]);
+      expect(context.chatAbortedRuns.has(runId)).toBe(true);
+
+      dispatchRelease.resolve();
+      await send;
+      await vi.waitFor(() => {
+        expect(context.dedupe.get(`chat:${runId}`)?.payload).toEqual(
+          expect.objectContaining({
+            runId,
+            status: "timeout",
+            summary: "aborted",
+            stopReason: "rpc",
+            endedAt: expect.any(Number),
+          }),
+        );
+      }, FAST_WAIT_OPTS);
+      const chatBroadcasts = broadcast.mock.calls
+        .filter(([event]) => event === "chat")
+        .map(([, payload]) => payload as { runId?: string; state?: string });
+      expect(chatBroadcasts).toEqual(
+        expect.arrayContaining([expect.objectContaining({ runId, state: "aborted" })]),
+      );
+      expect(chatBroadcasts).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ runId, state: "error" })]),
+      );
+      expect(chatBroadcasts).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ runId, state: "final" })]),
+      );
+
+      const replayRespond = vi.fn() as RespondFn;
+      await chatHandlers["chat.send"]({
+        req: { type: "req", id: "queued-followup-abort-replay", method: "chat.send", params },
+        params,
+        client,
+        isWebchatConnect: () => true,
+        respond: replayRespond,
+        context,
+      });
+      expect(replayRespond).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({
+          runId,
+          status: "timeout",
+          summary: "aborted",
+          stopReason: "rpc",
+          endedAt: expect.any(Number),
+        }),
+        undefined,
+        expect.objectContaining({ cached: true }),
+      );
+      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
+      queuedLifecycle?.onComplete?.();
+      expect(context.chatQueuedTurns.has(runId)).toBe(false);
+    } finally {
+      dispatchRelease.resolve();
       dispatchInboundMessageMock.mockReset();
       testState.sessionStorePath = undefined;
       clearConfigCache();
