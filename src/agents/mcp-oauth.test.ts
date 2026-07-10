@@ -1,5 +1,6 @@
 // Covers MCP OAuth token persistence, isolation, and noninteractive behavior.
 import fs from "node:fs/promises";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
@@ -236,24 +237,22 @@ describe("MCP OAuth provider", () => {
     authMock.mockReset();
     vi.useFakeTimers();
 
-    const baseFetch = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>(async (_url, init) => {
+    const baseFetch = vi.fn<FetchLike>(async (_url, init) => {
       return await new Promise<Response>((_resolve, reject) => {
         const signal = init?.signal;
         if (!signal) {
           reject(new Error("expected signal"));
           return;
         }
+        const rejectWithReason = () =>
+          reject(
+            signal.reason instanceof Error ? signal.reason : new Error("MCP OAuth request aborted"),
+          );
         if (signal.aborted) {
-          reject(signal.reason);
+          rejectWithReason();
           return;
         }
-        signal.addEventListener(
-          "abort",
-          () => {
-            reject(signal.reason);
-          },
-          { once: true },
-        );
+        signal.addEventListener("abort", rejectWithReason, { once: true });
       });
     });
 
