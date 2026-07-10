@@ -459,6 +459,9 @@ function shouldUseOpenAIResponsesTransport(params: {
   api?: string | null;
   baseUrl?: string;
 }): boolean {
+  // normalizeTransport only reaches here after hasExplicitOpenAICompletionsConfig
+  // already returned false (no user config).  At this point api="openai-completions"
+  // signals a catalog-default row that should be normalized to Responses.
   if (params.api !== "openai-completions") {
     return false;
   }
@@ -474,21 +477,57 @@ function isOpenAIProvider(provider: string | undefined): boolean {
   return normalized === PROVIDER_ID;
 }
 
-function normalizeOpenAITransport(model: ProviderRuntimeModel): ProviderRuntimeModel {
-  const useResponsesTransport = shouldUseOpenAIResponsesTransport({
-    provider: model.provider,
-    api: model.api,
-    baseUrl: model.baseUrl,
-  });
+/**
+ * Returns true when the user explicitly configured completions at the
+ * provider level or on a model row matching modelId.
+ *
+ * Catalog rows also ship with `api: "openai-completions"` as a default
+ * transport annotation, so we must distinguish user intent from catalog
+ * defaults by checking the raw config — the resolved model's api field
+ * does not carry provenance.
+ */
+function hasExplicitOpenAICompletionsConfig(config: unknown, modelId: string | undefined): boolean {
+  if (!config || typeof config !== "object") {
+    return false;
+  }
+  const cfg = config as Record<string, unknown>;
+  const providerCfg = (cfg.models as Record<string, unknown> | undefined)?.providers as
+    | Record<string, unknown>
+    | undefined;
+  const openaiCfg = providerCfg?.[PROVIDER_ID] as
+    | { api?: unknown; models?: readonly { id?: unknown; api?: unknown }[] }
+    | undefined;
+  if (!openaiCfg) {
+    return false;
+  }
+  // Provider-level
+  if (openaiCfg.api === "openai-completions") {
+    return true;
+  }
+  // Per-model level
+  if (modelId && openaiCfg.models?.length) {
+    return openaiCfg.models.some((m) => m.id === modelId && m.api === "openai-completions");
+  }
+  return false;
+}
 
-  if (!useResponsesTransport) {
+function normalizeOpenAITransport(model: ProviderRuntimeModel): ProviderRuntimeModel {
+  // Catalog OpenAI rows ship with api="openai-completions" as their
+  // default transport annotation.  Normalize them to Responses so they
+  // reach the correct request adapter.  The normalizeResolvedModel
+  // callback already guards explicit user config before calling this.
+  const isOwnerProvider = normalizeProviderId(model.provider) === PROVIDER_ID;
+  if (!isOwnerProvider) {
     return model;
   }
-
-  return {
-    ...model,
-    api: "openai-responses",
-  };
+  const isOpenAIBaseUrl = !model.baseUrl || isOpenAIApiBaseUrl(model.baseUrl);
+  if (!isOpenAIBaseUrl) {
+    return model;
+  }
+  if (!model.api || model.api === "openai-completions") {
+    return { ...model, api: "openai-responses" };
+  }
+  return model;
 }
 
 function shouldUseCodexResponsesHooks(params: {
@@ -833,11 +872,21 @@ export function buildOpenAIProvider(): ProviderPlugin {
       ) {
         return codexHooks.normalizeResolvedModel?.(ctx);
       }
+      // When the user explicitly configured completions at the
+      // provider or per-model level, skip catalog normalization so
+      // the transport layer respects the user's intent.
+      if (hasExplicitOpenAICompletionsConfig(ctx.config, ctx.modelId)) {
+        return ctx.model;
+      }
       return normalizeOpenAITransport(ctx.model);
     },
     normalizeTransport: (ctx) => {
       if (shouldUseCodexResponsesHooks(ctx)) {
         return codexHooks.normalizeTransport?.(ctx);
+      }
+      // User explicitly configured completions → no transport override.
+      if (hasExplicitOpenAICompletionsConfig(ctx.config, ctx.modelId)) {
+        return undefined;
       }
       return shouldUseOpenAIResponsesTransport(ctx)
         ? { api: "openai-responses", baseUrl: ctx.baseUrl }
