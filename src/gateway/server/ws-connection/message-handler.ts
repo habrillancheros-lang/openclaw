@@ -1312,11 +1312,15 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
         advanceHandshakePhase("auth_validated");
         const usesSharedGatewayAuth =
           authMethod === "token" || authMethod === "password" || authMethod === "trusted-proxy";
-        const sharedGatewaySessionGeneration = usesSharedGatewayAuth
-          ? resolveSharedGatewaySessionGeneration(resolvedAuth, trustedProxies)
-          : undefined;
+        const tracksTailscaleAuthPolicy = authMethod === "tailscale";
+        const sharedGatewaySessionGeneration =
+          usesSharedGatewayAuth || tracksTailscaleAuthPolicy
+            ? resolveSharedGatewaySessionGeneration(resolvedAuth, trustedProxies)
+            : undefined;
         const sessionUsesSharedGatewayAuth =
-          usesSharedGatewayAuth || deviceTokenSharedGatewaySessionGeneration !== undefined;
+          usesSharedGatewayAuth ||
+          deviceTokenSharedGatewaySessionGeneration !== undefined ||
+          (tracksTailscaleAuthPolicy && sharedGatewaySessionGeneration !== undefined);
         const sessionSharedGatewaySessionGeneration =
           sharedGatewaySessionGeneration ?? deviceTokenSharedGatewaySessionGeneration;
         if (sessionUsesSharedGatewayAuth) {
