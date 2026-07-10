@@ -2,6 +2,7 @@
  * Outbound ClickClack delivery helpers for channel messages, thread replies,
  * and direct messages.
  */
+import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { resolveClickClackAccount } from "./accounts.js";
 import { createClickClackClient } from "./http-client.js";
 import { resolveChannelId, resolveWorkspaceId } from "./resolve.js";
@@ -23,7 +24,22 @@ export async function sendClickClackText(params: {
   correlationId?: string;
   /** Optional model/thinking attribution stamped onto the created message. */
   provenance?: ClickClackMessageProvenance;
-}) {
+}): Promise<{ to: string; messageId?: string }> {
+  // Strip internal assistant tool-trace scaffolding at the single sender
+  // chokepoint. Every ClickClack delivery path funnels through here — the
+  // inbound reply's custom `delivery.deliver` callback (which never reaches the
+  // core outbound `sanitizeText` hook because ClickClack wires no durable
+  // route), the plain-reply mode, the channel send adapter, and proactive
+  // outbound — so sanitizing here keeps banners/XML out of the wire on all of
+  // them (#90684).
+  const text = sanitizeAssistantVisibleText(params.text);
+  if (!text.trim()) {
+    // An all-scaffolding reply sanitizes to nothing. ClickClack rejects empty
+    // message bodies, and core outbound delivery likewise drops payloads emptied
+    // by normalization, so suppress the send and report no message id rather than
+    // issuing a request the server refuses.
+    return { to: params.to };
+  }
   const account = resolveClickClackAccount({ cfg: params.cfg, accountId: params.accountId });
   const client = createClickClackClient({
     baseUrl: account.baseUrl,
@@ -41,14 +57,14 @@ export async function sendClickClackText(params: {
     // below — otherwise every channel reply spawns its own thread and the main
     // timeline goes silent.
     const rootId = explicitThreadId || parsed.id;
-    const message = await client.createThreadReply(rootId, params.text, {
+    const message = await client.createThreadReply(rootId, text, {
       provenance: params.provenance,
     });
     return { to: params.to, messageId: message.id };
   }
   if (parsed.kind === "dm") {
     const dm = await client.createDirectConversation(workspaceId, [parsed.id]);
-    const message = await client.createDirectMessage(dm.id, params.text, {
+    const message = await client.createDirectMessage(dm.id, text, {
       quotedMessageId: replyToId || undefined,
     });
     return { to: params.to, messageId: message.id };
@@ -57,7 +73,7 @@ export async function sendClickClackText(params: {
   // A reply to a top-level channel message is delivered to the main channel as a
   // quote-reply (quoted_message_id), matching the reply-to affordance of the
   // Discord/Slack/Telegram channels, instead of opening a per-reply thread.
-  const message = await client.createChannelMessage(channelId, params.text, {
+  const message = await client.createChannelMessage(channelId, text, {
     provenance: params.provenance,
     quotedMessageId: replyToId || undefined,
   });

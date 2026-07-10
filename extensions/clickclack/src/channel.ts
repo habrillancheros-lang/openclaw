@@ -177,15 +177,24 @@ export const clickClackPlugin: ChannelPlugin<ResolvedClickClackAccount> = create
     },
     attachedResults: {
       channel: CHANNEL_ID,
-      sendText: async ({ cfg, to, text, accountId, threadId, replyToId }) =>
-        await sendClickClackText({
+      sendText: async ({ cfg, to, text, accountId, threadId, replyToId }) => {
+        const result = await sendClickClackText({
           cfg: cfg as CoreConfig,
           accountId,
           to,
           text,
           threadId,
           replyToId,
-        }),
+        });
+        if (result.messageId == null) {
+          // Core outbound delivery drops payloads emptied by sanitization before
+          // a channel sender runs, so proactive/core sends always carry visible
+          // text and a created message id here; a missing id means that
+          // invariant broke rather than a routine empty reply.
+          throw new Error("clickclack outbound produced no message for a non-empty payload");
+        }
+        return { messageId: result.messageId };
+      },
     },
   },
 });
