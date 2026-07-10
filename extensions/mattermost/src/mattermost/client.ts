@@ -311,6 +311,32 @@ export async function fetchMattermostChannelByName(
   );
 }
 
+/** Response shape of `GET /posts/{id}/thread`: ordered ids plus a post map. */
+export type MattermostThread = {
+  order: string[];
+  posts: Record<string, MattermostPost>;
+};
+
+export async function fetchMattermostThread(
+  client: MattermostClient,
+  threadRootId: string,
+  timeoutMs = 5000,
+): Promise<MattermostThread> {
+  // Bound the recovery fetch so a slow/unresponsive server cannot stall the
+  // inbound reply: abort after `timeoutMs` and let the caller proceed without
+  // backfilled history.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), resolveTimerTimeoutMs(timeoutMs, 5000));
+  try {
+    return await client.request<MattermostThread>(
+      `/posts/${encodeURIComponent(threadRootId)}/thread`,
+      { signal: controller.signal },
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 export async function sendMattermostTyping(
   client: MattermostClient,
   params: { channelId: string; parentId?: string },
