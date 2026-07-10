@@ -3,6 +3,15 @@ import { describe, expect, it } from "vitest";
 import { truncateHead, truncateLine, truncateTail } from "./truncate.js";
 
 describe("truncate utilities", () => {
+  it("returns a result for empty content when the line limit is negative", () => {
+    expect(truncateHead("", { maxLines: -1 })).toMatchObject({
+      content: "",
+      truncated: true,
+      truncatedBy: "lines",
+      outputLines: 0,
+    });
+  });
+
   it("does not count a trailing newline as an extra display line", () => {
     expect(truncateHead("alpha\nbeta\n").totalLines).toBe(2);
     expect(truncateTail("alpha\nbeta\n").totalLines).toBe(2);
