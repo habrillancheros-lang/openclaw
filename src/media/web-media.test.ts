@@ -1,5 +1,6 @@
-// Web media tests cover loading media for web UI and browser surfaces.
 import fs from "node:fs/promises";
+// Web media tests cover loading media for web UI and browser surfaces.
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1142,6 +1143,43 @@ describe("loadWebMedia", () => {
         }),
       readIdleTimeoutMs,
     );
+  });
+
+  it("aborts a real stalled HTTP server via the overall timeoutMs deadline", async () => {
+    // Real behavior proof: start a Node.js HTTP server that accepts the
+    // connection but never sends response headers, then call loadWebMediaRaw
+    // with the shared `timeoutMs` seam and prove the AbortSignal fires.
+    const timeoutMs = 400;
+    const startedAt = Date.now();
+    const server = http.createServer(() => {
+      // Intentionally never call res.writeHead/end — withhold headers forever.
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("expected a numeric port");
+    }
+    const port = address.port;
+    let sawError = false;
+    try {
+      await expect(
+        loadWebMediaRaw(`http://127.0.0.1:${port}/photo.png`, {
+          maxBytes: 1024 * 1024,
+          timeoutMs,
+          ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        }),
+      ).rejects.toThrow();
+      sawError = true;
+    } finally {
+      server.close();
+    }
+    const elapsed = Date.now() - startedAt;
+    expect(sawError).toBe(true);
+    // The request must abort before the 15-min production ceiling, but well
+    // after the connection is established. We only assert a lower bound that
+    // proves we waited for the timeout (not the configured 15-min default).
+    expect(elapsed).toBeGreaterThanOrEqual(timeoutMs - 50);
+    expect(elapsed).toBeLessThan(timeoutMs + 5_000);
   });
 
   it("loads a valid remote PDF when the raw web media read stays active", async () => {
