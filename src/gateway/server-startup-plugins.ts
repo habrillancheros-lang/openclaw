@@ -84,6 +84,7 @@ export async function prepareGatewayPluginBootstrap(params: {
       const { migrateLegacyDevicePairingStore } =
         await import("../infra/device-pairing-migration.js");
       const { migrateLegacyNodePairingStore } = await import("../infra/node-pairing-migration.js");
+      const { migrateLegacyWebPushStore } = await import("../infra/push-web-migration.js");
       startupTasks.push(
         // The device store import must complete before the node-surface fold:
         // the fold writes onto device records in SQLite and would drop every
@@ -100,6 +101,16 @@ export async function prepareGatewayPluginBootstrap(params: {
             ),
           (error: unknown) => {
             params.log.warn(`device pairing store migration failed: ${String(error)}`);
+          },
+        ),
+      );
+      // Web push migration is independent of device/node pairing and can run
+      // alongside other startup tasks.
+      startupTasks.push(
+        migrateLegacyWebPushStore({ log: params.log }).then(
+          () => undefined,
+          (error: unknown) => {
+            params.log.warn(`web push store migration failed: ${String(error)}`);
           },
         ),
       );
