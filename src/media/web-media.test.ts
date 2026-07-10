@@ -1204,7 +1204,9 @@ describe("loadWebMedia", () => {
     const server = http.createServer(() => {
       // Intentionally never call res.writeHead/end — withhold headers forever.
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
     const address = server.address();
     if (!address || typeof address === "string") {
       throw new Error("expected a numeric port");
