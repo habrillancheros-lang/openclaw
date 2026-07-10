@@ -1,6 +1,7 @@
 // Terminal Core tests cover ansi behavior.
 import { describe, expect, it } from "vitest";
 import {
+  AnsiSequenceStripper,
   sanitizeForLog,
   splitGraphemes,
   stripAnsi,
@@ -19,6 +20,32 @@ describe("terminal ansi helpers", () => {
     expect(stripAnsi("\u009B31mred\u009B0m")).toBe("red");
     expect(stripAnsi("\u009D8;;https://openclaw.ai\u009Clink\u009D8;;\u009C")).toBe("link");
     expect(stripAnsi("\u001B]unterminated")).toBe("\u001B]unterminated");
+  });
+
+  it.each([
+    ["ESC OSC with BEL", ["A\u001B]0;title", "\u0007B"]],
+    ["ESC OSC with ESC ST", ["A\u001B]0;title", "\u001B\\B"]],
+    ["C1 OSC with C1 ST", ["A\u009D0;title", "\u009CB"]],
+    ["C1 OSC with ESC ST", ["A\u009D0;title", "\u001B\\B"]],
+    ["ESC CSI", ["A\u001B[31", "mB"]],
+    ["C1 CSI", ["A\u009B31", "mB"]],
+  ])("strips chunked %s sequences incrementally", (_label, chunks) => {
+    const stripper = new AnsiSequenceStripper();
+
+    const split = chunks.map((chunk) => stripper.write(chunk)).join("") + stripper.finish();
+    const joined = stripAnsiSequences(chunks.join(""));
+
+    expect(split).toBe("AB");
+    expect(split).toBe(joined);
+  });
+
+  it("finalizes unterminated chunked sequences with the existing one-shot semantics", () => {
+    const stripper = new AnsiSequenceStripper();
+
+    const split =
+      stripper.write("line\n\t🙂\u001B]unter") + stripper.write("minated") + stripper.finish();
+
+    expect(split).toBe(stripAnsiSequences("line\n\t🙂\u001B]unterminated"));
   });
 
   it("strips the agent output escape grammar without changing text policy", () => {

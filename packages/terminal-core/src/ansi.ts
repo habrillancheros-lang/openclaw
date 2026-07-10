@@ -75,6 +75,109 @@ export function stripAnsiSequences(input: string): string {
   return input.replace(ANSI_COMPAT_SEQUENCE_REGEX, "");
 }
 
+function isCsiFinalCode(code: number): boolean {
+  return code >= 0x40 && code <= 0x7e;
+}
+
+function findCsiEnd(input: string, start: number): number | null {
+  for (let i = start; i < input.length; i++) {
+    if (isCsiFinalCode(input.charCodeAt(i))) {
+      return i + 1;
+    }
+  }
+  return null;
+}
+
+function findOscEnd(input: string, start: number): number | null {
+  for (let i = start; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code === 0x07 || code === 0x9c) {
+      return i + 1;
+    }
+    if (code === 0x1b) {
+      if (i + 1 >= input.length) {
+        return null;
+      }
+      if (input.charCodeAt(i + 1) === 0x5c) {
+        return i + 2;
+      }
+    }
+  }
+  return null;
+}
+
+function splitAnsiStablePrefix(input: string): { stable: string; pending: string } {
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code === 0x9b) {
+      const end = findCsiEnd(input, i + 1);
+      if (end === null) {
+        return { stable: input.slice(0, i), pending: input.slice(i) };
+      }
+      i = end - 1;
+      continue;
+    }
+    if (code === 0x9d) {
+      const end = findOscEnd(input, i + 1);
+      if (end === null) {
+        return { stable: input.slice(0, i), pending: input.slice(i) };
+      }
+      i = end - 1;
+      continue;
+    }
+    if (code !== 0x1b) {
+      continue;
+    }
+    if (i + 1 >= input.length) {
+      return { stable: input.slice(0, i), pending: input.slice(i) };
+    }
+    const next = input.charCodeAt(i + 1);
+    if (next === 0x5b) {
+      const end = findCsiEnd(input, i + 2);
+      if (end === null) {
+        return { stable: input.slice(0, i), pending: input.slice(i) };
+      }
+      i = end - 1;
+      continue;
+    }
+    if (next === 0x5d) {
+      const end = findOscEnd(input, i + 2);
+      if (end === null) {
+        return { stable: input.slice(0, i), pending: input.slice(i) };
+      }
+      i = end - 1;
+    }
+  }
+  return { stable: input, pending: "" };
+}
+
+export class AnsiSequenceStripper {
+  private pending = "";
+
+  write(input: string): string {
+    if (typeof input !== "string") {
+      throw new TypeError(`Expected a \`string\`, got \`${typeof input}\``);
+    }
+    if (
+      !this.pending &&
+      !input.includes("\u001B") &&
+      !input.includes("\u009B") &&
+      !input.includes("\u009D")
+    ) {
+      return input;
+    }
+    const { stable, pending } = splitAnsiStablePrefix(`${this.pending}${input}`);
+    this.pending = pending;
+    return stripAnsiSequences(stable);
+  }
+
+  finish(): string {
+    const pending = this.pending;
+    this.pending = "";
+    return pending ? stripAnsiSequences(pending) : "";
+  }
+}
+
 export function splitGraphemes(input: string): string[] {
   if (!input) {
     return [];

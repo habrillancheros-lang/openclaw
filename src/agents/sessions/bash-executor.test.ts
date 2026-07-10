@@ -48,6 +48,55 @@ describe("executeBashWithOperations", () => {
     await rm(result.fullOutputPath!, { force: true });
   });
 
+  it("sanitizes ANSI and OSC sequences split across output chunks", async () => {
+    const chunks: string[] = [];
+    const operations: BashOperations = {
+      exec: async (_command, _cwd, options) => {
+        for (const chunk of [
+          "A\u001B]0;title",
+          "\u0007B",
+          "C\u001B[31",
+          "mD",
+          "E\u009D0;title",
+          "\u001B\\F",
+          "G\u009B31",
+          "mH",
+        ]) {
+          options.onData(Buffer.from(chunk));
+        }
+        return { exitCode: 0 };
+      },
+    };
+
+    const result = await executeBashWithOperations("printf styled", "/tmp", operations, {
+      onChunk: (chunk) => chunks.push(chunk),
+    });
+
+    expect(chunks.join("")).toBe("ABCDEFGH");
+    expect(result.output).toBe("ABCDEFGH");
+  });
+
+  it("stores sanitized split ANSI output in spilled full output files", async () => {
+    const chunks = ["A\u001B]0;title", "\u0007B\n"];
+    const repeatedChunks = Array.from({ length: 9000 }, (_, index) => chunks[index % 2] ?? "");
+    const expectedOutput = "AB\n".repeat(4500);
+    const operations: BashOperations = {
+      exec: async (_command, _cwd, options) => {
+        for (const chunk of repeatedChunks) {
+          options.onData(Buffer.from(chunk));
+        }
+        return { exitCode: 0 };
+      },
+    };
+
+    const result = await executeBashWithOperations("printf styled", "/tmp", operations);
+
+    expect(result.truncated).toBe(true);
+    expect(result.fullOutputPath).toBeDefined();
+    expect(await readFile(result.fullOutputPath!, "utf8")).toBe(expectedOutput);
+    await rm(result.fullOutputPath!, { force: true });
+  });
+
   it.each([
     { name: "success", abort: false },
     { name: "abort", abort: true },
