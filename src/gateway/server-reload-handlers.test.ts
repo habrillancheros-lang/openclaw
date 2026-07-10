@@ -908,7 +908,7 @@ describe("gateway restart deferral preflight", () => {
     }
   });
 
-  it("threads config reload audit context through immediate restart emission", () => {
+  it("threads config reload audit context through immediate restart emission", async () => {
     restartTesting.resetSigusr1State();
     const events: Array<Record<string, unknown>> = [];
     restartTesting.setRestartAuditEventWriterOverride((event) => {
@@ -918,6 +918,7 @@ describe("gateway restart deferral preflight", () => {
     const { requestGatewayRestart } = createReloadHandlersForTest(logReload);
     const signalSpy = vi.fn();
     process.once("SIGUSR1", signalSpy);
+    vi.useFakeTimers();
     try {
       requestGatewayRestart(
         {
@@ -941,6 +942,8 @@ describe("gateway restart deferral preflight", () => {
       );
 
       expect(signalSpy).toHaveBeenCalledTimes(1);
+      expect(events).not.toContainEqual(expect.objectContaining({ eventType: "emit_requested" }));
+      await vi.advanceTimersByTimeAsync(0);
       const emitEvent = events.find((event) => event.eventType === "emit_requested");
       expect(emitEvent).toEqual(
         expect.objectContaining({
@@ -958,6 +961,7 @@ describe("gateway restart deferral preflight", () => {
         }),
       );
     } finally {
+      vi.useRealTimers();
       process.removeListener("SIGUSR1", signalSpy);
       restartTesting.resetSigusr1State();
     }
@@ -1007,6 +1011,7 @@ describe("gateway restart deferral preflight", () => {
       );
 
       await vi.advanceTimersByTimeAsync(1_000);
+      await vi.runOnlyPendingTimersAsync();
       await Promise.resolve();
 
       expect(signalSpy).toHaveBeenCalledTimes(1);
@@ -1083,6 +1088,7 @@ describe("gateway restart deferral preflight", () => {
         );
 
         await vi.advanceTimersByTimeAsync(1_000);
+        await vi.runOnlyPendingTimersAsync();
         await Promise.resolve();
 
         expect(signalSpy).toHaveBeenCalledTimes(1);

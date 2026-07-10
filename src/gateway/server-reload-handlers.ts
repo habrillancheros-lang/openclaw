@@ -34,10 +34,11 @@ import {
   getActiveSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
 } from "../secrets/runtime-state.js";
+import { getInspectableActiveTaskRestartBlockers } from "../tasks/task-registry.maintenance.js";
 import {
-  getInspectableActiveTaskRestartBlockers,
   type ActiveTaskRestartBlocker,
-} from "../tasks/task-registry.maintenance.js";
+  formatActiveTaskRestartBlocker,
+} from "../tasks/task-restart-blocker.js";
 import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
 import type { ChannelKind } from "./config-reload-plan.js";
 import { startGatewayConfigReloader, type GatewayReloadPlan } from "./config-reload.js";
@@ -261,17 +262,13 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
     return details;
   };
-  const formatTaskBlocker = (
-    task: ActiveTaskRestartBlocker,
-    opts: { includeTitle?: boolean } = {},
-  ) => {
+  const formatDurableTaskRestartBlocker = (task: ActiveTaskRestartBlocker) => {
     const details = [
       `taskId=${task.taskId}`,
       task.runId ? `runId=${task.runId}` : null,
       `status=${task.status}`,
       `runtime=${task.runtime}`,
       task.label ? `label=${task.label}` : null,
-      opts.includeTitle === false || !task.title ? null : `title=${task.title.slice(0, 80)}`,
     ].filter((value): value is string => Boolean(value));
     return details.join(" ");
   };
@@ -280,7 +277,11 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     if (blockers.length === 0) {
       return null;
     }
-    const shown = blockers.slice(0, 8).map((task) => formatTaskBlocker(task, opts));
+    const formatter =
+      opts.includeTitle === false
+        ? formatDurableTaskRestartBlocker
+        : formatActiveTaskRestartBlocker;
+    const shown = blockers.slice(0, 8).map(formatter);
     const omitted = blockers.length - shown.length;
     return omitted > 0 ? `${shown.join("; ")}; +${omitted} more` : shown.join("; ");
   };

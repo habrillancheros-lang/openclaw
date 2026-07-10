@@ -130,11 +130,22 @@ describe("restart diagnostics", () => {
             sessionKey,
             context: {
               nestedSessionKey: sessionKey,
-              token: "secret-token-value",
+              token: {
+                value: "secret-token-value",
+                nested: ["secret-token-in-array"],
+              },
+              credentials: [
+                {
+                  password: "nested-password-value",
+                },
+              ],
             },
             preflight: {
               requesterSessionKey: sessionKey,
-              authorization: "Bearer secret-token-value",
+              authorization: {
+                scheme: "Bearer",
+                value: "secret-authorization-value",
+              },
             },
           },
         });
@@ -156,10 +167,14 @@ describe("restart diagnostics", () => {
         expect(row.session_key).toMatch(/^<redacted:[a-f0-9]{12}>$/);
         expect(row.audit_json).toContain("<redacted:");
         expect(row.audit_json).toContain('"token":"<redacted>"');
+        expect(row.audit_json).toContain('"credentials":"<redacted>"');
         expect(row.preflight_json).toContain("<redacted:");
         expect(row.preflight_json).toContain('"authorization":"<redacted>"');
         expect(JSON.stringify(row)).not.toContain("1515157916540211291");
         expect(JSON.stringify(row)).not.toContain("secret-token-value");
+        expect(JSON.stringify(row)).not.toContain("secret-token-in-array");
+        expect(JSON.stringify(row)).not.toContain("nested-password-value");
+        expect(JSON.stringify(row)).not.toContain("secret-authorization-value");
       });
     } finally {
       restartTesting.resetSigusr1State();

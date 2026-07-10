@@ -136,24 +136,33 @@ describe("infra runtime", () => {
       await vi.runOnlyPendingTimersAsync();
     });
 
+    it("backs off before an emoji that crosses the restart reason limit", () => {
+      const restart = scheduleGatewaySigusr1Restart({
+        delayMs: 0,
+        reason: "x".repeat(199) + "🧠tail",
+      });
+
+      expect(restart.reason).toBe("x".repeat(199));
+    });
+
     it("tracks external restart policy", () => {
       expect(isGatewaySigusr1RestartExternallyAllowed()).toBe(false);
       setGatewaySigusr1RestartPolicy({ allowExternal: true });
       expect(isGatewaySigusr1RestartExternallyAllowed()).toBe(true);
     });
 
-    it("emits the restart signal before persisting its audit event", () => {
+    it("defers audit persistence until after the restart signal returns", async () => {
       const emitSpy = vi.spyOn(process, "emit");
       const handler = () => {};
       process.on("SIGUSR1", handler);
-      const auditWriter = vi.fn((eventType: string) => {
-        if (eventType === "emit_requested") {
-          expect(emitSpy).toHaveBeenCalledWith("SIGUSR1");
-        }
-      });
+      const auditWriter = vi.fn();
       testing.setRestartAuditWriterOverride(auditWriter);
       try {
         expect(emitGatewayRestart()).toBe(true);
+        expect(emitSpy).toHaveBeenCalledWith("SIGUSR1");
+        expect(auditWriter).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(0);
         expect(auditWriter).toHaveBeenCalledWith("emit_requested");
       } finally {
         process.removeListener("SIGUSR1", handler);
@@ -208,6 +217,7 @@ describe("infra runtime", () => {
         });
 
         await vi.advanceTimersByTimeAsync(1_000);
+        await vi.runOnlyPendingTimersAsync();
 
         const emitEvent = events.find((event) => event.eventType === "emit_requested");
         expect(emitEvent).toEqual(
