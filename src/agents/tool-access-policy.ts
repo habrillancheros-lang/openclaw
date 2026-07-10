@@ -10,9 +10,10 @@ import type { AnyAgentTool } from "./tools/common.js";
 export const TOOL_ACCESS_POLICY_CUSTOM_TYPE = "openclaw.tool-access-policy";
 export const TOOL_ACCESS_DENIED_CODE = "TOOL_ACCESS_DENIED";
 
-export type ToolAccessPolicySenderClass = "owner" | "non_owner" | "unknown";
+export type ToolAccessPolicySenderClass = "owner" | "trusted_internal" | "non_owner" | "unknown";
 export type ToolAccessPolicyReason =
   | "authorized_owner"
+  | "authorized_internal"
   | "ambient_room_event"
   | "non_owner_sender"
   | "unknown_sender";
@@ -38,13 +39,20 @@ export type ToolAccessPolicyCustomMessage = {
 };
 
 const PROTECTED_TOOL_NAMES = [...GATEWAY_OWNER_ONLY_CORE_TOOLS].toSorted();
+const TRUSTED_INTERNAL_TRIGGERS = new Set(["cron", "heartbeat", "memory"]);
 
-function resolveSenderClass(senderIsOwner: boolean | undefined): ToolAccessPolicySenderClass {
-  if (senderIsOwner === true) {
+function resolveSenderClass(params: {
+  senderIsOwner: boolean | undefined;
+  trigger: string | undefined;
+}): ToolAccessPolicySenderClass {
+  if (params.senderIsOwner === true) {
     return "owner";
   }
-  if (senderIsOwner === false) {
+  if (params.senderIsOwner === false) {
     return "non_owner";
+  }
+  if (params.trigger && TRUSTED_INTERNAL_TRIGGERS.has(params.trigger)) {
+    return "trusted_internal";
   }
   return "unknown";
 }
@@ -62,18 +70,22 @@ function resolvePolicyReason(params: {
   if (params.senderClass === "unknown") {
     return "unknown_sender";
   }
-  return "authorized_owner";
+  return params.senderClass === "trusted_internal" ? "authorized_internal" : "authorized_owner";
 }
 
 /** Resolve the authoritative protected-tool policy from trusted turn facts. */
 export function resolveToolAccessPolicy(params: {
   senderIsOwner?: boolean;
   inboundEventKind?: InboundEventKind;
+  trigger?: string;
 }): ToolAccessPolicy {
   const eventKind = params.inboundEventKind ?? "unknown";
-  const senderClass = resolveSenderClass(params.senderIsOwner);
+  const senderClass = resolveSenderClass({
+    senderIsOwner: params.senderIsOwner,
+    trigger: params.trigger,
+  });
   const reason = resolvePolicyReason({ eventKind, senderClass });
-  const denied = reason !== "authorized_owner";
+  const denied = reason !== "authorized_owner" && reason !== "authorized_internal";
   const allowedToolNames = denied ? [] : PROTECTED_TOOL_NAMES;
   const deniedToolNames = denied ? PROTECTED_TOOL_NAMES : [];
   const digestSource = JSON.stringify({

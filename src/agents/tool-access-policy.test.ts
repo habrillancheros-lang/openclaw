@@ -39,6 +39,33 @@ describe("tool access policy", () => {
     ).toBe(ownerAmbient.version);
   });
 
+  it.each(["cron", "heartbeat", "memory"])(
+    "classifies the trusted %s trigger separately from an unknown sender",
+    (trigger) => {
+      const policy = resolveToolAccessPolicy({ trigger });
+
+      expect(policy.senderClass).toBe("trusted_internal");
+      expect(policy.reason).toBe("authorized_internal");
+      expect(policy.allowedToolNames).toEqual(["computer", "cron", "gateway", "nodes"]);
+    },
+  );
+
+  it("does not let an internal trigger override explicit non-owner or room-event policy", () => {
+    const explicitNonOwner = resolveToolAccessPolicy({
+      senderIsOwner: false,
+      trigger: "cron",
+    });
+    const ambientInternal = resolveToolAccessPolicy({
+      inboundEventKind: "room_event",
+      trigger: "heartbeat",
+    });
+
+    expect(explicitNonOwner.reason).toBe("non_owner_sender");
+    expect(explicitNonOwner.deniedToolNames).toEqual(["computer", "cron", "gateway", "nodes"]);
+    expect(ambientInternal.reason).toBe("ambient_room_event");
+    expect(ambientInternal.deniedToolNames).toEqual(["computer", "cron", "gateway", "nodes"]);
+  });
+
   it("serializes a complete deterministic snapshot without private sender data", () => {
     const policy = resolveToolAccessPolicy({
       senderIsOwner: false,

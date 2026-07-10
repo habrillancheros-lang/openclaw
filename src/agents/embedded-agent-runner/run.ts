@@ -2063,6 +2063,7 @@ async function runEmbeddedAgentInternal(
           const toolAccessPolicy = resolveToolAccessPolicy({
             senderIsOwner: params.senderIsOwner,
             inboundEventKind: params.currentInboundEventKind,
+            trigger: params.trigger,
           });
           const toolAccessPolicyRouteKey = JSON.stringify([agentHarness.id, provider, modelId]);
           const toolAccessPolicyPromptState =

@@ -905,6 +905,7 @@ export function createOpenClawCodingTools(options?: {
     resolveToolAccessPolicy({
       senderIsOwner: options?.senderIsOwner,
       inboundEventKind: options?.inboundEventKind,
+      trigger: options?.trigger,
     });
   const pluginToolAllowlist = capabilityProfile.policy.explicitToolAllowlist;
   const pluginToolDenylist = [...capabilityProfile.policy.explicitToolDenylist];
