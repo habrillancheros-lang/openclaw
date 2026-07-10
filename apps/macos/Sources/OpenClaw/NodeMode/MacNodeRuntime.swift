@@ -18,6 +18,12 @@ actor MacNodeRuntime {
     private let refreshCanvasSurfaceUrl: @Sendable () async -> String?
     private let codexThreadCatalogEnabled: @Sendable () -> Bool
     private let codexThreadListRequest: @Sendable (String?) async throws -> String
+    private let execApprovalStoreMutations: ExecApprovalStoreMutations
+    private let shellRunner: @Sendable (
+        _ command: [String],
+        _ cwd: String?,
+        _ env: [String: String]?,
+        _ timeout: Double?) async -> ShellExecutor.ShellResult
     private var cachedMainActorServices: (any MacNodeRuntimeMainActorServices)?
     private var mainSessionKey: String = "main"
     private var eventSender: (@Sendable (String, String?) async -> Void)?
@@ -45,6 +51,14 @@ actor MacNodeRuntime {
         },
         codexThreadListRequest: @escaping @Sendable (String?) async throws -> String = { paramsJSON in
             try await MacNodeCodexThreadCatalog.list(paramsJSON: paramsJSON)
+        },
+        execApprovalStoreMutations: ExecApprovalStoreMutations = .live,
+        shellRunner: @escaping @Sendable (
+            _ command: [String],
+            _ cwd: String?,
+            _ env: [String: String]?,
+            _ timeout: Double?) async -> ShellExecutor.ShellResult = { command, cwd, env, timeout in
+            await ShellExecutor.runDetailed(command: command, cwd: cwd, env: env, timeout: timeout)
         })
     {
         self.makeMainActorServices = makeMainActorServices
@@ -55,6 +69,8 @@ actor MacNodeRuntime {
         self.refreshCanvasSurfaceUrl = refreshCanvasSurfaceUrl
         self.codexThreadCatalogEnabled = codexThreadCatalogEnabled
         self.codexThreadListRequest = codexThreadListRequest
+        self.execApprovalStoreMutations = execApprovalStoreMutations
+        self.shellRunner = shellRunner
     }
 
     func updateMainSessionKey(_ sessionKey: String) {
@@ -668,9 +684,36 @@ actor MacNodeRuntime {
 
     private func handleSystemRun(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
         let params = try Self.decodeParams(OpenClawSystemRunParams.self, from: req.paramsJSON)
+        let approvalSource: ExecApprovalRequestSource?
+        switch params.approvalSource {
+        case nil:
+            approvalSource = nil
+        case "ask-fallback":
+            approvalSource = .askFallback
+        case "auto-review":
+            approvalSource = .autoReview
+        default:
+            return Self.errorResponse(req, code: .invalidRequest, message: "INVALID_REQUEST: approvalSource invalid")
+        }
+        if approvalSource != nil, params.approved != nil || params.approvalDecision != nil {
+            return Self.errorResponse(
+                req,
+                code: .invalidRequest,
+                message: "INVALID_REQUEST: approvalSource cannot be combined with explicit approval")
+        }
         let command = params.command
-        guard !command.isEmpty else {
-            return Self.errorResponse(req, code: .invalidRequest, message: "INVALID_REQUEST: command required")
+        let validatedCommand: ExecHostValidatedRequest
+        switch ExecHostRequestEvaluator.validateCommand(
+            command: command,
+            rawCommand: params.rawCommand)
+        {
+        case let .success(resolved):
+            validatedCommand = resolved
+        case let .failure(error):
+            let message = error.message.hasPrefix("INVALID_REQUEST:")
+                ? error.message
+                : "INVALID_REQUEST: \(error.message)"
+            return Self.errorResponse(req, code: .invalidRequest, message: message)
         }
         let sessionKey = (params.sessionKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? params.sessionKey!.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -696,12 +739,16 @@ actor MacNodeRuntime {
         }
         let evaluation = await ExecApprovalEvaluator.evaluate(
             command: command,
-            rawCommand: params.rawCommand,
+            rawCommand: validatedCommand.evaluationRawCommand,
+            displayCommand: validatedCommand.displayCommand,
             cwd: params.cwd,
             envOverrides: params.env,
             agentId: params.agentId)
+        let security = approvalSource == .askFallback
+            ? ExecSecurity.narrower(evaluation.security, evaluation.askFallback)
+            : evaluation.security
 
-        if evaluation.security == .deny {
+        if security == .deny {
             await self.emitExecEvent(
                 "exec.denied",
                 payload: ExecEventPayload(
@@ -716,31 +763,54 @@ actor MacNodeRuntime {
                 message: "SYSTEM_RUN_DISABLED: security=deny")
         }
 
-        let approval = await self.resolveSystemRunApproval(
-            req: req,
-            params: params,
-            context: ExecRunContext(
-                displayCommand: evaluation.displayCommand,
-                security: evaluation.security,
-                ask: evaluation.ask,
-                agentId: evaluation.agentId,
-                resolution: evaluation.resolution,
-                allowlistMatch: evaluation.allowlistMatch,
-                skillAllow: evaluation.skillAllow,
-                sessionKey: sessionKey,
-                runId: runId))
-        if let response = approval.response {
-            return response
+        if approvalSource == .autoReview, evaluation.ask == .always {
+            await self.emitExecEvent(
+                "exec.denied",
+                payload: ExecEventPayload(
+                    sessionKey: sessionKey,
+                    runId: runId,
+                    host: "node",
+                    command: evaluation.displayCommand,
+                    reason: "ask=always"))
+            return Self.errorResponse(
+                req,
+                code: .unavailable,
+                message: "SYSTEM_RUN_DENIED: auto-review cannot bypass ask=always")
         }
-        let approvedByAsk = approval.approvedByAsk
-        let persistAllowlist = approval.persistAllowlist
-        self.persistAllowlistPatterns(
-            persistAllowlist: persistAllowlist,
-            security: evaluation.security,
-            agentId: evaluation.agentId,
-            allowAlwaysPatterns: evaluation.allowAlwaysPatterns)
 
-        if evaluation.security == .allowlist, !evaluation.allowlistSatisfied, !evaluation.skillAllow, !approvedByAsk {
+        let approvedByAsk: Bool
+        let persistAllowlist: Bool
+        if approvalSource == .askFallback {
+            approvedByAsk = false
+            persistAllowlist = false
+        } else if approvalSource == .autoReview {
+            approvedByAsk = true
+            persistAllowlist = false
+        } else {
+            let approval = await self.resolveSystemRunApproval(
+                req: req,
+                params: params,
+                context: ExecRunContext(
+                    displayCommand: evaluation.displayCommand,
+                    security: evaluation.security,
+                    ask: evaluation.ask,
+                    agentId: evaluation.agentId,
+                    resolution: evaluation.resolution,
+                    allowlistMatch: evaluation.allowlistMatch,
+                    skillAllow: evaluation.skillAllow,
+                    allowAlwaysEligible: evaluation.canPersistAllowAlways,
+                    sessionKey: sessionKey,
+                    runId: runId))
+            if let response = approval.response {
+                return response
+            }
+            approvedByAsk = approval.approvedByAsk
+            persistAllowlist = approval.persistAllowlist
+        }
+        if security == .allowlist,
+           evaluation.authorizationBasis == nil,
+           !approvedByAsk
+        {
             await self.emitExecEvent(
                 "exec.denied",
                 payload: ExecEventPayload(
@@ -755,13 +825,29 @@ actor MacNodeRuntime {
                 message: "SYSTEM_RUN_DENIED: allowlist miss")
         }
 
-        self.recordAllowlistMatches(
-            security: evaluation.security,
-            allowlistSatisfied: evaluation.allowlistSatisfied,
-            agentId: evaluation.agentId,
-            allowlistMatches: evaluation.allowlistMatches,
-            allowlistResolutions: evaluation.allowlistResolutions,
-            displayCommand: evaluation.displayCommand)
+        let reusableAuthorization = security == .allowlist &&
+            !approvedByAsk &&
+            evaluation.authorizationBasis != nil
+        let executionCommand: [String]
+        if reusableAuthorization {
+            guard let boundCommand = evaluation.boundCommand else {
+                await self.emitExecEvent(
+                    "exec.denied",
+                    payload: ExecEventPayload(
+                        sessionKey: sessionKey,
+                        runId: runId,
+                        host: "node",
+                        command: evaluation.displayCommand,
+                        reason: "allowlist-unbound"))
+                return Self.errorResponse(
+                    req,
+                    code: .unavailable,
+                    message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable")
+            }
+            executionCommand = boundCommand
+        } else {
+            executionCommand = command
+        }
 
         if let permissionResponse = await self.validateScreenRecordingIfNeeded(
             req: req,
@@ -773,14 +859,35 @@ actor MacNodeRuntime {
             return permissionResponse
         }
 
-        return try await self.executeSystemRun(
+        let executionCommit = ExecApprovalExecutionCommit.build(
+            context: evaluation,
+            effectiveSecurity: security,
+            approvalSource: approvalSource,
+            explicitlyApproved: approvedByAsk,
+            persistAllowlist: persistAllowlist)
+        let timeoutSec = params.timeoutMs.flatMap { Double($0) / 1000.0 }
+        let cwd = params.cwd
+        let executionEnv = evaluation.env
+        let shellRunner = self.shellRunner
+        if case .failure = self.execApprovalStoreMutations.commitExecution(executionCommit) {
+            return await self.execApprovalMutationFailure(
+                req: req,
+                sessionKey: sessionKey,
+                runId: runId,
+                displayCommand: evaluation.displayCommand)
+        }
+
+        // The locked store commit is the authorization linearization point.
+        // Enqueue execution synchronously next; later revocations govern later commits.
+        let execution = Task.detached {
+            await shellRunner(executionCommand, cwd, executionEnv, timeoutSec)
+        }
+        return try await self.completeSystemRun(
             req: req,
-            params: params,
-            command: command,
-            env: evaluation.env,
             sessionKey: sessionKey,
             runId: runId,
-            displayCommand: evaluation.displayCommand)
+            displayCommand: evaluation.displayCommand,
+            execution: execution)
     }
 
     private func handleSystemWhich(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
@@ -824,6 +931,7 @@ actor MacNodeRuntime {
         var resolution: ExecCommandResolution?
         var allowlistMatch: ExecAllowlistEntry?
         var skillAllow: Bool
+        var allowAlwaysEligible: Bool
         var sessionKey: String
         var runId: String
     }
@@ -873,7 +981,8 @@ actor MacNodeRuntime {
                         resolvedPath: context.resolution?.resolvedPath,
                         sessionKey: context.sessionKey,
                         allowedDecisions: ExecApprovalPromptRequest.allowedDecisions(
-                            forAsk: context.ask.rawValue)))
+                            forAsk: context.ask.rawValue,
+                            allowAlwaysEligible: context.allowAlwaysEligible)))
             }
             guard let decision = promptDecision else {
                 await self.emitExecEvent(
@@ -924,8 +1033,16 @@ actor MacNodeRuntime {
     }
 
     private func handleSystemExecApprovalsGet(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
-        _ = ExecApprovalsStore.ensureFile()
-        let snapshot = ExecApprovalsStore.readSnapshot()
+        let snapshot: ExecApprovalsSnapshot
+        switch ExecApprovalsStore.ensureSnapshotResult() {
+        case let .success(current):
+            snapshot = current
+        case .failure:
+            return Self.errorResponse(
+                req,
+                code: .unavailable,
+                message: "UNAVAILABLE: exec approvals store unavailable; retry")
+        }
         let redacted = ExecApprovalsSnapshot(
             path: snapshot.path,
             exists: snapshot.exists,
@@ -942,51 +1059,36 @@ actor MacNodeRuntime {
         }
 
         let params = try Self.decodeParams(SetParams.self, from: req.paramsJSON)
-        let current = ExecApprovalsStore.ensureFile()
-        let snapshot = ExecApprovalsStore.readSnapshot()
-        if snapshot.exists {
-            if snapshot.hash.isEmpty {
-                return Self.errorResponse(
-                    req,
-                    code: .invalidRequest,
-                    message: "INVALID_REQUEST: exec approvals base hash unavailable; reload and retry")
-            }
-            let baseHash = params.baseHash?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if baseHash.isEmpty {
-                return Self.errorResponse(
-                    req,
-                    code: .invalidRequest,
-                    message: "INVALID_REQUEST: exec approvals base hash required; reload and retry")
-            }
-            if baseHash != snapshot.hash {
-                return Self.errorResponse(
-                    req,
-                    code: .invalidRequest,
-                    message: "INVALID_REQUEST: exec approvals changed; reload and retry")
-            }
+        switch ExecApprovalsStore.saveFile(params.file, ifBaseHash: params.baseHash) {
+        case let .saved(snapshot):
+            let redacted = ExecApprovalsSnapshot(
+                path: snapshot.path,
+                exists: snapshot.exists,
+                hash: snapshot.hash,
+                file: ExecApprovalsStore.redactForSnapshot(snapshot.file))
+            let payload = try Self.encodePayload(redacted)
+            return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
+        case .baseHashUnavailable:
+            return Self.errorResponse(
+                req,
+                code: .invalidRequest,
+                message: "INVALID_REQUEST: exec approvals base hash unavailable; reload and retry")
+        case .baseHashRequired:
+            return Self.errorResponse(
+                req,
+                code: .invalidRequest,
+                message: "INVALID_REQUEST: exec approvals base hash required; reload and retry")
+        case .conflict:
+            return Self.errorResponse(
+                req,
+                code: .invalidRequest,
+                message: "INVALID_REQUEST: exec approvals changed; reload and retry")
+        case .unavailable:
+            return Self.errorResponse(
+                req,
+                code: .unavailable,
+                message: "UNAVAILABLE: exec approvals update lock unavailable; retry")
         }
-
-        var normalized = ExecApprovalsStore.normalizeIncoming(params.file)
-        let socketPath = normalized.socket?.path?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = normalized.socket?.token?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedPath = (socketPath?.isEmpty == false)
-            ? socketPath!
-            : current.socket?.path?.trimmingCharacters(in: .whitespacesAndNewlines) ??
-            ExecApprovalsStore.socketPath()
-        let resolvedToken = (token?.isEmpty == false)
-            ? token!
-            : current.socket?.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        normalized.socket = ExecApprovalsSocketConfig(path: resolvedPath, token: resolvedToken)
-
-        ExecApprovalsStore.saveFile(normalized)
-        let nextSnapshot = ExecApprovalsStore.readSnapshot()
-        let redacted = ExecApprovalsSnapshot(
-            path: nextSnapshot.path,
-            exists: nextSnapshot.exists,
-            hash: nextSnapshot.hash,
-            file: ExecApprovalsStore.redactForSnapshot(nextSnapshot.file))
-        let payload = try Self.encodePayload(redacted)
-        return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
     }
 
     private func emitExecEvent(_ event: String, payload: ExecEventPayload) async {
@@ -1040,40 +1142,24 @@ actor MacNodeRuntime {
 }
 
 extension MacNodeRuntime {
-    private func persistAllowlistPatterns(
-        persistAllowlist: Bool,
-        security: ExecSecurity,
-        agentId: String?,
-        allowAlwaysPatterns: [String])
+    private func execApprovalMutationFailure(
+        req: BridgeInvokeRequest,
+        sessionKey: String,
+        runId: String,
+        displayCommand: String) async -> BridgeInvokeResponse
     {
-        guard persistAllowlist, security == .allowlist else { return }
-        var seenPatterns = Set<String>()
-        for pattern in allowAlwaysPatterns where seenPatterns.insert(pattern).inserted {
-            ExecApprovalsStore.addAllowlistEntry(agentId: agentId, pattern: pattern)
-        }
-    }
-
-    private func recordAllowlistMatches(
-        security: ExecSecurity,
-        allowlistSatisfied: Bool,
-        agentId: String?,
-        allowlistMatches: [ExecAllowlistEntry],
-        allowlistResolutions: [ExecCommandResolution],
-        displayCommand: String)
-    {
-        guard security == .allowlist, allowlistSatisfied else { return }
-        var seenPatterns = Set<String>()
-        for (idx, match) in allowlistMatches.enumerated() {
-            if !seenPatterns.insert(match.pattern).inserted {
-                continue
-            }
-            let resolvedPath = idx < allowlistResolutions.count ? allowlistResolutions[idx].resolvedPath : nil
-            ExecApprovalsStore.recordAllowlistUse(
-                agentId: agentId,
-                pattern: match.pattern,
+        await self.emitExecEvent(
+            "exec.denied",
+            payload: ExecEventPayload(
+                sessionKey: sessionKey,
+                runId: runId,
+                host: "node",
                 command: displayCommand,
-                resolvedPath: resolvedPath)
-        }
+                reason: "approval-store-unavailable"))
+        return Self.errorResponse(
+            req,
+            code: .unavailable,
+            message: "SYSTEM_RUN_DENIED: exec approvals update unavailable")
     }
 
     private func validateScreenRecordingIfNeeded(
@@ -1103,16 +1189,13 @@ extension MacNodeRuntime {
             message: "PERMISSION_MISSING: screenRecording")
     }
 
-    private func executeSystemRun(
+    private func completeSystemRun(
         req: BridgeInvokeRequest,
-        params: OpenClawSystemRunParams,
-        command: [String],
-        env: [String: String],
         sessionKey: String,
         runId: String,
-        displayCommand: String) async throws -> BridgeInvokeResponse
+        displayCommand: String,
+        execution: Task<ShellExecutor.ShellResult, Never>) async throws -> BridgeInvokeResponse
     {
-        let timeoutSec = params.timeoutMs.flatMap { Double($0) / 1000.0 }
         await self.emitExecEvent(
             "exec.started",
             payload: ExecEventPayload(
@@ -1120,11 +1203,7 @@ extension MacNodeRuntime {
                 runId: runId,
                 host: "node",
                 command: displayCommand))
-        let result = await ShellExecutor.runDetailed(
-            command: command,
-            cwd: params.cwd,
-            env: env,
-            timeout: timeoutSec)
+        let result = await execution.value
         let combined = [result.stdout, result.stderr, result.errorMessage]
             .compactMap(\.self)
             .filter { !$0.isEmpty }
