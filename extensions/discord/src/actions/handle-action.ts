@@ -110,13 +110,18 @@ export async function handleDiscordMessageAction(
       Boolean(rawComponents) &&
       (typeof rawComponents === "function" || typeof rawComponents === "object");
     const components = hasComponents ? rawComponents : undefined;
-    // Support media, path, and filePath for media URL
+    // Support mediaUrls array alongside legacy media/path/filePath (#24196)
+    const mediaUrlsArg = Array.isArray(params.media)
+      ? (params.media as string[])
+      : undefined;
+    const mediaUrls = readStringArrayParam(params, "mediaUrls") ?? mediaUrlsArg;
     const mediaUrl =
+      mediaUrls?.[0] ??
       readStringParam(params, "media", { trim: false }) ??
       readStringParam(params, "path", { trim: false }) ??
       readStringParam(params, "filePath", { trim: false });
     const content = readStringParam(params, "message", {
-      required: !asVoice && !hasComponents && !mediaUrl,
+      required: !asVoice && !hasComponents && !mediaUrl && !mediaUrls?.length,
       allowEmpty: true,
     });
     const filename = readStringParam(params, "filename");
@@ -135,7 +140,8 @@ export async function handleDiscordMessageAction(
         to,
         content: content ?? "",
         ...(threadName ? { threadName } : {}),
-        mediaUrl: mediaUrl ?? undefined,
+        mediaUrl: mediaUrls ? undefined : (mediaUrl ?? undefined),
+        mediaUrls: mediaUrls ?? undefined,
         filename: filename ?? undefined,
         replyTo: replyTo ?? undefined,
         components,
