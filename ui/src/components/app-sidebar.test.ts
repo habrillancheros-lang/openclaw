@@ -459,6 +459,34 @@ describe("AppSidebar session scope", () => {
     expect(sessions.list).toHaveBeenNthCalledWith(3, {});
   });
 
+  it("queues a forced refresh when a session is created during an unscoped request", async () => {
+    const client = {} as GatewayBrowserClient;
+    const gateway = createGateway(client);
+    const sessions = createSessionsHarness("main", ["agent:main:main"]);
+    const initial = deferredResult();
+    const createdRefresh = deferredResult();
+    sessions.list
+      .mockImplementationOnce(() => initial.promise)
+      .mockImplementationOnce(() => createdRefresh.promise);
+    const { sidebar } = await mountSidebar(gateway, sessions.sessions);
+    sidebar.connected = true;
+    await sidebar.updateComplete;
+
+    sidebar.querySelector<HTMLButtonElement>(".sidebar-recent-sessions__scope")?.click();
+    await vi.waitFor(() => expect(sessions.list).toHaveBeenCalledTimes(1));
+
+    sessions.publishCreated("agent:work:subagent:new-child");
+    initial.resolve(allAgentsResult("agent:work:subagent:first"));
+    await vi.waitFor(() => expect(sessions.list).toHaveBeenCalledTimes(2));
+
+    createdRefresh.resolve(allAgentsResult("agent:work:subagent:new-child"));
+    await vi.waitFor(() => {
+      expect(
+        sidebar.querySelector('[data-session-key="agent:work:subagent:new-child"]'),
+      ).not.toBeNull();
+    });
+  });
+
   it("keeps canonical visibility while loading and ignores stale unscoped requests", async () => {
     const client = {} as GatewayBrowserClient;
     const gateway = createGateway(client);

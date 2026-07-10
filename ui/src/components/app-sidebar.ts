@@ -222,6 +222,7 @@ class AppSidebar extends OpenClawLightDomContentsElement {
   private allAgentsRequestRevision: number | null = null;
   private allAgentsRefreshRevision = -1;
   private allAgentsRefreshQueued = false;
+  private allAgentsForceRefreshQueued = false;
   private gatewaySource: ApplicationContext<RouteId>["gateway"] | null = null;
   private gatewayClient: GatewayBrowserClient | null = null;
   private gatewayConnected: boolean | null = null;
@@ -358,6 +359,7 @@ class AppSidebar extends OpenClawLightDomContentsElement {
     this.allAgentsRequestRevision = null;
     this.allAgentsRefreshRevision = -1;
     this.allAgentsRefreshQueued = false;
+    this.allAgentsForceRefreshQueued = false;
     this.sessionsAllAgents = false;
     this.allAgentsResult = null;
     this.allAgentsLoading = false;
@@ -1730,6 +1732,8 @@ class AppSidebar extends OpenClawLightDomContentsElement {
       return;
     }
     if (this.allAgentsRequestRevision !== null) {
+      this.allAgentsRefreshQueued = true;
+      this.allAgentsForceRefreshQueued = true;
       return;
     }
     this.loadAllAgentsSessions(sessions, {
@@ -1801,8 +1805,10 @@ class AppSidebar extends OpenClawLightDomContentsElement {
           this.allAgentsRefreshQueued ||
           sessions.canonicalListRevision > this.allAgentsRefreshRevision
         ) {
+          const force = this.allAgentsForceRefreshQueued;
           this.allAgentsRefreshQueued = false;
-          this.loadAllAgentsSessions(sessions);
+          this.allAgentsForceRefreshQueued = false;
+          this.loadAllAgentsSessions(sessions, { force });
           return;
         }
         this.allAgentsLoading = false;
