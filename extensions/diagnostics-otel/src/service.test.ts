@@ -2769,7 +2769,7 @@ describe("diagnostics-otel service", () => {
     expect(Object.hasOwn(modelOptions?.attributes ?? {}, "openclaw.runId")).toBe(false);
     expect(Object.hasOwn(modelOptions?.attributes ?? {}, "openclaw.sessionKey")).toBe(false);
     expect(modelOptions?.startTime).toBeTypeOf("number");
-    expect(Object.hasOwn(modelOptions ?? {}, "kind")).toBe(false);
+    expect(modelOptions?.kind).toBe(2);
     expect(modelCall?.[2]).toBeUndefined();
 
     const harnessCall = startedSpanCall("openclaw.harness.run");
@@ -2806,6 +2806,7 @@ describe("diagnostics-otel service", () => {
     expect(Object.hasOwn(toolOptions?.attributes ?? {}, "openclaw.runId")).toBe(false);
     expect(Object.hasOwn(toolOptions?.attributes ?? {}, "openclaw.sessionKey")).toBe(false);
     expect(toolOptions?.startTime).toBeTypeOf("number");
+    expect(toolOptions?.kind).toBe(2);
     expect(toolCall?.[2]).toBeUndefined();
 
     const modelCallDuration = lastHistogramRecord("openclaw.model_call.duration_ms");
@@ -2950,6 +2951,29 @@ describe("diagnostics-otel service", () => {
       expect.anything(),
     );
 
+    await service.stop?.(ctx);
+  });
+
+  test("blocked tool execution span omits CLIENT kind — no outgoing request was made", async () => {
+    const service = createDiagnosticsOtelService();
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { traces: true, metrics: true });
+    await service.start(ctx);
+
+    emitTrustedDiagnosticEvent({
+      type: "tool.execution.blocked",
+      runId: "run-1",
+      toolName: "browser",
+      toolSource: "mcp",
+      toolOwner: "browser-tools",
+      deniedReason: "tools.deny",
+      reason: "matched browser",
+      paramsSummary: { kind: "object" },
+    });
+    await flushDiagnosticEvents();
+
+    const blockedOptions = startedSpanOptions("openclaw.tool.execution");
+    expect(blockedOptions).toBeDefined();
+    expect(Object.hasOwn(blockedOptions ?? {}, "kind")).toBe(false);
     await service.stop?.(ctx);
   });
 
@@ -4865,6 +4889,7 @@ describe("diagnostics-otel service", () => {
     expect(toolOptions?.attributes?.["gen_ai.tool.call.id"]).toBe("tool-1");
     expect(toolOptions?.attributes?.["gen_ai.operation.name"]).toBe("execute_tool");
     expect(toolOptions?.startTime).toBeTypeOf("number");
+    expect(toolOptions?.kind).toBe(2);
     await service.stop?.(ctx);
   });
 
