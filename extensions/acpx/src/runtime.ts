@@ -27,6 +27,7 @@ import {
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { AcpRuntimeError, type AcpRuntime, type AcpRuntimeErrorCode } from "../runtime-api.js";
 import { splitCommandParts } from "./command-line.js";
 import {
@@ -126,6 +127,11 @@ function isGenericInternalAcpError(error: unknown): boolean {
   return isGenericInternalAcpErrorMessage(error.message);
 }
 
+/** Truncates Codex wrapper error text to a UTF-16-safe tail, exposed for testing. */
+export function tailCodexWrapperError(text: string): string {
+  return sliceUtf16Safe(text, -CODEX_WRAPPER_ERROR_TAIL_MAX_CHARS);
+}
+
 async function readCodexWrapperStderrTail(params: {
   wrapperRoot: string | undefined;
   leaseId: string | undefined;
@@ -138,9 +144,7 @@ async function readCodexWrapperStderrTail(params: {
       path.join(params.wrapperRoot, codexWrapperStderrLogFileName(params.leaseId)),
       "utf8",
     );
-    return compactDiagnosticText(
-      redactSensitiveText(text.slice(-CODEX_WRAPPER_ERROR_TAIL_MAX_CHARS)),
-    );
+    return compactDiagnosticText(redactSensitiveText(tailCodexWrapperError(text)));
   } catch {
     return "";
   }

@@ -11,7 +11,7 @@ import {
   type AcpRuntimeTurn,
 } from "../runtime-api.js";
 import { OPENCLAW_ACPX_LEASE_ID_ARG, OPENCLAW_GATEWAY_INSTANCE_ID_ARG } from "./process-lease.js";
-import { AcpxRuntime, testing, type AcpSessionStore } from "./runtime.js";
+import { AcpxRuntime, tailCodexWrapperError, testing, type AcpSessionStore } from "./runtime.js";
 
 type TestSessionStore = {
   load(sessionId: string): Promise<Record<string, unknown> | undefined>;
@@ -2216,5 +2216,30 @@ describe("AcpxRuntime fresh reset wrapper", () => {
     expect(runtime.isHealthy()).toBe(true);
     expect(bridgeProbe).toHaveBeenCalledOnce();
     expect(defaultProbe).not.toHaveBeenCalled();
+  });
+});
+
+describe("tailCodexWrapperError", () => {
+  it("keeps text when shorter than the tail cap", () => {
+    expect(tailCodexWrapperError("short")).toBe("short");
+  });
+
+  it("keeps only the tail when text exceeds the cap", () => {
+    const input = "x".repeat(7_000);
+    const result = tailCodexWrapperError(input);
+    expect(result.length).toBeLessThanOrEqual(6_000);
+  });
+
+  it("does not split a surrogate pair at the tail leading boundary", () => {
+    // emoji at text start: '🚀'(2) + 5999 'x's = 6001 chars.
+    // On main, text.slice(-6000) starts at position 1 (the low surrogate),
+    // producing an orphan \ude80 at the output start.
+    const input = `🚀${"x".repeat(5_999)}`;
+    const result = tailCodexWrapperError(input);
+    // Verify no orphan surrogate — first char must not be a low surrogate
+    const firstCode = result.codePointAt(0);
+    const isLowSurrogate = firstCode != null && firstCode >= 0xdc00 && firstCode <= 0xdfff;
+    expect(isLowSurrogate).toBe(false);
+    expect(firstCode).toBe(0x78); // 'x' — emoji cleanly dropped
   });
 });
