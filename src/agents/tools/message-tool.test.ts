@@ -306,6 +306,10 @@ function getToolProperties(tool: ReturnType<CreateMessageTool>) {
   return (tool.parameters as { properties?: Record<string, unknown> }).properties ?? {};
 }
 
+function getToolRequired(tool: ReturnType<CreateMessageTool>) {
+  return (tool.parameters as { required?: string[] }).required ?? [];
+}
+
 function getActionEnum(properties: Record<string, unknown>) {
   return (properties.action as { enum?: string[] } | undefined)?.enum ?? [];
 }
@@ -1656,6 +1660,53 @@ describe("message tool explicit target guard", () => {
     const call = firstRunMessageActionInput();
     expect(call?.params?.target).toBe("channel:C999");
   });
+
+  it("requires an explicit target for list-reply when configured", async () => {
+    const tool = createMessageTool({
+      runMessageAction: mocks.runMessageAction as never,
+      requireExplicitTarget: true,
+      currentChannelProvider: "whatsapp",
+      currentChannelId: "+15551234567",
+    });
+
+    await expect(
+      tool.execute("1", {
+        action: "list-reply",
+        selectedRowId: "slot-morning",
+        title: "Morning slot",
+      }),
+    ).rejects.toThrow(/Explicit message target required/i);
+
+    expect(mocks.runMessageAction).not.toHaveBeenCalled();
+  });
+
+  it("accepts the chatJid alias as an explicit list-reply target", async () => {
+    mocks.runMessageAction.mockResolvedValueOnce({
+      kind: "action",
+      channel: "whatsapp",
+      action: "list-reply",
+      handledBy: "dry-run",
+      payload: { ok: true, dryRun: true, channel: "whatsapp", action: "list-reply" },
+      dryRun: true,
+    });
+
+    const tool = createMessageTool({
+      runMessageAction: mocks.runMessageAction as never,
+      requireExplicitTarget: true,
+      currentChannelProvider: "whatsapp",
+      currentChannelId: "+15551234567",
+    });
+
+    await tool.execute("1", {
+      action: "list-reply",
+      chatJid: "15559998888@s.whatsapp.net",
+      selectedRowId: "slot-morning",
+      title: "Morning slot",
+    });
+
+    const call = firstRunMessageActionInput();
+    expect(call?.params?.chatJid).toBe("15559998888@s.whatsapp.net");
+  });
 });
 
 describe("message tool loop detection action runner proof", () => {
@@ -2066,6 +2117,38 @@ describe("message tool schema scoping", () => {
     expect(properties).not.toHaveProperty("messageId");
     expect(tool.description).toContain("Supports actions: send.");
     expect(tool.description).not.toContain("react");
+  });
+
+  it("does not require scoped action fields for every message action", () => {
+    const plugin = createChannelPlugin({
+      id: "whatsapp",
+      label: "WhatsApp",
+      docsPath: "/channels/whatsapp",
+      blurb: "WhatsApp test plugin.",
+      actions: ["send", "list-reply"],
+      toolSchema: {
+        actions: ["list-reply"],
+        properties: {
+          selectedRowId: Type.Optional(Type.String()),
+          title: Type.Optional(Type.String()),
+        },
+      },
+    });
+
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "whatsapp", source: "test", plugin }]));
+
+    const tool = createMessageTool({
+      config: {} as never,
+      currentChannelProvider: "whatsapp",
+    });
+    const properties = getToolProperties(tool);
+    const required = getToolRequired(tool);
+
+    expect(getActionEnum(properties)).toEqual(["send", "list-reply"]);
+    expect(properties).toHaveProperty("selectedRowId");
+    expect(properties).toHaveProperty("title");
+    expect(required).not.toContain("selectedRowId");
+    expect(required).not.toContain("title");
   });
 
   it("uses discovery account scope for other configured channel actions", () => {
