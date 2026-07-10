@@ -37,10 +37,14 @@ type ScoredNodeMatch = {
 
 /** Normalizes human node names into stable lookup keys for fuzzy CLI/API matching. */
 export function normalizeNodeKey(value: string) {
-  return normalizeLowercaseStringOrEmpty(value)
-    .replace(/[^a-z0-9]+/g, "-")
+  return normalizeLowercaseStringOrEmpty(value.normalize("NFC"))
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-+/, "")
     .replace(/-+$/, "");
+}
+
+function normalizeCompactNodeKey(value: string) {
+  return normalizeNodeKey(value).replace(/-/g, "");
 }
 
 function listKnownNodes(nodes: NodeMatchCandidate[]): string {
@@ -99,8 +103,12 @@ function resolveMatchScore(
     return 3_000;
   }
   const name = typeof node.displayName === "string" ? node.displayName : "";
-  if (name && normalizeNodeKey(name) === queryNormalized) {
+  const nameNormalized = name ? normalizeNodeKey(name) : "";
+  if (nameNormalized && nameNormalized === queryNormalized) {
     return 2_000;
+  }
+  if (nameNormalized && normalizeCompactNodeKey(name) === normalizeCompactNodeKey(query)) {
+    return 1_900;
   }
   if (query.length >= 6 && node.nodeId.startsWith(query)) {
     return 1_000;

@@ -6,6 +6,8 @@ describe("shared/node-match", () => {
   it("normalizes node keys by lowercasing and collapsing separators", () => {
     expect(normalizeNodeKey(" Mac Studio! ")).toBe("mac-studio");
     expect(normalizeNodeKey("---PI__Node---")).toBe("pi-node");
+    expect(normalizeNodeKey("工作站 01")).toBe("工作站-01");
+    expect(normalizeNodeKey("Cafe\u0301 01")).toBe("café-01");
     expect(normalizeNodeKey("###")).toBe("");
   });
 
@@ -128,5 +130,31 @@ describe("shared/node-match", () => {
         "nope",
       ),
     ).toThrow(/unknown node: nope.*known: 100.0.0.1, pi-456/);
+  });
+
+  it("matches Unicode names without letting punctuation select them", () => {
+    const nodes = [
+      { nodeId: "cn-desktop", displayName: "工作站" },
+      { nodeId: "cn-laptop", displayName: "笔记本" },
+    ];
+    expect(resolveNodeIdFromCandidates(nodes, "工作站")).toBe("cn-desktop");
+    expect(() => resolveNodeIdFromCandidates(nodes, "###")).toThrow(/unknown node: ###/);
+  });
+
+  it("keeps compact display-name selectors below exact name matches", () => {
+    const nodes = [
+      { nodeId: "mac-compact", displayName: "Mac Studio" },
+      { nodeId: "mac-exact", displayName: "MacStudio" },
+      { nodeId: "cafe-compact", displayName: "Cafe\u0301 01" },
+      { nodeId: "cafe-exact", displayName: "Cafe\u030101" },
+    ];
+    expect(resolveNodeIdFromCandidates(nodes, "MacStudio")).toBe("mac-exact");
+    expect(resolveNodeIdFromCandidates([nodes[0]!, nodes[2]!], "MacStudio")).toBe(
+      "mac-compact",
+    );
+    expect(resolveNodeIdFromCandidates([nodes[2]!, nodes[3]!], "Café01")).toBe(
+      "cafe-exact",
+    );
+    expect(resolveNodeIdFromCandidates([nodes[2]!], "Café01")).toBe("cafe-compact");
   });
 });
