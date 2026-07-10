@@ -165,6 +165,12 @@ async function handleProxyRequest(
     if (isRequestBodyLimitError(error)) {
       res.writeHead(error.statusCode);
       res.end(requestBodyErrorToText(error.code));
+      // Stop ingesting the request body now that the error response has been
+      // flushed. destroyOnError was disabled so the shared socket stayed open
+      // for the response; the request stream is no longer needed.
+      if (!req.destroyed) {
+        req.destroy();
+      }
       return;
     }
     if (res.headersSent) {
@@ -243,6 +249,11 @@ async function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
     encoding: "latin1",
     maxBytes: PROXY_MAX_REQUEST_BODY_BYTES,
     timeoutMs: PROXY_REQUEST_BODY_TIMEOUT_MS,
+    // Keep the socket alive so the proxy can deliver a proper HTTP error
+    // response (413/408) before tearing down the connection. The catch
+    // block below destroys the request after writing the response to stop
+    // further data ingestion.
+    destroyOnError: false,
   });
   return body.length > 0 ? Buffer.from(body, "latin1") : undefined;
 }

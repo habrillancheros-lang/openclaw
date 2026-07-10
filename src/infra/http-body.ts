@@ -85,6 +85,15 @@ export type ReadRequestBodyOptions = {
   maxBytes: number;
   timeoutMs?: number;
   encoding?: BufferEncoding;
+  /**
+   * When `true` (the default), the request socket is destroyed immediately
+   * when a limit is hit, and the shared TCP connection is torn down before
+   * the caller can send a proper HTTP error response. Set to `false` when
+   * you need to keep the socket alive long enough to write a status line
+   * and body before terminating ingestion — the caller MUST then destroy or
+   * consume the request after responding.
+   */
+  destroyOnError?: boolean;
 };
 
 type RequestBodyLimitValues = {
@@ -351,10 +360,11 @@ export async function readRequestBodyWithLimit(
   const { maxBytes, timeoutMs } = resolveRequestBodyLimitValues(options);
   const encoding = options.encoding ?? "utf-8";
 
+  const destroyOnError = options.destroyOnError !== false;
   const declaredLength = parseContentLengthHeader(req);
   if (declaredLength !== null && declaredLength > maxBytes) {
     const error = new RequestBodyLimitError({ code: "PAYLOAD_TOO_LARGE" });
-    if (!req.destroyed) {
+    if (destroyOnError && !req.destroyed) {
       // Limit violations are expected user input; destroying with an Error causes
       // an async 'error' event which can crash the process if no listener remains.
       req.destroy();
@@ -391,7 +401,7 @@ export async function readRequestBodyWithLimit(
 
     const timer = setNodeTimeout(() => {
       const error = new RequestBodyLimitError({ code: "REQUEST_BODY_TIMEOUT" });
-      if (!req.destroyed) {
+      if (destroyOnError && !req.destroyed) {
         req.destroy();
       }
       fail(error);
@@ -405,7 +415,7 @@ export async function readRequestBodyWithLimit(
       totalBytes = progress.totalBytes;
       if (progress.exceeded) {
         const error = new RequestBodyLimitError({ code: "PAYLOAD_TOO_LARGE" });
-        if (!req.destroyed) {
+        if (destroyOnError && !req.destroyed) {
           req.destroy();
         }
         fail(error);
