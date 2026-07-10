@@ -10,12 +10,17 @@ import {
   type JsonValue,
 } from "./protocol.js";
 
+// Structural markers Codex wraps around an interrupted-turn guidance message.
+// These `<turn_aborted>` tags are the stable signal we key on. We deliberately
+// do NOT match the guidance sentence body: upstream declares that prose as
+// `pub(crate) const INTERRUPTED_GUIDANCE` / `INTERRUPTED_DEVELOPER_GUIDANCE` in
+// codex-rs/core/src/context/turn_aborted.rs (verified against @openai/codex
+// 0.142.4, see version.ts). `pub(crate)` means crate-internal, not protocol
+// surface, so any upstream reword would silently break a strict-equality check.
+// The `<turn_aborted>` tags in the same file are the coarser, more durable
+// signal; the current prompt echo guard below prevents false positives.
 const CODEX_TURN_ABORT_MARKER_START = "<turn_aborted>";
 const CODEX_TURN_ABORT_MARKER_END = "</turn_aborted>";
-const CODEX_INTERRUPTED_USER_GUIDANCE =
-  "The user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed.";
-const CODEX_INTERRUPTED_DEVELOPER_GUIDANCE =
-  "The previous turn was interrupted on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed.";
 
 /** Builds compact activity metadata for watchdog and diagnostic updates. */
 export function describeNotificationActivity(
@@ -357,23 +362,26 @@ export function isCodexTurnAbortMarkerNotification(
   if (role === "user" && currentPromptTexts.includes(text)) {
     return false;
   }
-  const markerBody = readCodexTurnAbortMarkerBody(text);
-  return (
-    markerBody === CODEX_INTERRUPTED_USER_GUIDANCE ||
-    markerBody === CODEX_INTERRUPTED_DEVELOPER_GUIDANCE
-  );
+  // Key solely on the structural `<turn_aborted>` markers. The wrapped guidance
+  // body is crate-internal prose upstream can reword at any release, so matching
+  // it exactly would silently break abort recognition (see marker comment above).
+  return hasCodexTurnAbortMarker(text);
 }
 
-function readCodexTurnAbortMarkerBody(text: string): string | undefined {
+function hasCodexTurnAbortMarker(text: string): boolean {
   if (
     !text.startsWith(CODEX_TURN_ABORT_MARKER_START) ||
     !text.endsWith(CODEX_TURN_ABORT_MARKER_END)
   ) {
-    return undefined;
+    return false;
   }
-  return text
+  // Require a non-empty body between the markers. Slice the tags off and trim so
+  // a whitespace-only body (e.g. `<turn_aborted>\n \n</turn_aborted>`) is not
+  // treated as an abort marker.
+  const body = text
     .slice(CODEX_TURN_ABORT_MARKER_START.length, -CODEX_TURN_ABORT_MARKER_END.length)
     .trim();
+  return body.length > 0;
 }
 
 function extractRawResponseItemText(item: JsonObject): string {
