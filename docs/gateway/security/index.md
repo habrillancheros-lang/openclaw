@@ -371,6 +371,7 @@ Build a read-only profile by combining `agents.defaults.sandbox.workspaceAccess:
 
 - `tools.exec.applyPatch.workspaceOnly: true` (default): keeps `apply_patch` from writing/deleting outside the workspace directory even with sandboxing off. Set `false` only if you intentionally want `apply_patch` to touch files outside the workspace.
 - `tools.fs.workspaceOnly: true` (optional): restricts `read`/`write`/`edit`/`apply_patch` paths and native prompt image auto-load paths to the workspace directory.
+- `tools.fs.workspaceAliases`: optional exact aliases when `tools.fs.workspaceOnly=true`. Each entry maps a relative workspace `path` to an absolute host `target`; file tools must still use the workspace path, and direct target paths remain outside scope.
 - Keep filesystem roots narrow - avoid broad roots like your home directory for agent/sandbox workspaces, which can expose sensitive local files (for example state/config under `~/.openclaw`) to filesystem tools.
 
 ## Per-agent access profiles (multi-agent)
