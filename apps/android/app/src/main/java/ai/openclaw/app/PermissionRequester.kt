@@ -8,13 +8,12 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -31,31 +30,26 @@ import kotlin.coroutines.resume
  */
 class PermissionRequester internal constructor(
   private val activity: ComponentActivity,
-  launcherFactory: ((Map<String, Boolean>) -> Unit) -> ActivityResultLauncher<Array<String>>,
+  private val permissionRequestLauncher: (Array<String>, Int) -> Unit,
 ) {
   private data class PendingPermissionRequest(
+    val requestCode: Int,
+    val permissions: List<String>,
     val deferred: CompletableDeferred<Map<String, Boolean>>,
-    var timedOut: Boolean = false,
-  )
-
-  private class PermissionRequestSlot(
-    val launcher: ActivityResultLauncher<Array<String>>,
-    var request: PendingPermissionRequest? = null,
   )
 
   constructor(activity: ComponentActivity) : this(
     activity = activity,
-    launcherFactory = { callback ->
-      activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions(), callback)
+    permissionRequestLauncher = { permissions, requestCode ->
+      ActivityCompat.requestPermissions(activity, permissions, requestCode)
     },
   )
 
   private val mutex = Mutex()
-  private val requestSlotsLock = Any()
+  private val permissionRequestsLock = Any()
   private val mainHandler = Handler(Looper.getMainLooper())
-
-  // ActivityResult launchers cannot be registered after start; pre-register a small pool for nested UI flows.
-  private val launchers = List(4) { createPermissionRequestSlot(launcherFactory) }
+  private val pendingPermissionRequests = mutableMapOf<Int, PendingPermissionRequest>()
+  private var nextPermissionRequestCode = FIRST_PERMISSION_REQUEST_CODE
 
   /**
    * Request missing Android runtime permissions and return the final grant state for every requested permission.
@@ -86,14 +80,13 @@ class PermissionRequester internal constructor(
         }
 
         val deferred = CompletableDeferred<Map<String, Boolean>>()
-        val request = PendingPermissionRequest(deferred)
-        val slot = reservePermissionRequestSlot(request)
+        val request = reservePermissionRequest(missing, deferred)
         try {
           withContext(Dispatchers.Main) {
-            slot.launcher.launch(missing.toTypedArray())
+            permissionRequestLauncher(missing.toTypedArray(), request.requestCode)
           }
         } catch (err: Throwable) {
-          clearPermissionRequestSlot(slot, request)
+          clearPermissionRequest(request)
           throw err
         }
 
@@ -101,8 +94,12 @@ class PermissionRequester internal constructor(
           try {
             withTimeout(timeoutMs) { deferred.await() }
           } catch (err: TimeoutCancellationException) {
-            // Late ActivityResult callbacks are ignored by completePermissionRequest.
-            request.timedOut = true
+            // Permission callbacks carry requestCode, so late results for this timed-out
+            // request are ignored instead of completing a later request.
+            clearPermissionRequest(request)
+            throw err
+          } catch (err: CancellationException) {
+            clearPermissionRequest(request)
             throw err
           }
 
@@ -127,46 +124,51 @@ class PermissionRequester internal constructor(
     }
   }
 
-  private fun createPermissionRequestSlot(
-    launcherFactory: ((Map<String, Boolean>) -> Unit) -> ActivityResultLauncher<Array<String>>,
-  ): PermissionRequestSlot {
-    var slot: PermissionRequestSlot? = null
-    val launcher = launcherFactory { result -> completePermissionRequest(checkNotNull(slot), result) }
-    val created = PermissionRequestSlot(launcher)
-    slot = created
-    return created
+  fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<String>,
+    grantResults: IntArray,
+  ): Boolean {
+    val request =
+      synchronized(permissionRequestsLock) {
+        pendingPermissionRequests.remove(requestCode)
+      } ?: return false
+    val grants =
+      permissions
+        .mapIndexed { index, permission ->
+          permission to (grantResults.getOrNull(index) == PackageManager.PERMISSION_GRANTED)
+        }.toMap()
+    request.deferred.complete(request.permissions.associateWith { permission -> grants[permission] == true })
+    return true
   }
 
-  private fun reservePermissionRequestSlot(request: PendingPermissionRequest): PermissionRequestSlot =
-    synchronized(requestSlotsLock) {
-      // The outer mutex serializes normal callers; this guard catches accidental concurrent launchers in tests.
-      val slot = launchers.firstOrNull { it.request == null } ?: error("permission request launcher busy")
-      slot.request = request
-      slot
+  private fun reservePermissionRequest(
+    permissions: List<String>,
+    deferred: CompletableDeferred<Map<String, Boolean>>,
+  ): PendingPermissionRequest =
+    synchronized(permissionRequestsLock) {
+      val request = PendingPermissionRequest(allocatePermissionRequestCode(), permissions, deferred)
+      pendingPermissionRequests[request.requestCode] = request
+      request
     }
 
-  private fun completePermissionRequest(
-    slot: PermissionRequestSlot,
-    result: Map<String, Boolean>,
-  ) {
-    val request =
-      synchronized(requestSlotsLock) {
-        slot.request.also {
-          slot.request = null
-        }
-      } ?: return
-    // Timed-out requests have already resumed callers with failure; ignore any late platform callback.
-    if (request.timedOut) return
-    request.deferred.complete(result)
+  private fun allocatePermissionRequestCode(): Int {
+    val requestCode = nextPermissionRequestCode
+    nextPermissionRequestCode =
+      if (nextPermissionRequestCode == Int.MAX_VALUE) {
+        FIRST_PERMISSION_REQUEST_CODE
+      } else {
+        nextPermissionRequestCode + 1
+      }
+    return requestCode
   }
 
-  private fun clearPermissionRequestSlot(
-    slot: PermissionRequestSlot,
+  private fun clearPermissionRequest(
     request: PendingPermissionRequest,
   ) {
-    synchronized(requestSlotsLock) {
-      if (slot.request === request) {
-        slot.request = null
+    synchronized(permissionRequestsLock) {
+      if (pendingPermissionRequests[request.requestCode] === request) {
+        pendingPermissionRequests.remove(request.requestCode)
       }
     }
   }
@@ -282,4 +284,8 @@ class PermissionRequester internal constructor(
       Manifest.permission.READ_EXTERNAL_STORAGE -> "Photos"
       else -> permission
     }
+
+  private companion object {
+    private const val FIRST_PERMISSION_REQUEST_CODE = 0x4C00
+  }
 }
