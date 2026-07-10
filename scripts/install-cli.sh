@@ -30,6 +30,8 @@ ensure_home_env() {
 ensure_home_env
 
 # Track temp paths so fail/exit paths do not leak mktemp dirs/files.
+# Note: do not register via `path="$(mktempfile)"` helpers. Command substitution
+# runs the function body in a subshell, so TMPFILES+= would not persist.
 TMPFILES=()
 cleanup_tmpfiles() {
   local f
@@ -38,20 +40,6 @@ cleanup_tmpfiles() {
   done
 }
 trap cleanup_tmpfiles EXIT
-
-mktempfile() {
-  local f
-  f="$(mktemp)"
-  TMPFILES+=("$f")
-  echo "$f"
-}
-
-mktempdir() {
-  local d
-  d="$(mktemp -d)"
-  TMPFILES+=("$d")
-  echo "$d"
-}
 
 
 resolve_openclaw_effective_home() {
@@ -843,7 +831,8 @@ install_node() {
   log "Installing Node ${NODE_VERSION} (user-space)..."
 
   mkdir -p "${PREFIX}/tools"
-  tmp="$(mktempdir)"
+  tmp="$(mktemp -d)"
+  TMPFILES+=("$tmp")
   base_url="https://nodejs.org/dist/v${NODE_VERSION}"
   tarball="node-v${NODE_VERSION}-${os}-${arch}.tar.gz"
   url="${base_url}/${tarball}"
@@ -1079,7 +1068,8 @@ ensure_pnpm_git_prepare_allowlist() {
   local tmp
 
   if [[ -f "$workspace_file" ]] && ! grep -Fq "\"${dep}\"" "$workspace_file" && ! grep -Fq "${dep}:" "$workspace_file" && ! grep -Fq -- "- ${dep}" "$workspace_file"; then
-    tmp="$(mktempfile)"
+    tmp="$(mktemp)"
+    TMPFILES+=("$tmp")
     if grep -q '^allowBuilds:[[:space:]]*$' "$workspace_file"; then
       awk -v dep="$dep" '
         BEGIN { inserted = 0 }
