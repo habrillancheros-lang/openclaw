@@ -624,7 +624,7 @@ export class GoogleMeetRuntime {
   async leave(
     sessionId: string,
     opts?: { keepBrowserTab?: boolean },
-  ): Promise<{ found: boolean; session?: GoogleMeetSession }> {
+  ): Promise<{ found: boolean; session?: GoogleMeetSession; browserLeft?: boolean }> {
     const session = this.#sessions.get(sessionId);
     if (!session) {
       return { found: false };
@@ -641,12 +641,10 @@ export class GoogleMeetRuntime {
         session.updatedAt = nowIso();
       }
     }
-    if (!opts?.keepBrowserTab) {
-      await this.#leaveBrowserMeetTab(session);
-    }
+    const browserLeft = opts?.keepBrowserTab ? undefined : await this.#leaveBrowserMeetTab(session);
     session.state = "ended";
     session.updatedAt = nowIso();
-    return { found: true, session };
+    return { found: true, session, ...(browserLeft === undefined ? {} : { browserLeft }) };
   }
 
   // Chrome transports have no stop hook that touches the meeting itself, so
@@ -654,9 +652,12 @@ export class GoogleMeetRuntime {
   // reports success (#103386). Twilio ends the real call via its stop hook.
   // Acts only on the exact tab identity persisted at join; URL rediscovery
   // could hit a different tab in another browser context.
-  async #leaveBrowserMeetTab(session: GoogleMeetSession): Promise<void> {
+  // Returns undefined when no browser departure applies (non-browser transport,
+  // tab intentionally kept for another session), else whether the participant
+  // actually left. Callers must not report plain success on false.
+  async #leaveBrowserMeetTab(session: GoogleMeetSession): Promise<boolean | undefined> {
     if (!isBrowserTransport(session.transport)) {
-      return;
+      return undefined;
     }
     const targetId = session.chrome?.browserTargetId;
     if (!targetId) {
@@ -664,7 +665,7 @@ export class GoogleMeetRuntime {
         session,
         "No tracked Meet browser tab for this session; close the Meet tab manually if it is still in the call.",
       );
-      return;
+      return false;
     }
     // Same URL is not the same tab: only sessions on the same target in the
     // same browser context (local vs a specific node) truly share it.
@@ -678,7 +679,7 @@ export class GoogleMeetRuntime {
     );
     if (sharedWithActiveSession) {
       noteSession(session, "Kept the shared Meet tab open because another active session uses it.");
-      return;
+      return undefined;
     }
     const tab = {
       targetId,
@@ -699,6 +700,7 @@ export class GoogleMeetRuntime {
     for (const note of result.notes) {
       noteSession(session, note);
     }
+    return result.left;
   }
 
   async speak(

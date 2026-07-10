@@ -2609,10 +2609,11 @@ describe("google-meet plugin", () => {
 
       const left = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.leave", {
         sessionId: joined.session.id,
-      })) as { found: boolean; session: { state: string; notes: string[] } };
+      })) as { found: boolean; browserLeft?: boolean; session: { state: string; notes: string[] } };
 
       expect(left.found).toBe(true);
       expect(left.session.state).toBe("ended");
+      expect(left.browserLeft).toBe(true);
       expect(left.session.notes).toContain(
         "Clicked Meet's Leave call button and closed the Meet tab.",
       );
@@ -2651,10 +2652,11 @@ describe("google-meet plugin", () => {
 
       const left = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.leave", {
         sessionId: joined.session.id,
-      })) as { found: boolean; session: { state: string; notes: string[] } };
+      })) as { found: boolean; browserLeft?: boolean; session: { state: string; notes: string[] } };
 
       expect(left.found).toBe(true);
       expect(left.session.state).toBe("ended");
+      expect(left.browserLeft).toBe(true);
       expect(left.session.notes).toContain("Meet tab is already closed.");
       expect(
         callGatewayFromCli.mock.calls.some(
@@ -2727,10 +2729,11 @@ describe("google-meet plugin", () => {
 
       const left = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.leave", {
         sessionId: joined.session.id,
-      })) as { found: boolean; session: { state: string; notes: string[] } };
+      })) as { found: boolean; browserLeft?: boolean; session: { state: string; notes: string[] } };
 
       expect(left.found).toBe(true);
       expect(left.session.state).toBe("ended");
+      expect(left.browserLeft).toBe(true);
       expect(left.session.notes).toContain(
         "Clicked Meet's Leave call button; kept the reused browser tab open.",
       );
@@ -2741,6 +2744,78 @@ describe("google-meet plugin", () => {
         requireRecord(requireRecord(leaveActCall?.[2], "leave act request").body, "leave act body")
           .targetId,
       ).toBe("user-meet-tab");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("reports browserLeft false when the reused tab's Leave call click fails", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      // Reused tab (never closed) whose Leave call button is missing: leave
+      // must not report plain success while the participant stays in the call.
+      const callGatewayFromCli = vi.fn(
+        async (
+          _method: string,
+          _opts: unknown,
+          params?: unknown,
+          _extra?: unknown,
+        ): Promise<Record<string, unknown>> => {
+          const request = params as {
+            method?: string;
+            path?: string;
+            body?: { fn?: string; targetId?: string; url?: string };
+          };
+          if (request.method === "DELETE") {
+            throw new Error("leave must not close a reused user-owned tab");
+          }
+          if (request.path === "/tabs") {
+            return {
+              tabs: [
+                {
+                  targetId: "user-meet-tab",
+                  title: "Meet",
+                  url: "https://meet.google.com/abc-defg-hij",
+                },
+              ],
+            };
+          }
+          if (request.path === "/tabs/focus") {
+            return { ok: true };
+          }
+          if (request.path === "/act") {
+            if (String(request.body?.fn).includes("clickedLeave")) {
+              return { result: JSON.stringify({ clickedLeave: false }) };
+            }
+            return {
+              result: JSON.stringify({
+                inCall: true,
+                micMuted: true,
+                title: "Meet call",
+                url: "https://meet.google.com/abc-defg-hij",
+              }),
+            };
+          }
+          throw new Error(`unexpected browser request path ${request.path}`);
+        },
+      );
+      chromeTransportTesting.setDepsForTest({ callGatewayFromCli });
+      const { methods } = setup({ defaultMode: "transcribe", defaultTransport: "chrome" });
+      const joined = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.join", {
+        url: "https://meet.google.com/abc-defg-hij",
+      })) as { session: { id: string } };
+
+      const left = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.leave", {
+        sessionId: joined.session.id,
+      })) as { found: boolean; browserLeft?: boolean; session: { state: string; notes: string[] } };
+
+      expect(left.found).toBe(true);
+      expect(left.session.state).toBe("ended");
+      expect(left.browserLeft).toBe(false);
+      expect(left.session.notes).toContain(
+        "Could not find Meet's Leave call button in the reused browser tab; leave it manually.",
+      );
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform });
     }
