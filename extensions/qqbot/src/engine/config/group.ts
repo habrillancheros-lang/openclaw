@@ -149,7 +149,7 @@ export function resolveIgnoreOtherMentions(
 }
 
 /**
- * Resolve the behaviour prompt (PE) for a group. Falls back to the built-in
+ * Resolve the behavior prompt (PE) for a group. Falls back to the built-in
  * default when neither specific nor wildcard configuration provides one.
  */
 export function resolveGroupPrompt(
