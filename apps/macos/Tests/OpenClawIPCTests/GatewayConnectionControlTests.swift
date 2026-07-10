@@ -380,7 +380,7 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
             idempotencyKey: "chat-1",
             attachments: [],
             agentRunTimeoutMs: 120_000,
-            requestTimeoutMs: 30_000)
+            requestTimeoutMs: 30000)
         await connection.shutdown()
 
         guard let chatMessage = recorder.snapshot().reversed().first(where: { message in
