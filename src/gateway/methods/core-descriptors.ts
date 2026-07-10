@@ -291,6 +291,15 @@ export const CORE_GATEWAY_METHOD_SPECS: readonly CoreGatewayMethodSpec[] = [
   // Spends utility-model tokens on cache misses, so it needs write scope
   // despite being a read-shaped lookup.
   { name: "chat.toolTitles", scope: "operator.write" },
+  {
+    name: "gateway.suspend.prepare",
+    scope: "operator.admin",
+    startup: true,
+    controlPlaneWrite: true,
+  },
+  { name: "gateway.suspend.status", scope: "operator.read" },
+  // Resume is the safety escape hatch and must not sit behind write-rate limiting.
+  { name: "gateway.suspend.resume", scope: "operator.admin" },
 ] as const;
 
 const CORE_GATEWAY_METHOD_SPEC_BY_NAME: ReadonlyMap<string, CoreGatewayMethodSpec> = new Map(
