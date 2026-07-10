@@ -222,7 +222,7 @@ describe("formatValidationErrors", () => {
       params: { additionalProperty: "token" },
     });
 
-    expect(formatValidationErrors([err])).toBe("at root: unexpected property 'token'");
+    expect(formatValidationErrors([err])).toBe('at root: unexpected property "token"');
   });
 
   it("formats additionalProperties with instancePath", () => {
@@ -232,7 +232,7 @@ describe("formatValidationErrors", () => {
       params: { additionalProperty: "token" },
     });
 
-    expect(formatValidationErrors([err])).toBe("at /auth: unexpected property 'token'");
+    expect(formatValidationErrors([err])).toBe('at /auth: unexpected property "token"');
   });
 
   it("formats message with path for other errors", () => {
@@ -243,6 +243,41 @@ describe("formatValidationErrors", () => {
     });
 
     expect(formatValidationErrors([err])).toBe("at /auth: must have required property 'token'");
+  });
+
+  it("formats required-property misses with JSON-compatible double quotes", () => {
+    const err = makeError({
+      keyword: "required",
+      instancePath: "/auth",
+      params: { missingProperty: "token" },
+    });
+
+    expect(formatValidationErrors([err])).toBe('at /auth: must have required property "token"');
+  });
+
+  it("escapes embedded quotes/backslashes in unexpected-property names as valid JSON tokens", () => {
+    const weird = 'weird"key\\path';
+    const err = makeError({
+      keyword: "additionalProperties",
+      params: { additionalProperty: weird },
+    });
+
+    const message = formatValidationErrors([err]);
+    expect(message).toBe(`at root: unexpected property ${JSON.stringify(weird)}`);
+    expect(JSON.parse(message.slice(message.indexOf('"')))).toBe(weird);
+  });
+
+  it("escapes embedded quotes/backslashes in required-property names as valid JSON tokens", () => {
+    const weird = 'weird"key\\path';
+    const err = makeError({
+      keyword: "required",
+      instancePath: "/auth",
+      params: { missingProperty: weird },
+    });
+
+    const message = formatValidationErrors([err]);
+    expect(message).toBe(`at /auth: must have required property ${JSON.stringify(weird)}`);
+    expect(JSON.parse(message.slice(message.indexOf('"')))).toBe(weird);
   });
 
   it("de-dupes repeated entries", () => {
@@ -394,7 +429,7 @@ describe("validateTalkClientCreateParams", () => {
       }),
     ).toBe(false);
     expect(formatValidationErrors(validateTalkClientCreateParams.errors)).toContain(
-      "unexpected property 'instructions'",
+      'unexpected property "instructions"',
     );
   });
 });
@@ -529,7 +564,7 @@ describe("validateTalkSession", () => {
       }),
     ).toBe(false);
     expect(formatValidationErrors(validateTalkSessionCreateParams.errors)).toContain(
-      "unexpected property 'instructionsOverride'",
+      'unexpected property "instructionsOverride"',
     );
   });
 
