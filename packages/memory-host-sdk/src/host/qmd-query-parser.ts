@@ -37,7 +37,7 @@ export function parseQmdQueryJson(stdout: string, stderr: string): QmdQueryResul
     if (parsed !== null) {
       return parsed;
     }
-    const noisyPayload = extractFirstJsonArray(trimmedStdout);
+    const noisyPayload = findFirstQmdResultArrayPayload(trimmedStdout);
     if (!noisyPayload) {
       throw new Error("qmd query JSON response was not an array");
     }
@@ -127,21 +127,27 @@ function parseQmdLineNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-/** Extract the first complete JSON array from noisy stdout. */
-function extractFirstJsonArray(raw: string): string | null {
-  const start = raw.indexOf("[");
-  if (start < 0) {
-    return null;
-  }
-  let depth = 0;
+/** Extract the first complete qmd result array from noisy stdout. */
+function findFirstQmdResultArrayPayload(raw: string): string | null {
+  const starts: Array<{ start: number; plausibleQmdResult: boolean }> = [];
+  let deferredNestedPayload: string | null = null;
+  let topLevelHasQmdResultKey = false;
   let inString = false;
   let escaped = false;
-  for (let i = start; i < raw.length; i += 1) {
+  let stringStart: number | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
     const char = raw[i];
     if (char === undefined) {
       break;
     }
-    if (inString) {
+    if (starts.length > 0 && inString) {
+      if (char === "\n" || char === "\r") {
+        starts.pop();
+        inString = false;
+        escaped = false;
+        stringStart = null;
+        continue;
+      }
       if (escaped) {
         escaped = false;
         continue;
@@ -149,22 +155,106 @@ function extractFirstJsonArray(raw: string): string | null {
       if (char === "\\") {
         escaped = true;
       } else if (char === '"') {
+        if (starts.length === 1 && stringStart !== null) {
+          const value = raw.slice(stringStart, i);
+          if (QMD_RESULT_KEYS.has(value)) {
+            topLevelHasQmdResultKey = true;
+          }
+        }
         inString = false;
+        stringStart = null;
       }
       continue;
     }
-    if (char === '"') {
+    if (starts.length > 0 && char === '"') {
       inString = true;
+      stringStart = i + 1;
       continue;
     }
     if (char === "[") {
-      depth += 1;
-    } else if (char === "]") {
-      depth -= 1;
-      if (depth === 0) {
-        return raw.slice(start, i + 1);
+      const plausibleQmdResult = isPlausibleQmdResultArrayStart(raw, i);
+      if (starts.length === 0 && !plausibleQmdResult) {
+        continue;
       }
+      if (starts.length === 0) {
+        deferredNestedPayload = null;
+        topLevelHasQmdResultKey = false;
+      }
+      starts.push({ start: i, plausibleQmdResult });
+      continue;
+    }
+    if (char === "]" && starts.length > 0) {
+      const candidate = starts.pop();
+      if (candidate === undefined) {
+        continue;
+      }
+      if (starts.length > 0) {
+        if (
+          !topLevelHasQmdResultKey &&
+          deferredNestedPayload === null &&
+          candidate.plausibleQmdResult
+        ) {
+          const payload = raw.slice(candidate.start, i + 1);
+          const parsed = parseQmdQueryResultArray(payload);
+          if (parsed !== null && isLikelyQmdResultArray(parsed)) {
+            deferredNestedPayload = payload;
+          }
+        }
+        continue;
+      }
+      const payload = raw.slice(candidate.start, i + 1);
+      const parsed = parseQmdQueryResultArray(payload);
+      if (parsed !== null && isLikelyQmdResultArray(parsed)) {
+        return payload;
+      }
+      deferredNestedPayload = null;
     }
   }
-  return null;
+  return starts.length > 0 ? deferredNestedPayload : null;
+}
+
+const QMD_RESULT_KEYS = new Set([
+  "docid",
+  "score",
+  "collection",
+  "file",
+  "snippet",
+  "body",
+  "start_line",
+  "end_line",
+  "startLine",
+  "endLine",
+]);
+
+function isPlausibleQmdResultArrayStart(raw: string, start: number): boolean {
+  for (let i = start + 1; i < raw.length; i += 1) {
+    const char = raw[i];
+    if (char === undefined) {
+      return false;
+    }
+    if (/\s/.test(char)) {
+      continue;
+    }
+    return char === "{" || char === "]";
+  }
+  return false;
+}
+
+function isLikelyQmdResultArray(results: QmdQueryResult[]): boolean {
+  return results.every((result) => {
+    if (typeof result !== "object" || result === null || Array.isArray(result)) {
+      return false;
+    }
+    return (
+      result.docid !== undefined ||
+      result.score !== undefined ||
+      result.collection !== undefined ||
+      result.file !== undefined ||
+      result.snippet !== undefined ||
+      result.body !== undefined ||
+      result.startLine !== undefined ||
+      result.endLine !== undefined ||
+      Object.keys(result).length === 0
+    );
+  });
 }
