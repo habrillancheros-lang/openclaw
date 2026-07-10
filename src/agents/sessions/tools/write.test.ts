@@ -204,4 +204,41 @@ describe("write tool", () => {
       tool.execute("call-1", { path: "/tmp/test.txt", content: "hello", append: "true" as any }),
     ).rejects.toThrow("Invalid append parameter");
   });
+
+  it("appends content identical to the existing tail without short-circuiting to no-op", async () => {
+    // Append mode must execute even when appended bytes match what is already
+    // at the end of the file; the overwrite short-circuit only applies to
+    // non-append so intentional duplicate content is preserved.
+    const filePath = await createTempPath("duplicate.txt");
+    await fs.writeFile(filePath, "alpha\n", "utf-8");
+    const tool = createWriteTool(tmpDir);
+
+    const result = await tool.execute(
+      "call-1",
+      { path: filePath, content: "alpha\n", append: true },
+      undefined,
+    );
+
+    expect("text" in (result.content[0] ?? {}) ? (result.content[0] as any).text : "").toContain(
+      "Successfully appended",
+    );
+    await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("alpha\nalpha\n");
+  });
+
+  it("rejects append when the custom backend omits appendFile", async () => {
+    // Custom backends (for example remote SSH transports) may not implement
+    // appendFile; the tool must surface a structured error rather than
+    // silently falling back to overwrite, which would destroy existing data.
+    const filePath = await createTempPath("backend-no-append.txt");
+    await fs.writeFile(filePath, "seed\n", "utf-8");
+    const writeOnlyOps: WriteOperations = createRecoverableOperations(async (absolutePath, content) => {
+      await fs.writeFile(absolutePath, content, "utf-8");
+    });
+    delete writeOnlyOps.appendFile;
+    const tool = createWriteTool(tmpDir, { operations: writeOnlyOps });
+
+    await expect(
+      tool.execute("call-1", { path: filePath, content: "extra\n", append: true }, undefined),
+    ).rejects.toThrow("Append mode is not supported by this write tool backend");
+  });
 });
