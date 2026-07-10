@@ -684,6 +684,105 @@ describe("parseCrestodianOperation", () => {
     );
   });
 
+  it("includes non-ClawHub warning before approval acknowledges npm plugin installs", async () => {
+    const tempDir = opTempDirs.make("crestodian-plugin-install-ack-");
+    setTestEnvValue("OPENCLAW_STATE_DIR", tempDir);
+    const { runtime } = createCrestodianTestRuntime();
+    const runPluginInstall = vi.fn(async (spec: string, pluginRuntime: RuntimeEnv) => {
+      pluginRuntime.log(`installed ${spec}`);
+    });
+
+    const plan = await executeCrestodianOperation(
+      { kind: "plugin-install", spec: "npm:@openclaw/demo" },
+      runtime,
+      { deps: { runPluginInstall } },
+    );
+    expectRecordFields(plan as unknown as Record<string, unknown>, {
+      applied: false,
+      message:
+        "WARNING - Installing plugin from npm registry: npm:@openclaw/demo\nThis source is outside ClawHub review and trust metadata. Only continue if you trust the publisher, package contents, and install source.\nPlan: install plugin npm:@openclaw/demo. Say yes to apply.",
+    });
+    expect(runPluginInstall).not.toHaveBeenCalled();
+
+    const result = await executeCrestodianOperation(
+      { kind: "plugin-install", spec: "npm:@openclaw/demo" },
+      runtime,
+      {
+        approved: true,
+        deps: { runPluginInstall },
+      },
+    );
+
+    expect(result.applied).toBe(true);
+    const installCall = requireFirstMockCall(runPluginInstall, "runPluginInstall");
+    expect(installCall[0]).toBe("npm:@openclaw/demo");
+    expectRuntimeArg(installCall[1]);
+    expect(installCall[2]).toEqual({
+      acknowledgeNonClawHubInstall: true,
+    });
+  });
+
+  it("allows explicit npm package names that look like local plugin suffixes", async () => {
+    const tempDir = opTempDirs.make("crestodian-plugin-install-npm-suffix-");
+    setTestEnvValue("OPENCLAW_STATE_DIR", tempDir);
+    const { runtime } = createCrestodianTestRuntime();
+    const runPluginInstall = vi.fn(async (spec: string, pluginRuntime: RuntimeEnv) => {
+      pluginRuntime.log(`installed ${spec}`);
+    });
+
+    const result = await executeCrestodianOperation(
+      { kind: "plugin-install", spec: "npm:foo.js" },
+      runtime,
+      {
+        approved: true,
+        deps: { runPluginInstall },
+      },
+    );
+
+    expect(result.applied).toBe(true);
+    const installCall = requireFirstMockCall(runPluginInstall, "runPluginInstall");
+    expect(installCall[0]).toBe("npm:foo.js");
+    expect(installCall[2]).toEqual({
+      acknowledgeNonClawHubInstall: true,
+    });
+  });
+
+  it.each([
+    ["npm-pack archive", "npm-pack:/tmp/demo.tgz"],
+    ["local archive token", "demo.tgz"],
+    ["git URL", "git:https://github.com/acme/demo.git"],
+  ])(
+    "rejects %s plugin installs before approval can acknowledge provenance",
+    async (_label, spec) => {
+      const { runtime, lines } = createCrestodianTestRuntime();
+      const runPluginInstall = vi.fn(async (installSpec: string, pluginRuntime: RuntimeEnv) => {
+        pluginRuntime.log(`installed ${installSpec}`);
+      });
+
+      await expect(
+        executeCrestodianOperation({ kind: "plugin-install", spec }, runtime, {
+          deps: { runPluginInstall },
+        }),
+      ).rejects.toThrow("exit 1");
+      expect(lines.at(-1)).toBe(
+        "Crestodian plugin install accepts npm or ClawHub package specs only.",
+      );
+      expect(runPluginInstall).not.toHaveBeenCalled();
+
+      lines.length = 0;
+      await expect(
+        executeCrestodianOperation({ kind: "plugin-install", spec }, runtime, {
+          approved: true,
+          deps: { runPluginInstall },
+        }),
+      ).rejects.toThrow("exit 1");
+      expect(lines.at(-1)).toBe(
+        "Crestodian plugin install accepts npm or ClawHub package specs only.",
+      );
+      expect(runPluginInstall).not.toHaveBeenCalled();
+    },
+  );
+
   it("uninstalls plugins only after approval and audits the write", async () => {
     const tempDir = opTempDirs.make("crestodian-plugin-uninstall-");
     setTestEnvValue("OPENCLAW_STATE_DIR", tempDir);

@@ -1,6 +1,11 @@
 // Crestodian operations parse, approve, execute, and audit setup-helper commands.
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ConfigSetOptions } from "../cli/config-set-input.js";
+import { looksLikeLocalInstallSpec } from "../cli/install-spec.js";
+import {
+  formatNonClawHubInstallWarning,
+  type NonClawHubInstallAcknowledgementOptions,
+} from "../cli/non-clawhub-install-acknowledgement.js";
 import type { DoctorOptions } from "../commands/doctor.types.js";
 import {
   detectInferenceBackends,
@@ -8,6 +13,7 @@ import {
   type InferenceBackendKind,
 } from "../commands/onboard-inference.js";
 import { isSensitiveConfigPath } from "../config/sensitive-paths.js";
+import { validateRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { buildAgentMainSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { TuiResult } from "../tui/tui-types.js";
@@ -88,6 +94,8 @@ export type CrestodianOperationResult = {
   followUp?: Extract<CrestodianOperation, { kind: "model-setup" }>;
 };
 
+export type CrestodianPluginInstallOptions = NonClawHubInstallAcknowledgementOptions;
+
 /** Injectable command dependencies used by tests and alternate runners. */
 export type CrestodianCommandDeps = {
   formatOverview?: CrestodianOverviewFormatter;
@@ -112,7 +120,11 @@ export type CrestodianCommandDeps = {
   runGatewayRestart?: () => Promise<void>;
   runGatewayStart?: () => Promise<void>;
   runGatewayStop?: () => Promise<void>;
-  runPluginInstall?: (spec: string, runtime: RuntimeEnv) => Promise<void>;
+  runPluginInstall?: (
+    spec: string,
+    runtime: RuntimeEnv,
+    options?: CrestodianPluginInstallOptions,
+  ) => Promise<void>;
   runPluginUninstall?: (pluginId: string, runtime: RuntimeEnv) => Promise<void>;
   runPluginsList?: (runtime: RuntimeEnv) => Promise<void>;
   runPluginsSearch?: (query: string, runtime: RuntimeEnv) => Promise<void>;
@@ -422,8 +434,38 @@ function validateCrestodianPluginInstallSpec(spec: string): string | null {
   if (/\s/.test(trimmed)) {
     return "Crestodian plugin install accepts one npm or ClawHub package spec.";
   }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("clawhub:")) {
+    return null;
+  }
+  if (lower.startsWith("npm:")) {
+    const npmSpec = trimmed.slice("npm:".length).trim();
+    if (!npmSpec) {
+      return "Crestodian plugin install accepts one npm or ClawHub package spec.";
+    }
+    return validateRegistryNpmSpec(npmSpec)
+      ? "Crestodian plugin install accepts npm or ClawHub package specs only."
+      : null;
+  }
   if (/^(?:\.{1,2}\/|\/|~\/|file:|git(?:\+ssh|\+https)?:|https?:)/i.test(trimmed)) {
     // Crestodian does not install local paths or URLs; those can execute arbitrary package code.
+    return "Crestodian plugin install accepts npm or ClawHub package specs only.";
+  }
+  if (
+    looksLikeLocalInstallSpec(trimmed, [
+      ".ts",
+      ".js",
+      ".mjs",
+      ".cjs",
+      ".tgz",
+      ".tar.gz",
+      ".tar",
+      ".zip",
+    ])
+  ) {
+    return "Crestodian plugin install accepts npm or ClawHub package specs only.";
+  }
+  if (trimmed.includes(":") || validateRegistryNpmSpec(trimmed)) {
     return "Crestodian plugin install accepts npm or ClawHub package specs only.";
   }
   return null;
@@ -484,7 +526,21 @@ export function describeCrestodianPersistentOperation(operation: CrestodianOpera
 
 /** Format the standard approval plan text for a persistent operation. */
 export function formatCrestodianPersistentPlan(operation: CrestodianOperation): string {
-  return `Plan: ${describeCrestodianPersistentOperation(operation)}. Say yes to apply.`;
+  const plan = `Plan: ${describeCrestodianPersistentOperation(operation)}. Say yes to apply.`;
+  if (operation.kind !== "plugin-install" || isClawHubPluginInstallSpec(operation.spec)) {
+    return plan;
+  }
+  return [
+    formatNonClawHubInstallWarning({
+      sourceClass: "npm",
+      spec: operation.spec,
+    }),
+    plan,
+  ].join("\n");
+}
+
+function isClawHubPluginInstallSpec(spec: string): boolean {
+  return spec.trim().toLowerCase().startsWith("clawhub:");
 }
 
 function formatCreateAgentWorkspace(workspace: string | undefined): string {
@@ -897,13 +953,11 @@ async function executePluginInstall(
   runtime: RuntimeEnv,
   opts: ExecuteOptions,
 ): Promise<CrestodianOperationResult> {
-  if (opts.approved) {
-    const validationError = validateCrestodianPluginInstallSpec(operation.spec);
-    if (validationError) {
-      runtime.error(validationError);
-      runtime.exit(1);
-      return { applied: false };
-    }
+  const validationError = validateCrestodianPluginInstallSpec(operation.spec);
+  if (validationError) {
+    runtime.error(validationError);
+    runtime.exit(1);
+    return { applied: false };
   }
   const result = await applyPersistentOperation({
     auditOperation: "plugin.install",
@@ -913,11 +967,23 @@ async function executePluginInstall(
     run: async (ctx) => {
       const runPluginInstall =
         ctx.deps?.runPluginInstall ??
-        (async (spec: string, pluginRuntime: RuntimeEnv) => {
+        (async (
+          spec: string,
+          pluginRuntime: RuntimeEnv,
+          installOptions?: CrestodianPluginInstallOptions,
+        ) => {
           const { runPluginInstallCommand } = await import("../cli/plugins-install-command.js");
-          await runPluginInstallCommand({ raw: spec, opts: {}, runtime: pluginRuntime });
+          await runPluginInstallCommand({
+            raw: spec,
+            opts: {
+              acknowledgeNonClawHubInstall: installOptions?.acknowledgeNonClawHubInstall === true,
+            },
+            runtime: pluginRuntime,
+          });
         });
-      await runPluginInstall(operation.spec, createNoExitRuntime(ctx.runtime));
+      await runPluginInstall(operation.spec, createNoExitRuntime(ctx.runtime), {
+        acknowledgeNonClawHubInstall: opts.approved === true,
+      });
       return { summary: `Installed plugin ${operation.spec}`, details: { spec: operation.spec } };
     },
   });
