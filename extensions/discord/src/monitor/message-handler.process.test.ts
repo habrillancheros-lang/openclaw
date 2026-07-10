@@ -4073,3 +4073,112 @@ describe("processDiscordMessage deliver-lambda abort logging", () => {
     verboseSpy.mockRestore();
   });
 });
+
+describe("processDiscordMessage reply session init conflict retry", () => {
+  const CONFLICT_SESSION_KEY = "agent:main:discord:guild:g1";
+
+  function createReplySessionInitConflictError(sessionKey: string): Error {
+    return new Error(`reply session initialization conflicted for ${sessionKey}`);
+  }
+
+  it("retries with exponential backoff until dispatch succeeds", async () => {
+    const sleepSpy = vi.spyOn(runtimeEnvModule, "sleep").mockResolvedValue(undefined);
+    let callCount = 0;
+    dispatchInboundMessage.mockImplementation(async () => {
+      callCount += 1;
+      if (callCount < 3) {
+        throw createReplySessionInitConflictError(CONFLICT_SESSION_KEY);
+      }
+      return createNoQueuedDispatchResult();
+    });
+
+    const ctx = await createBaseContext();
+    await runProcessDiscordMessage(ctx);
+
+    expect(dispatchInboundMessage).toHaveBeenCalledTimes(3);
+    expect(sleepSpy).toHaveBeenCalledTimes(2);
+    expect(sleepSpy).toHaveBeenNthCalledWith(1, 250);
+    expect(sleepSpy).toHaveBeenNthCalledWith(2, 1_000);
+    sleepSpy.mockRestore();
+  });
+
+  it("throws the last error after exhausting retries", async () => {
+    const sleepSpy = vi.spyOn(runtimeEnvModule, "sleep").mockResolvedValue(undefined);
+    dispatchInboundMessage.mockRejectedValue(
+      createReplySessionInitConflictError(CONFLICT_SESSION_KEY),
+    );
+
+    const ctx = await createBaseContext();
+    await expect(runProcessDiscordMessage(ctx)).rejects.toThrow(
+      `reply session initialization conflicted for ${CONFLICT_SESSION_KEY}`,
+    );
+
+    expect(dispatchInboundMessage).toHaveBeenCalledTimes(4);
+    expect(sleepSpy).toHaveBeenCalledTimes(3);
+    expect(sleepSpy).toHaveBeenNthCalledWith(1, 250);
+    expect(sleepSpy).toHaveBeenNthCalledWith(2, 1_000);
+    expect(sleepSpy).toHaveBeenNthCalledWith(3, 2_500);
+    sleepSpy.mockRestore();
+  });
+
+  it("does not retry unrelated dispatch errors", async () => {
+    dispatchInboundMessage.mockRejectedValueOnce(new Error("some other dispatch error"));
+
+    const ctx = await createBaseContext();
+    await expect(runProcessDiscordMessage(ctx)).rejects.toThrow("some other dispatch error");
+
+    expect(dispatchInboundMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops retrying when the abort signal fires", async () => {
+    const abortController = new AbortController();
+    dispatchInboundMessage.mockImplementation(async () => {
+      abortController.abort();
+      throw createReplySessionInitConflictError(CONFLICT_SESSION_KEY);
+    });
+
+    const ctx = await createBaseContext({ abortSignal: abortController.signal });
+    await expect(runProcessDiscordMessage(ctx)).resolves.toBeUndefined();
+
+    expect(dispatchInboundMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("records room event history exactly once across conflict retries", async () => {
+    const sleepSpy = vi.spyOn(runtimeEnvModule, "sleep").mockResolvedValue(undefined);
+    let callCount = 0;
+    dispatchInboundMessage.mockImplementation(async () => {
+      callCount += 1;
+      if (callCount < 2) {
+        throw createReplySessionInitConflictError(CONFLICT_SESSION_KEY);
+      }
+      return createNoQueuedDispatchResult();
+    });
+
+    const guildHistories = new Map();
+    const ctx = await createBaseContext({
+      guildHistories,
+      historyLimit: 10,
+      shouldRequireMention: false,
+      effectiveWasMentioned: false,
+      inboundEventKind: "room_event",
+      ackReactionScope: "group-all",
+      cfg: {
+        messages: {
+          ackReaction: "👀",
+          ackReactionScope: "group-all",
+        },
+      },
+      baseSessionKey: BASE_CHANNEL_ROUTE.sessionKey,
+      route: BASE_CHANNEL_ROUTE,
+    });
+    await runProcessDiscordMessage(ctx);
+
+    expect(dispatchInboundMessage).toHaveBeenCalledTimes(2);
+    expect(guildHistories.get("c1")).toHaveLength(1);
+    expect(guildHistories.get("c1")?.[0]).toMatchObject({
+      body: "hi",
+      messageId: "m1",
+    });
+    sleepSpy.mockRestore();
+  });
+});

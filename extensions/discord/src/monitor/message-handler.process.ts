@@ -144,6 +144,15 @@ function readToolBooleanArg(args: Record<string, unknown>, key: string): boolean
   return args[key] === true;
 }
 
+const REPLY_SESSION_INIT_CONFLICT_MESSAGE_RE = /reply session initialization conflicted for \S+/u;
+const RETRYABLE_DISPATCH_RETRY_DELAYS_MS = [250, 1_000, 2_500] as const;
+
+function isReplySessionInitConflictError(err: unknown): boolean {
+  return REPLY_SESSION_INIT_CONFLICT_MESSAGE_RE.test(
+    String(err instanceof Error ? err.message : err),
+  );
+}
+
 export async function processDiscordMessage(
   ctx: DiscordMessagePreflightContext,
   observer?: DiscordMessageProcessObserver,
@@ -535,40 +544,6 @@ async function processDiscordMessageInner(
     chunkMode,
     log: logVerbose,
   });
-  let shouldYieldDraftProgress: () => boolean = () => false;
-  let finalReplyStartNotified = false;
-  const notifyFinalReplyStart = () => {
-    if (finalReplyStartNotified) {
-      return;
-    }
-    finalReplyStartNotified = true;
-    draftPreview.markFinalReplyStarted();
-    observer?.onFinalReplyStart?.();
-  };
-  let userFacingFinalDelivered = false;
-  let userFacingFinalDeliveryFailed = false;
-  let pendingToolWarningFinal:
-    | { payload: ReplyPayload; info: { kind: ReplyDispatchKind } }
-    | undefined;
-  const markUserFacingFinalDelivered = () => {
-    userFacingFinalDelivered = true;
-    userFacingFinalDeliveryFailed = false;
-    pendingToolWarningFinal = undefined;
-    draftPreview.markFinalReplyDelivered();
-    observer?.onFinalReplyDelivered?.();
-  };
-  // Per-line quoting survives Discord chunking; blank quote rows render badly.
-  const formatDiscordReasoningQuote = (quoteText: string): string | undefined => {
-    const lines = quoteText
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (!lines.length) {
-      return undefined;
-    }
-    lines[0] = `🧠 ${lines[0]}`;
-    return lines.map((line) => `> ${line}`).join("\n");
-  };
   // Reasoning delivery follows the session /reasoning level, not streaming config.
   const reasoningLevel = ((): "on" | "stream" | "off" => {
     const normalizedAgentId = (route.agentId ?? "").trim().toLowerCase() || "main";
@@ -599,137 +574,392 @@ async function processDiscordMessageInner(
   })();
   const reasoningDurableEnabled = reasoningLevel === "on";
   const reasoningWindowEnabled = reasoningLevel === "stream";
-  const progressTurnStartedAt = Date.now();
-  let progressReasoningSteps = 0;
-  let progressToolCalls = 0;
-  let progressCommentaryNotes = 0;
-  // Set when a progress draft collapses: the receipt appends to the final
-  // answer text and the draft message deletes once that answer delivered.
-  let progressReceiptLine: string | undefined;
-  let clearProgressDraftAfterFinalDelivery = false;
-  // Preamble updates can re-fire; count each item id or id-less text once.
-  const seenCommentaryIds = new Set<string>();
-  let lastCommentaryNoteText = "";
-  const noteWindowCommentary = (itemId?: string, noteText?: string) => {
-    const trimmed = noteText?.trim();
-    if (!trimmed) {
-      return;
-    }
-    if (itemId) {
-      if (seenCommentaryIds.has(itemId)) {
+
+  const resolvedBlockStreamingEnabled = resolveChannelStreamingBlockEnabled(discordConfig);
+
+  let dispatchResult: Awaited<ReturnType<typeof dispatchReplyWithBufferedBlockDispatcher>> | null =
+    null;
+  let dispatchError = false;
+  let dispatchAborted = false;
+
+  async function runDiscordMessageDispatchAttempt() {
+    let dispatchResult: Awaited<
+      ReturnType<typeof dispatchReplyWithBufferedBlockDispatcher>
+    > | null = null;
+    let dispatchError = false;
+    let dispatchAborted = false;
+
+    let shouldYieldDraftProgress: () => boolean = () => false;
+    let finalReplyStartNotified = false;
+    const notifyFinalReplyStart = () => {
+      if (finalReplyStartNotified) {
         return;
       }
-      seenCommentaryIds.add(itemId);
-      progressCommentaryNotes += 1;
-      return;
-    }
-    if (trimmed !== lastCommentaryNoteText) {
-      lastCommentaryNoteText = trimmed;
-      progressCommentaryNotes += 1;
-    }
-  };
-  // DeepSeek does not always emit a thinking_end, so tool/final boundaries also close bursts.
-  let windowReasoningOpen = false;
-  const closePendingWindowThought = () => {
-    if (windowReasoningOpen) {
-      windowReasoningOpen = false;
-      progressReasoningSteps += 1;
-    }
-  };
-  const buildProgressSummaryLine = () => {
-    closePendingWindowThought();
-    const seconds = Math.max(1, Math.round((Date.now() - progressTurnStartedAt) / 1000));
-    const parts = [
-      ...(progressReasoningSteps > 0
-        ? [`🧠 ${progressReasoningSteps} thought${progressReasoningSteps === 1 ? "" : "s"}`]
-        : []),
-      ...(progressCommentaryNotes > 0
-        ? [`💬 ${progressCommentaryNotes} note${progressCommentaryNotes === 1 ? "" : "s"}`]
-        : []),
-      ...(progressToolCalls > 0
-        ? [`🛠️ ${progressToolCalls} tool call${progressToolCalls === 1 ? "" : "s"}`]
-        : []),
-      `⏱️ ${seconds}s`,
-    ];
-    return `-# ${parts.join(" · ")}`;
-  };
-  const beforeDiscordPayloadDelivery = (
-    payload: ReplyPayload,
-    info: { kind: ReplyDispatchKind },
-  ): ReplyPayload | null => {
-    if (isProcessAborted(abortSignal)) {
-      logVerbose(
-        formatDiscordReplySkip({
-          kind: info.kind,
-          reason: "aborted before delivery",
-          target: deliverTarget,
-          sessionKey: ctxPayload.SessionKey,
-        }),
-      );
-      return null;
-    }
-    if (payload.isReasoning || payload.isCommentary) {
-      return payload;
-    }
-    if (draftPreview.draftStream && draftPreview.isProgressMode && info.kind === "block") {
-      const reply = resolveSendableOutboundReplyParts(payload);
-      if (!reply.hasMedia && !payload.isError) {
+      finalReplyStartNotified = true;
+      draftPreview.markFinalReplyStarted();
+      observer?.onFinalReplyStart?.();
+    };
+    let userFacingFinalDelivered = false;
+    let userFacingFinalDeliveryFailed = false;
+    let pendingToolWarningFinal:
+      | { payload: ReplyPayload; info: { kind: ReplyDispatchKind } }
+      | undefined;
+    const markUserFacingFinalDelivered = () => {
+      userFacingFinalDelivered = true;
+      userFacingFinalDeliveryFailed = false;
+      pendingToolWarningFinal = undefined;
+      draftPreview.markFinalReplyDelivered();
+      observer?.onFinalReplyDelivered?.();
+    };
+    // Per-line quoting survives Discord chunking; blank quote rows render badly.
+    const formatDiscordReasoningQuote = (quoteText: string): string | undefined => {
+      const lines = quoteText
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (!lines.length) {
+        return undefined;
+      }
+      lines[0] = `🧠 ${lines[0]}`;
+      return lines.map((line) => `> ${line}`).join("\n");
+    };
+    const progressTurnStartedAt = Date.now();
+    let progressReasoningSteps = 0;
+    let progressToolCalls = 0;
+    let progressCommentaryNotes = 0;
+    // Set when a progress draft collapses: the receipt appends to the final
+    // answer text and the draft message deletes once that answer delivered.
+    let progressReceiptLine: string | undefined;
+    let clearProgressDraftAfterFinalDelivery = false;
+    // Preamble updates can re-fire; count each item id or id-less text once.
+    const seenCommentaryIds = new Set<string>();
+    let lastCommentaryNoteText = "";
+    const noteWindowCommentary = (itemId?: string, noteText?: string) => {
+      const trimmed = noteText?.trim();
+      if (!trimmed) {
+        return;
+      }
+      if (itemId) {
+        if (seenCommentaryIds.has(itemId)) {
+          return;
+        }
+        seenCommentaryIds.add(itemId);
+        progressCommentaryNotes += 1;
+        return;
+      }
+      if (trimmed !== lastCommentaryNoteText) {
+        lastCommentaryNoteText = trimmed;
+        progressCommentaryNotes += 1;
+      }
+    };
+    // DeepSeek does not always emit a thinking_end, so tool/final boundaries also close bursts.
+    let windowReasoningOpen = false;
+    const closePendingWindowThought = () => {
+      if (windowReasoningOpen) {
+        windowReasoningOpen = false;
+        progressReasoningSteps += 1;
+      }
+    };
+    const buildProgressSummaryLine = () => {
+      closePendingWindowThought();
+      const seconds = Math.max(1, Math.round((Date.now() - progressTurnStartedAt) / 1000));
+      const parts = [
+        ...(progressReasoningSteps > 0
+          ? [`🧠 ${progressReasoningSteps} thought${progressReasoningSteps === 1 ? "" : "s"}`]
+          : []),
+        ...(progressCommentaryNotes > 0
+          ? [`💬 ${progressCommentaryNotes} note${progressCommentaryNotes === 1 ? "" : "s"}`]
+          : []),
+        ...(progressToolCalls > 0
+          ? [`🛠️ ${progressToolCalls} tool call${progressToolCalls === 1 ? "" : "s"}`]
+          : []),
+        `⏱️ ${seconds}s`,
+      ];
+      return `-# ${parts.join(" · ")}`;
+    };
+    const beforeDiscordPayloadDelivery = (
+      payload: ReplyPayload,
+      info: { kind: ReplyDispatchKind },
+    ): ReplyPayload | null => {
+      if (isProcessAborted(abortSignal)) {
+        logVerbose(
+          formatDiscordReplySkip({
+            kind: info.kind,
+            reason: "aborted before delivery",
+            target: deliverTarget,
+            sessionKey: ctxPayload.SessionKey,
+          }),
+        );
         return null;
       }
-    }
-    if (info.kind === "final" && !isFallbackOnlyToolWarningFinal(payload)) {
-      draftPreview.markFinalReplyStarted();
-    }
-    return payload;
-  };
+      if (payload.isReasoning || payload.isCommentary) {
+        return payload;
+      }
+      if (draftPreview.draftStream && draftPreview.isProgressMode && info.kind === "block") {
+        const reply = resolveSendableOutboundReplyParts(payload);
+        if (!reply.hasMedia && !payload.isError) {
+          return null;
+        }
+      }
+      if (info.kind === "final" && !isFallbackOnlyToolWarningFinal(payload)) {
+        draftPreview.markFinalReplyStarted();
+      }
+      return payload;
+    };
 
-  const deliverDiscordPayload = async (
-    payload: ReplyPayload,
-    info: { kind: ReplyDispatchKind },
-    options?: { allowFallbackOnlyToolWarning?: boolean },
-  ) => {
-    if (isProcessAborted(abortSignal)) {
-      // Surface so operators don't chase missing replies when an abort
-      // drops a model-produced text payload.
-      logVerbose(
-        formatDiscordReplySkip({
-          kind: info.kind,
-          reason: "aborted before delivery",
+    const deliverDiscordPayload = async (
+      payload: ReplyPayload,
+      info: { kind: ReplyDispatchKind },
+      options?: { allowFallbackOnlyToolWarning?: boolean },
+    ) => {
+      if (isProcessAborted(abortSignal)) {
+        // Surface so operators don't chase missing replies when an abort
+        // drops a model-produced text payload.
+        logVerbose(
+          formatDiscordReplySkip({
+            kind: info.kind,
+            reason: "aborted before delivery",
+            target: deliverTarget,
+            sessionKey: ctxPayload.SessionKey,
+          }),
+        );
+        return { visibleReplySent: false };
+      }
+      const isFinal = info.kind === "final";
+      if (payload.isReasoning) {
+        const raw = (payload.text ?? "").trim();
+        const body = raw.startsWith("Reasoning:\n") ? raw.slice("Reasoning:\n".length).trim() : raw;
+        if (!body) {
+          return { visibleReplySent: false };
+        }
+        const chunkLimit = Math.max(256, Math.min(textLimit, 2000) - 8);
+        const chunks = chunkDiscordTextWithMode(body, {
+          maxChars: chunkLimit,
+          maxLines: maxLinesPerMessage,
+          chunkMode,
+        });
+        const replies = (chunks.length ? chunks : [body])
+          .map((chunk) => formatDiscordReasoningQuote(chunk))
+          .filter((quote): quote is string => Boolean(quote))
+          .map((quote) => Object.assign({}, payload, { text: quote, isReasoning: undefined }));
+        if (!replies.length) {
+          return { visibleReplySent: false };
+        }
+        await deliverDiscordReply({
+          cfg,
+          replies,
           target: deliverTarget,
+          token,
+          accountId,
+          rest: deliveryRest,
+          runtime,
+          replyToId: replyReference.use(),
+          replyToMode,
+          textLimit,
+          maxLinesPerMessage,
+          tableMode,
+          chunkMode,
           sessionKey: ctxPayload.SessionKey,
-        }),
-      );
-      return { visibleReplySent: false };
-    }
-    const isFinal = info.kind === "final";
-    if (payload.isReasoning) {
-      const raw = (payload.text ?? "").trim();
-      const body = raw.startsWith("Reasoning:\n") ? raw.slice("Reasoning:\n".length).trim() : raw;
-      if (!body) {
+          threadBindings,
+          mediaLocalRoots,
+          kind: "block",
+        });
+        replyReference.markSent();
+        return { visibleReplySent: true };
+      }
+      if (
+        isFinal &&
+        !options?.allowFallbackOnlyToolWarning &&
+        isFallbackOnlyToolWarningFinal(payload)
+      ) {
+        if (
+          !userFacingFinalDelivered &&
+          (!finalReplyStartNotified || userFacingFinalDeliveryFailed)
+        ) {
+          pendingToolWarningFinal = { payload, info };
+        }
         return { visibleReplySent: false };
       }
-      const chunkLimit = Math.max(256, Math.min(textLimit, 2000) - 8);
-      const chunks = chunkDiscordTextWithMode(body, {
-        maxChars: chunkLimit,
-        maxLines: maxLinesPerMessage,
-        chunkMode,
+      if (isFinal) {
+        draftPreview.markFinalReplyStarted();
+      }
+      const finalText =
+        isFinal && typeof payload.text === "string"
+          ? await resolveTranscriptBackedChannelFinalText({
+              finalText: payload.text,
+              resolveCandidateText: resolveCurrentTurnTranscriptFinalText,
+            })
+          : payload.text;
+      const effectivePayload =
+        finalText !== payload.text ? { ...payload, text: finalText } : payload;
+      const [deliverablePayload] = sanitizeDiscordFrontChannelReplyPayloads([effectivePayload], {
+        kind: info.kind,
       });
-      const replies = (chunks.length ? chunks : [body])
-        .map((chunk) => formatDiscordReasoningQuote(chunk))
-        .filter((quote): quote is string => Boolean(quote))
-        .map((quote) => Object.assign({}, payload, { text: quote, isReasoning: undefined }));
-      if (!replies.length) {
+      if (!deliverablePayload) {
+        logVerbose(
+          formatDiscordReplySkip({
+            kind: info.kind,
+            reason: "internal-only payload",
+            target: deliverTarget,
+            sessionKey: ctxPayload.SessionKey,
+          }),
+        );
         return { visibleReplySent: false };
       }
+      const draftStream = draftPreview.draftStream;
+      if (draftStream && draftPreview.isProgressMode && info.kind === "block") {
+        const reply = resolveSendableOutboundReplyParts(deliverablePayload);
+        if (!reply.hasMedia && !deliverablePayload.isError) {
+          return { visibleReplySent: false };
+        }
+      }
+      const shouldCollapseProgressDraft =
+        draftStream &&
+        isFinal &&
+        draftPreview.isProgressMode &&
+        draftPreview.hasProgressDraftStarted &&
+        !deliverablePayload.isError;
+      if (shouldCollapseProgressDraft && draftStream) {
+        await draftPreview.flush();
+        // The activity receipt rides on the final answer and the working draft
+        // deletes after that answer lands, so busy channels keep no orphaned
+        // tool log above the reply. Error finals skip both and keep the draft
+        // as the visible record of the failed turn.
+        progressReceiptLine = buildProgressSummaryLine();
+        clearProgressDraftAfterFinalDelivery = true;
+        // Fall through to the generic fresh send below for the final itself.
+      }
+      const shouldFinalizeDraftPreview =
+        draftStream && isFinal && !draftPreview.isProgressMode && !deliverablePayload.isError;
+      if (shouldFinalizeDraftPreview) {
+        const ttsSupplement = getReplyPayloadTtsSupplement(deliverablePayload);
+
+        const result = await deliverWithFinalizableLivePreviewAdapter({
+          kind: info.kind,
+          payload: deliverablePayload,
+          adapter: defineFinalizableLivePreviewAdapter({
+            draft: {
+              flush: () => draftPreview.flush(),
+              clear: () => draftStream.clear(),
+              discardPending: () => draftStream.discardPending(),
+              seal: () => draftStream.seal(),
+              id: draftStream.messageId,
+            },
+            buildFinalEdit: (): DiscordMessageEdit | undefined => {
+              // Final replies need MESSAGE_CREATE so Discord advances unread state.
+              // Editing the preview only emits MESSAGE_UPDATE and can stay unnoticed.
+              return undefined;
+            },
+            editFinal: async (previewMessageId, edit) => {
+              if (isProcessAborted(abortSignal)) {
+                throw new Error("process aborted");
+              }
+              notifyFinalReplyStart();
+              await editMessageDiscord(deliverChannelId, previewMessageId, edit, {
+                cfg,
+                accountId,
+                rest: deliveryRest,
+              });
+            },
+            onPreviewFinalized: () => {
+              markUserFacingFinalDelivered();
+              draftPreview.markPreviewFinalized();
+              replyReference.markSent();
+            },
+            logPreviewEditFailure: (err) => {
+              logVerbose(
+                `discord: preview final edit failed; falling back to standard send (${String(err)})`,
+              );
+            },
+          }),
+          deliverNormally: async () => {
+            if (isProcessAborted(abortSignal)) {
+              return false;
+            }
+            const fallbackPayload =
+              ttsSupplement &&
+              ttsSupplement.visibleTextAlreadyDelivered !== true &&
+              !deliverablePayload.text?.trim()
+                ? { ...deliverablePayload, text: ttsSupplement.spokenText }
+                : deliverablePayload;
+            // Fresh bot messages parse broadcasts by default. Preserve intended
+            // user/role pings without escalating @everyone or @here.
+            const allowedMentions = discordTextHasBroadcastMention(fallbackPayload.text ?? "")
+              ? TARGETED_ONLY_ALLOWED_MENTIONS
+              : undefined;
+            const replyToId = replyReference.use();
+            notifyFinalReplyStart();
+            await deliverDiscordReply({
+              cfg,
+              replies: [fallbackPayload],
+              target: deliverTarget,
+              token,
+              accountId,
+              rest: deliveryRest,
+              runtime,
+              replyToId,
+              replyToMode,
+              textLimit,
+              maxLinesPerMessage,
+              tableMode,
+              chunkMode,
+              sessionKey: ctxPayload.SessionKey,
+              threadBindings,
+              mediaLocalRoots,
+              allowedMentions,
+              kind: info.kind,
+            });
+            return true;
+          },
+          onNormalDelivered: () => {
+            markUserFacingFinalDelivered();
+            replyReference.markSent();
+          },
+        });
+        if (result.kind !== "normal-skipped") {
+          return { visibleReplySent: true };
+        }
+      }
+      if (isProcessAborted(abortSignal)) {
+        // Mirror the entry-point abort log so a mid-deliver abort (after
+        // the preview path bowed out) does not silently drop the reply.
+        logVerbose(
+          formatDiscordReplySkip({
+            kind: info.kind,
+            reason: "aborted before delivery",
+            target: deliverTarget,
+            sessionKey: ctxPayload.SessionKey,
+          }),
+        );
+        return { visibleReplySent: false };
+      }
+
+      const replyToId = replyReference.use();
+      if (isFinal) {
+        notifyFinalReplyStart();
+      }
+      const receiptLine =
+        isFinal && deliverablePayload.isError !== true ? progressReceiptLine : undefined;
+      if (receiptLine) {
+        progressReceiptLine = undefined;
+      }
+      const payloadForDelivery = receiptLine
+        ? {
+            ...deliverablePayload,
+            text: deliverablePayload.text?.trim()
+              ? `${deliverablePayload.text.trimEnd()}\n${receiptLine}`
+              : receiptLine,
+          }
+        : deliverablePayload;
       await deliverDiscordReply({
         cfg,
-        replies,
+        replies: [payloadForDelivery],
         target: deliverTarget,
         token,
         accountId,
         rest: deliveryRest,
         runtime,
-        replyToId: replyReference.use(),
+        replyToId,
         replyToMode,
         textLimit,
         maxLinesPerMessage,
@@ -738,541 +968,367 @@ async function processDiscordMessageInner(
         sessionKey: ctxPayload.SessionKey,
         threadBindings,
         mediaLocalRoots,
-        kind: "block",
+        kind: info.kind,
       });
       replyReference.markSent();
-      return { visibleReplySent: true };
-    }
-    if (
-      isFinal &&
-      !options?.allowFallbackOnlyToolWarning &&
-      isFallbackOnlyToolWarningFinal(payload)
-    ) {
-      if (
-        !userFacingFinalDelivered &&
-        (!finalReplyStartNotified || userFacingFinalDeliveryFailed)
-      ) {
-        pendingToolWarningFinal = { payload, info };
+      if (isFinal && deliverablePayload.isError !== true) {
+        markUserFacingFinalDelivered();
+        if (clearProgressDraftAfterFinalDelivery) {
+          clearProgressDraftAfterFinalDelivery = false;
+          // Delete the working draft only after the final landed so a failed
+          // send never erases the only visible record of the turn.
+          await draftStream?.discardPending();
+          await draftStream?.clear();
+        }
       }
-      return { visibleReplySent: false };
-    }
-    if (isFinal) {
-      draftPreview.markFinalReplyStarted();
-    }
-    const finalText =
-      isFinal && typeof payload.text === "string"
-        ? await resolveTranscriptBackedChannelFinalText({
-            finalText: payload.text,
-            resolveCandidateText: resolveCurrentTurnTranscriptFinalText,
-          })
-        : payload.text;
-    const effectivePayload = finalText !== payload.text ? { ...payload, text: finalText } : payload;
-    const [deliverablePayload] = sanitizeDiscordFrontChannelReplyPayloads([effectivePayload], {
-      kind: info.kind,
-    });
-    if (!deliverablePayload) {
-      logVerbose(
-        formatDiscordReplySkip({
-          kind: info.kind,
-          reason: "internal-only payload",
-          target: deliverTarget,
-          sessionKey: ctxPayload.SessionKey,
-        }),
+      return { visibleReplySent: true };
+    };
+    const onDiscordDeliveryError = (err: unknown, info: { kind: string }) => {
+      if (info.kind === "final" && finalReplyStartNotified && !userFacingFinalDelivered) {
+        userFacingFinalDeliveryFailed = true;
+      }
+      runtime.error(
+        danger(
+          formatDiscordReplyDeliveryFailure({
+            kind: info.kind,
+            err,
+            target: deliverTarget,
+            sessionKey: ctxPayload.SessionKey,
+          }),
+        ),
       );
-      return { visibleReplySent: false };
-    }
-    const draftStream = draftPreview.draftStream;
-    if (draftStream && draftPreview.isProgressMode && info.kind === "block") {
-      const reply = resolveSendableOutboundReplyParts(deliverablePayload);
-      if (!reply.hasMedia && !deliverablePayload.isError) {
+    };
+    const onDiscordReplyStart = async () => {
+      if (isProcessAborted(abortSignal)) {
+        return;
+      }
+      await replyPipeline.typingCallbacks?.onReplyStart();
+      await statusReactions.setThinking();
+    };
+
+    const deliverPendingToolWarningFinalIfNeeded = async () => {
+      if (!pendingToolWarningFinal || userFacingFinalDelivered || isProcessAborted(abortSignal)) {
+        return undefined;
+      }
+      const pending = pendingToolWarningFinal;
+      pendingToolWarningFinal = undefined;
+      try {
+        return await deliverDiscordPayload(pending.payload, pending.info, {
+          allowFallbackOnlyToolWarning: true,
+        });
+      } catch (err) {
+        dispatchError = true;
+        onDiscordDeliveryError(err, pending.info);
         return { visibleReplySent: false };
       }
-    }
-    const shouldCollapseProgressDraft =
-      draftStream &&
-      isFinal &&
-      draftPreview.isProgressMode &&
-      draftPreview.hasProgressDraftStarted &&
-      !deliverablePayload.isError;
-    if (shouldCollapseProgressDraft && draftStream) {
-      await draftPreview.flush();
-      // The activity receipt rides on the final answer and the working draft
-      // deletes after that answer lands, so busy channels keep no orphaned
-      // tool log above the reply. Error finals skip both and keep the draft
-      // as the visible record of the failed turn.
-      progressReceiptLine = buildProgressSummaryLine();
-      clearProgressDraftAfterFinalDelivery = true;
-      // Fall through to the generic fresh send below for the final itself.
-    }
-    const shouldFinalizeDraftPreview =
-      draftStream && isFinal && !draftPreview.isProgressMode && !deliverablePayload.isError;
-    if (shouldFinalizeDraftPreview) {
-      const ttsSupplement = getReplyPayloadTtsSupplement(deliverablePayload);
+    };
 
-      const result = await deliverWithFinalizableLivePreviewAdapter({
-        kind: info.kind,
-        payload: deliverablePayload,
-        adapter: defineFinalizableLivePreviewAdapter({
-          draft: {
-            flush: () => draftPreview.flush(),
-            clear: () => draftStream.clear(),
-            discardPending: () => draftStream.discardPending(),
-            seal: () => draftStream.seal(),
-            id: draftStream.messageId,
+    try {
+      if (isProcessAborted(abortSignal)) {
+        dispatchAborted = true;
+        return { dispatchResult, dispatchError, dispatchAborted };
+      }
+      const preparedResult = await dispatchChannelInboundReply({
+        cfg,
+        channel: "discord",
+        accountId: route.accountId,
+        agentId: route.agentId,
+        routeSessionKey: persistedSessionKey,
+        storePath: turn.storePath,
+        ctxPayload,
+        recordInboundSession,
+        afterRecord: queueInitialAckReactionAfterRecord,
+        dispatchReplyWithBufferedBlockDispatcher,
+        dispatcherOptions: {
+          ...replyPipeline,
+          humanDelay: resolveHumanDelayConfig(cfg, route.agentId),
+          beforeDeliver: beforeDiscordPayloadDelivery,
+          onReplyStart: onDiscordReplyStart,
+          onFreshSettledDelivery: deliverPendingToolWarningFinalIfNeeded,
+        },
+        delivery: {
+          deliver: deliverDiscordPayload,
+          onError: onDiscordDeliveryError,
+        },
+        record: turn.record,
+        history: isRoomEvent
+          ? undefined
+          : {
+              isGroup: isGuildMessage,
+              historyKey: messageChannelId,
+              historyMap: guildHistories,
+              limit: historyLimit,
+            },
+        replyOptions: {
+          abortSignal,
+          skillFilter: channelConfig?.skills,
+          sourceReplyDeliveryMode,
+          typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
+          queuedDeliveryCorrelations: isRoomEvent
+            ? [{ begin: beginDeliveryCorrelation }]
+            : undefined,
+          suppressTyping: isRoomEvent ? true : undefined,
+          allowProgressCallbacksWhenSourceDeliverySuppressed:
+            sourceRepliesAreToolOnly && draftPreview.draftStream && draftPreview.isProgressMode
+              ? true
+              : undefined,
+          disableBlockStreaming: sourceRepliesAreToolOnly
+            ? true
+            : (draftPreview.disableBlockStreamingForDraft ??
+              (typeof resolvedBlockStreamingEnabled === "boolean"
+                ? !resolvedBlockStreamingEnabled
+                : undefined)),
+          onPartialReply:
+            draftPreview.draftStream && !draftPreview.isProgressMode
+              ? (payload) => draftPreview.updateFromPartial(payload.text)
+              : undefined,
+          onAssistantMessageStart: draftPreview.draftStream
+            ? () => draftPreview.handleAssistantMessageBoundary()
+            : undefined,
+          onReasoningEnd: draftPreview.draftStream
+            ? () => {
+                closePendingWindowThought();
+                return draftPreview.handleAssistantMessageBoundary();
+              }
+            : undefined,
+          onModelSelected,
+          suppressDefaultToolProgressMessages:
+            (sourceRepliesAreToolOnly && statusReactionsExplicitlyEnabled) ||
+            draftPreview.suppressDefaultToolProgressMessages
+              ? true
+              : undefined,
+          allowToolLifecycleWhenProgressHidden: statusReactionsEnabled ? true : undefined,
+          commentaryProgressEnabled: draftPreview.isProgressMode
+            ? draftPreview.commentaryProgressEnabled
+            : undefined,
+          commentaryPayloadsEnabled: draftPreview.isProgressMode
+            ? draftPreview.commentaryProgressEnabled
+            : undefined,
+          reasoningPayloadsEnabled: reasoningDurableEnabled,
+          onVerboseProgressVisibility: (isActive) => {
+            shouldYieldDraftProgress = isActive;
           },
-          buildFinalEdit: (): DiscordMessageEdit | undefined => {
-            // Final replies need MESSAGE_CREATE so Discord advances unread state.
-            // Editing the preview only emits MESSAGE_UPDATE and can stay unnoticed.
-            return undefined;
-          },
-          editFinal: async (previewMessageId, edit) => {
-            if (isProcessAborted(abortSignal)) {
-              throw new Error("process aborted");
+          onNarrationUpdate: draftPreview.narrationProgressEnabled
+            ? async (payload) => {
+                if (isProcessAborted(abortSignal) || shouldYieldDraftProgress()) {
+                  return;
+                }
+                await draftPreview.pushNarrationProgress(payload.text);
+              }
+            : undefined,
+          narrationHideCommandText: draftPreview.narrationHideCommandText ? true : undefined,
+          onReasoningStream: async (payload) => {
+            if (payload?.requiresReasoningProgressOptIn === true && !reasoningWindowEnabled) {
+              return;
             }
-            notifyFinalReplyStart();
-            await editMessageDiscord(deliverChannelId, previewMessageId, edit, {
-              cfg,
-              accountId,
-              rest: deliveryRest,
+            if (payload?.text) {
+              windowReasoningOpen = true;
+            }
+            await statusReactions.setThinking();
+            await draftPreview.pushReasoningProgress(payload?.text, {
+              snapshot: payload?.isReasoningSnapshot === true,
             });
           },
-          onPreviewFinalized: () => {
-            markUserFacingFinalDelivered();
-            draftPreview.markPreviewFinalized();
-            replyReference.markSent();
-          },
-          logPreviewEditFailure: (err) => {
-            logVerbose(
-              `discord: preview final edit failed; falling back to standard send (${String(err)})`,
+          streamReasoningInNonStreamModes: reasoningWindowEnabled,
+          onToolStart: async (payload) => {
+            if (isProcessAborted(abortSignal)) {
+              return;
+            }
+            await maybeBindStatusReactionsToToolReaction(payload);
+            await statusReactions.setTool(payload.name);
+            if (payload.phase === "start") {
+              closePendingWindowThought();
+            }
+            if (shouldYieldDraftProgress()) {
+              return;
+            }
+            // Match the compositor: message/react/typing are not work-tool lines.
+            if (payload.phase === "start" && isChannelProgressDraftWorkToolName(payload.name)) {
+              progressToolCalls += 1;
+            }
+            await draftPreview.pushToolProgress(
+              buildChannelProgressDraftLineForEntry(
+                discordConfig,
+                {
+                  event: "tool",
+                  itemId: payload.itemId,
+                  toolCallId: payload.toolCallId,
+                  name: payload.name,
+                  phase: payload.phase,
+                  args: payload.args,
+                },
+                payload.detailMode ? { detailMode: payload.detailMode } : undefined,
+              ),
+              { toolName: payload.name },
             );
           },
-        }),
-        deliverNormally: async () => {
-          if (isProcessAborted(abortSignal)) {
-            return false;
-          }
-          const fallbackPayload =
-            ttsSupplement &&
-            ttsSupplement.visibleTextAlreadyDelivered !== true &&
-            !deliverablePayload.text?.trim()
-              ? { ...deliverablePayload, text: ttsSupplement.spokenText }
-              : deliverablePayload;
-          // Fresh bot messages parse broadcasts by default. Preserve intended
-          // user/role pings without escalating @everyone or @here.
-          const allowedMentions = discordTextHasBroadcastMention(fallbackPayload.text ?? "")
-            ? TARGETED_ONLY_ALLOWED_MENTIONS
-            : undefined;
-          const replyToId = replyReference.use();
-          notifyFinalReplyStart();
-          await deliverDiscordReply({
-            cfg,
-            replies: [fallbackPayload],
-            target: deliverTarget,
-            token,
-            accountId,
-            rest: deliveryRest,
-            runtime,
-            replyToId,
-            replyToMode,
-            textLimit,
-            maxLinesPerMessage,
-            tableMode,
-            chunkMode,
-            sessionKey: ctxPayload.SessionKey,
-            threadBindings,
-            mediaLocalRoots,
-            allowedMentions,
-            kind: info.kind,
-          });
-          return true;
-        },
-        onNormalDelivered: () => {
-          markUserFacingFinalDelivered();
-          replyReference.markSent();
-        },
-      });
-      if (result.kind !== "normal-skipped") {
-        return { visibleReplySent: true };
-      }
-    }
-    if (isProcessAborted(abortSignal)) {
-      // Mirror the entry-point abort log so a mid-deliver abort (after
-      // the preview path bowed out) does not silently drop the reply.
-      logVerbose(
-        formatDiscordReplySkip({
-          kind: info.kind,
-          reason: "aborted before delivery",
-          target: deliverTarget,
-          sessionKey: ctxPayload.SessionKey,
-        }),
-      );
-      return { visibleReplySent: false };
-    }
-
-    const replyToId = replyReference.use();
-    if (isFinal) {
-      notifyFinalReplyStart();
-    }
-    const receiptLine =
-      isFinal && deliverablePayload.isError !== true ? progressReceiptLine : undefined;
-    if (receiptLine) {
-      progressReceiptLine = undefined;
-    }
-    const payloadForDelivery = receiptLine
-      ? {
-          ...deliverablePayload,
-          text: deliverablePayload.text?.trim()
-            ? `${deliverablePayload.text.trimEnd()}\n${receiptLine}`
-            : receiptLine,
-        }
-      : deliverablePayload;
-    await deliverDiscordReply({
-      cfg,
-      replies: [payloadForDelivery],
-      target: deliverTarget,
-      token,
-      accountId,
-      rest: deliveryRest,
-      runtime,
-      replyToId,
-      replyToMode,
-      textLimit,
-      maxLinesPerMessage,
-      tableMode,
-      chunkMode,
-      sessionKey: ctxPayload.SessionKey,
-      threadBindings,
-      mediaLocalRoots,
-      kind: info.kind,
-    });
-    replyReference.markSent();
-    if (isFinal && deliverablePayload.isError !== true) {
-      markUserFacingFinalDelivered();
-      if (clearProgressDraftAfterFinalDelivery) {
-        clearProgressDraftAfterFinalDelivery = false;
-        // Delete the working draft only after the final landed so a failed
-        // send never erases the only visible record of the turn.
-        await draftStream?.discardPending();
-        await draftStream?.clear();
-      }
-    }
-    return { visibleReplySent: true };
-  };
-  const onDiscordDeliveryError = (err: unknown, info: { kind: string }) => {
-    if (info.kind === "final" && finalReplyStartNotified && !userFacingFinalDelivered) {
-      userFacingFinalDeliveryFailed = true;
-    }
-    runtime.error(
-      danger(
-        formatDiscordReplyDeliveryFailure({
-          kind: info.kind,
-          err,
-          target: deliverTarget,
-          sessionKey: ctxPayload.SessionKey,
-        }),
-      ),
-    );
-  };
-  const onDiscordReplyStart = async () => {
-    if (isProcessAborted(abortSignal)) {
-      return;
-    }
-    await replyPipeline.typingCallbacks?.onReplyStart();
-    await statusReactions.setThinking();
-  };
-
-  const resolvedBlockStreamingEnabled = resolveChannelStreamingBlockEnabled(discordConfig);
-  let dispatchResult: Awaited<ReturnType<typeof dispatchReplyWithBufferedBlockDispatcher>> | null =
-    null;
-  let dispatchError = false;
-  let dispatchAborted = false;
-  const deliverPendingToolWarningFinalIfNeeded = async () => {
-    if (!pendingToolWarningFinal || userFacingFinalDelivered || isProcessAborted(abortSignal)) {
-      return undefined;
-    }
-    const pending = pendingToolWarningFinal;
-    pendingToolWarningFinal = undefined;
-    try {
-      return await deliverDiscordPayload(pending.payload, pending.info, {
-        allowFallbackOnlyToolWarning: true,
-      });
-    } catch (err) {
-      dispatchError = true;
-      onDiscordDeliveryError(err, pending.info);
-      return { visibleReplySent: false };
-    }
-  };
-  try {
-    if (isProcessAborted(abortSignal)) {
-      dispatchAborted = true;
-      return;
-    }
-    const preparedResult = await dispatchChannelInboundReply({
-      cfg,
-      channel: "discord",
-      accountId: route.accountId,
-      agentId: route.agentId,
-      routeSessionKey: persistedSessionKey,
-      storePath: turn.storePath,
-      ctxPayload,
-      recordInboundSession,
-      afterRecord: queueInitialAckReactionAfterRecord,
-      dispatchReplyWithBufferedBlockDispatcher,
-      dispatcherOptions: {
-        ...replyPipeline,
-        humanDelay: resolveHumanDelayConfig(cfg, route.agentId),
-        beforeDeliver: beforeDiscordPayloadDelivery,
-        onReplyStart: onDiscordReplyStart,
-        onFreshSettledDelivery: deliverPendingToolWarningFinalIfNeeded,
-      },
-      delivery: {
-        deliver: deliverDiscordPayload,
-        onError: onDiscordDeliveryError,
-      },
-      record: turn.record,
-      history: isRoomEvent
-        ? undefined
-        : {
-            isGroup: isGuildMessage,
-            historyKey: messageChannelId,
-            historyMap: guildHistories,
-            limit: historyLimit,
-          },
-      replyOptions: {
-        abortSignal,
-        skillFilter: channelConfig?.skills,
-        sourceReplyDeliveryMode,
-        typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
-        queuedDeliveryCorrelations: isRoomEvent ? [{ begin: beginDeliveryCorrelation }] : undefined,
-        suppressTyping: isRoomEvent ? true : undefined,
-        allowProgressCallbacksWhenSourceDeliverySuppressed:
-          sourceRepliesAreToolOnly && draftPreview.draftStream && draftPreview.isProgressMode
-            ? true
-            : undefined,
-        disableBlockStreaming: sourceRepliesAreToolOnly
-          ? true
-          : (draftPreview.disableBlockStreamingForDraft ??
-            (typeof resolvedBlockStreamingEnabled === "boolean"
-              ? !resolvedBlockStreamingEnabled
-              : undefined)),
-        onPartialReply:
-          draftPreview.draftStream && !draftPreview.isProgressMode
-            ? (payload) => draftPreview.updateFromPartial(payload.text)
-            : undefined,
-        onAssistantMessageStart: draftPreview.draftStream
-          ? () => draftPreview.handleAssistantMessageBoundary()
-          : undefined,
-        onReasoningEnd: draftPreview.draftStream
-          ? () => {
-              closePendingWindowThought();
-              return draftPreview.handleAssistantMessageBoundary();
+          onItemEvent: async (payload) => {
+            if (isFailedProgress(payload)) {
+              return false;
             }
-          : undefined,
-        onModelSelected,
-        suppressDefaultToolProgressMessages:
-          (sourceRepliesAreToolOnly && statusReactionsExplicitlyEnabled) ||
-          draftPreview.suppressDefaultToolProgressMessages
-            ? true
-            : undefined,
-        allowToolLifecycleWhenProgressHidden: statusReactionsEnabled ? true : undefined,
-        commentaryProgressEnabled: draftPreview.isProgressMode
-          ? draftPreview.commentaryProgressEnabled
-          : undefined,
-        commentaryPayloadsEnabled: draftPreview.isProgressMode
-          ? draftPreview.commentaryProgressEnabled
-          : undefined,
-        reasoningPayloadsEnabled: reasoningDurableEnabled,
-        onVerboseProgressVisibility: (isActive) => {
-          shouldYieldDraftProgress = isActive;
-        },
-        onNarrationUpdate: draftPreview.narrationProgressEnabled
-          ? async (payload) => {
-              if (isProcessAborted(abortSignal) || shouldYieldDraftProgress()) {
-                return;
+            if (payload.kind === "preamble") {
+              if (shouldYieldDraftProgress()) {
+                return undefined;
               }
-              await draftPreview.pushNarrationProgress(payload.text);
+              if (draftPreview.commentaryProgressEnabled && payload.progressText) {
+                // Count only commentary that actually streams to the window draft.
+                noteWindowCommentary(payload.itemId, payload.progressText);
+                await draftPreview.pushCommentaryProgress(payload.progressText, {
+                  itemId: payload.itemId,
+                });
+              }
+              return undefined;
             }
-          : undefined,
-        narrationHideCommandText: draftPreview.narrationHideCommandText ? true : undefined,
-        onReasoningStream: async (payload) => {
-          if (payload?.requiresReasoningProgressOptIn === true && !reasoningWindowEnabled) {
-            return;
-          }
-          if (payload?.text) {
-            windowReasoningOpen = true;
-          }
-          await statusReactions.setThinking();
-          await draftPreview.pushReasoningProgress(payload?.text, {
-            snapshot: payload?.isReasoningSnapshot === true,
-          });
-        },
-        streamReasoningInNonStreamModes: reasoningWindowEnabled,
-        onToolStart: async (payload) => {
-          if (isProcessAborted(abortSignal)) {
-            return;
-          }
-          await maybeBindStatusReactionsToToolReaction(payload);
-          await statusReactions.setTool(payload.name);
-          if (payload.phase === "start") {
-            closePendingWindowThought();
-          }
-          if (shouldYieldDraftProgress()) {
-            return;
-          }
-          // Match the compositor: message/react/typing are not work-tool lines.
-          if (payload.phase === "start" && isChannelProgressDraftWorkToolName(payload.name)) {
-            progressToolCalls += 1;
-          }
-          await draftPreview.pushToolProgress(
-            buildChannelProgressDraftLineForEntry(
-              discordConfig,
-              {
-                event: "tool",
-                itemId: payload.itemId,
-                toolCallId: payload.toolCallId,
-                name: payload.name,
-                phase: payload.phase,
-                args: payload.args,
-              },
-              payload.detailMode ? { detailMode: payload.detailMode } : undefined,
-            ),
-            { toolName: payload.name },
-          );
-        },
-        onItemEvent: async (payload) => {
-          if (isFailedProgress(payload)) {
-            return false;
-          }
-          if (payload.kind === "preamble") {
             if (shouldYieldDraftProgress()) {
               return undefined;
             }
-            if (draftPreview.commentaryProgressEnabled && payload.progressText) {
-              // Count only commentary that actually streams to the window draft.
-              noteWindowCommentary(payload.itemId, payload.progressText);
-              await draftPreview.pushCommentaryProgress(payload.progressText, {
+            await draftPreview.pushToolProgress(
+              buildChannelProgressDraftLineForEntry(discordConfig, {
+                event: "item",
                 itemId: payload.itemId,
-              });
+                toolCallId: payload.toolCallId,
+                itemKind: payload.kind,
+                title: payload.title,
+                name: payload.name,
+                phase: payload.phase,
+                status: payload.status,
+                summary: payload.summary,
+                progressText: payload.progressText,
+                meta: payload.meta,
+              }),
+            );
+            return undefined;
+          },
+          onPlanUpdate: async (payload) => {
+            if (payload.phase !== "update") {
+              return;
             }
+            await draftPreview.pushToolProgress(
+              buildChannelProgressDraftLine({
+                event: "plan",
+                phase: payload.phase,
+                title: payload.title,
+                explanation: payload.explanation,
+                steps: payload.steps,
+              }),
+            );
+          },
+          onApprovalEvent: async (payload) => {
+            if (payload.phase !== "requested") {
+              return;
+            }
+            await draftPreview.pushToolProgress(
+              buildChannelProgressDraftLine({
+                event: "approval",
+                phase: payload.phase,
+                title: payload.title,
+                command: payload.command,
+                reason: payload.reason,
+                message: payload.message,
+              }),
+            );
+          },
+          onCommandOutput: async (payload) => {
+            if (isFailedProgress(payload)) {
+              return false;
+            }
+            if (payload.phase !== "end") {
+              return undefined;
+            }
+            if (shouldYieldDraftProgress()) {
+              return undefined;
+            }
+            await draftPreview.pushToolProgress(
+              buildChannelProgressDraftLine({
+                event: "command-output",
+                itemId: payload.itemId,
+                toolCallId: payload.toolCallId,
+                phase: payload.phase,
+                title: payload.title,
+                name: payload.name,
+                status: payload.status,
+                exitCode: payload.exitCode,
+              }),
+            );
             return undefined;
-          }
-          if (shouldYieldDraftProgress()) {
-            return undefined;
-          }
-          await draftPreview.pushToolProgress(
-            buildChannelProgressDraftLineForEntry(discordConfig, {
-              event: "item",
-              itemId: payload.itemId,
-              toolCallId: payload.toolCallId,
-              itemKind: payload.kind,
-              title: payload.title,
-              name: payload.name,
-              phase: payload.phase,
-              status: payload.status,
-              summary: payload.summary,
-              progressText: payload.progressText,
-              meta: payload.meta,
-            }),
-          );
-          return undefined;
+          },
+          onPatchSummary: async (payload) => {
+            if (payload.phase !== "end") {
+              return;
+            }
+            if (shouldYieldDraftProgress()) {
+              return;
+            }
+            await draftPreview.pushToolProgress(
+              buildChannelProgressDraftLine({
+                event: "patch",
+                itemId: payload.itemId,
+                toolCallId: payload.toolCallId,
+                phase: payload.phase,
+                title: payload.title,
+                name: payload.name,
+                added: payload.added,
+                modified: payload.modified,
+                deleted: payload.deleted,
+                summary: payload.summary,
+              }),
+            );
+          },
+          onCompactionStart: async () => {
+            if (isProcessAborted(abortSignal)) {
+              return;
+            }
+            await statusReactions.setCompacting();
+          },
+          onCompactionEnd: async () => {
+            if (isProcessAborted(abortSignal)) {
+              return;
+            }
+            statusReactions.cancelPending();
+            await statusReactions.setThinking();
+          },
         },
-        onPlanUpdate: async (payload) => {
-          if (payload.phase !== "update") {
-            return;
-          }
-          await draftPreview.pushToolProgress(
-            buildChannelProgressDraftLine({
-              event: "plan",
-              phase: payload.phase,
-              title: payload.title,
-              explanation: payload.explanation,
-              steps: payload.steps,
-            }),
-          );
-        },
-        onApprovalEvent: async (payload) => {
-          if (payload.phase !== "requested") {
-            return;
-          }
-          await draftPreview.pushToolProgress(
-            buildChannelProgressDraftLine({
-              event: "approval",
-              phase: payload.phase,
-              title: payload.title,
-              command: payload.command,
-              reason: payload.reason,
-              message: payload.message,
-            }),
-          );
-        },
-        onCommandOutput: async (payload) => {
-          if (isFailedProgress(payload)) {
-            return false;
-          }
-          if (payload.phase !== "end") {
-            return undefined;
-          }
-          if (shouldYieldDraftProgress()) {
-            return undefined;
-          }
-          await draftPreview.pushToolProgress(
-            buildChannelProgressDraftLine({
-              event: "command-output",
-              itemId: payload.itemId,
-              toolCallId: payload.toolCallId,
-              phase: payload.phase,
-              title: payload.title,
-              name: payload.name,
-              status: payload.status,
-              exitCode: payload.exitCode,
-            }),
-          );
-          return undefined;
-        },
-        onPatchSummary: async (payload) => {
-          if (payload.phase !== "end") {
-            return;
-          }
-          if (shouldYieldDraftProgress()) {
-            return;
-          }
-          await draftPreview.pushToolProgress(
-            buildChannelProgressDraftLine({
-              event: "patch",
-              itemId: payload.itemId,
-              toolCallId: payload.toolCallId,
-              phase: payload.phase,
-              title: payload.title,
-              name: payload.name,
-              added: payload.added,
-              modified: payload.modified,
-              deleted: payload.deleted,
-              summary: payload.summary,
-            }),
-          );
-        },
-        onCompactionStart: async () => {
-          if (isProcessAborted(abortSignal)) {
-            return;
-          }
-          await statusReactions.setCompacting();
-        },
-        onCompactionEnd: async () => {
-          if (isProcessAborted(abortSignal)) {
-            return;
-          }
-          statusReactions.cancelPending();
-          await statusReactions.setThinking();
-        },
-      },
-    });
-    if (!preparedResult.dispatched) {
-      return;
+      });
+      if (!preparedResult.dispatched) {
+        return { dispatchResult, dispatchError, dispatchAborted };
+      }
+      dispatchResult = preparedResult.dispatchResult;
+      if (isProcessAborted(abortSignal)) {
+        dispatchAborted = true;
+        return { dispatchResult, dispatchError, dispatchAborted };
+      }
+      return { dispatchResult, dispatchError, dispatchAborted };
+    } catch (err) {
+      if (isProcessAborted(abortSignal)) {
+        dispatchAborted = true;
+        return { dispatchResult, dispatchError, dispatchAborted };
+      }
+      dispatchError = true;
+      throw err;
     }
-    dispatchResult = preparedResult.dispatchResult;
-    if (isProcessAborted(abortSignal)) {
-      dispatchAborted = true;
-      return;
+  }
+
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const outcome = await runDiscordMessageDispatchAttempt();
+        dispatchResult = outcome.dispatchResult;
+        dispatchError = outcome.dispatchError;
+        dispatchAborted = outcome.dispatchAborted;
+        break;
+      } catch (err) {
+        if (
+          isReplySessionInitConflictError(err) &&
+          attempt < RETRYABLE_DISPATCH_RETRY_DELAYS_MS.length
+        ) {
+          logVerbose(
+            `discord: reply session init conflict on attempt ${attempt + 1}, retrying after ${RETRYABLE_DISPATCH_RETRY_DELAYS_MS[attempt]}ms`,
+          );
+          await sleep(RETRYABLE_DISPATCH_RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        throw err;
+      }
     }
   } catch (err) {
     if (isProcessAborted(abortSignal)) {
