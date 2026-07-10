@@ -319,7 +319,11 @@ export const skillsHandlers: GatewayRequestHandlers = {
       return;
     }
     try {
-      const target = buildClawHubSecurityReviewTarget(params);
+      const target = buildClawHubSecurityReviewTarget({
+        slug: params.slug,
+        version: params.version,
+        ...(params.ownerHandle ? { ownerHandle: params.ownerHandle } : {}),
+      });
       const items = await fetchOpenClawSkillSecurityVerdicts([target]);
       assertClawHubSecurityReviewIdentity(target, items[0]);
       respond(true, { schema: "openclaw.skills.security-verdicts.v1", items }, undefined);

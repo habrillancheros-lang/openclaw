@@ -290,6 +290,7 @@ export type SkillsCuratorStatusResult = SchemaType<"SkillsCuratorStatusResult">;
 export type SkillsCuratorActionParams = SchemaType<"SkillsCuratorActionParams">;
 export type SkillsCuratorActionResult = SchemaType<"SkillsCuratorActionResult">;
 export type SkillsSecurityVerdictsParams = SchemaType<"SkillsSecurityVerdictsParams">;
+export type SkillsSecurityReviewParams = SchemaType<"SkillsSecurityReviewParams">;
 export type SkillsSecurityVerdictsResult = SchemaType<"SkillsSecurityVerdictsResult">;
 export type SkillsSkillCardParams = SchemaType<"SkillsSkillCardParams">;
 export type SkillsSkillCardResult = SchemaType<"SkillsSkillCardResult">;
