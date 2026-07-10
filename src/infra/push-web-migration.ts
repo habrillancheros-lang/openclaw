@@ -1,25 +1,10 @@
 import path from "node:path";
 import fs from "node:fs/promises";
-import {
-  runOpenClawStateWriteTransaction,
-  type OpenClawStateDatabaseOptions,
-} from "../state/openclaw-state-db.js";
+import { resolveStateDir } from "../config/paths.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { readJsonIfExists } from "./json-files.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
-
-type LegacyWebPushState = {
-  subscriptionsByEndpointHash: Record<
-    string,
-    {
-      subscriptionId: string;
-      endpoint: string;
-      keys: { p256dh: string; auth: string };
-      createdAtMs: number;
-      updatedAtMs: number;
-    }
-  >;
-};
 
 type LegacyVapidKeys = {
   publicKey: string;
@@ -28,30 +13,31 @@ type LegacyVapidKeys = {
 };
 
 const VAPID_KEY_ID = "default";
-
-function resolveWebPushStateDbOptions(baseDir?: string): OpenClawStateDatabaseOptions {
-  return baseDir ? { env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } } : {};
-}
+const WEB_PUSH_SUBDIR = "push";
 
 async function archiveLegacyFile(filePath: string): Promise<void> {
   try {
     await fs.rename(filePath, `${filePath}.migrated`);
   } catch {
-    // File already gone or not writable — best-effort archive.
+    // Best-effort—file may already be gone or not writable.
   }
 }
 
 export async function migrateLegacyWebPushStore(params: {
-  stateDir: string;
-  baseDir?: string;
-}): Promise<{ changes: string[]; warnings: string[] }> {
-  const changes: string[] = [];
-  const warnings: string[] = [];
-  const subscriptionsPath = path.join(params.stateDir, "push", "web-push-subscriptions.json");
-  const vapidKeysPath = path.join(params.stateDir, "push", "vapid-keys.json");
+  log: { info: (msg: string) => void };
+}): Promise<void> {
+  const stateDir = resolveStateDir();
+  const subscriptionsPath = path.join(stateDir, WEB_PUSH_SUBDIR, "web-push-subscriptions.json");
+  const vapidKeysPath = path.join(stateDir, WEB_PUSH_SUBDIR, "vapid-keys.json");
 
   // Import subscriptions
-  const legacy = await readJsonIfExists<LegacyWebPushState>(subscriptionsPath);
+  const legacy = await readJsonIfExists<{ subscriptionsByEndpointHash: Record<string, {
+    subscriptionId: string;
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    createdAtMs: number;
+    updatedAtMs: number;
+  }> }>(subscriptionsPath);
   if (legacy) {
     const entries = Object.entries(legacy.subscriptionsByEndpointHash ?? {});
     if (entries.length > 0) {
@@ -80,11 +66,10 @@ export async function migrateLegacyWebPushStore(params: {
             );
           }
         }
-      }, resolveWebPushStateDbOptions(params.baseDir));
-      changes.push(`Imported ${entries.length} web push subscriptions from legacy JSON`);
+      }, {});
+      params.log.info(`Imported ${entries.length} web push subscriptions from legacy JSON`);
     }
     await archiveLegacyFile(subscriptionsPath);
-    changes.push("Archived legacy web push subscriptions file");
   }
 
   // Import VAPID keys
@@ -108,11 +93,8 @@ export async function migrateLegacyWebPushStore(params: {
           }),
         );
       }
-    }, resolveWebPushStateDbOptions(params.baseDir));
-    changes.push("Imported VAPID keys from legacy JSON");
+    }, resolveWebPushStateDbOptions());
+    params.log.info("Imported VAPID keys from legacy JSON");
     await archiveLegacyFile(vapidKeysPath);
-    changes.push("Archived legacy VAPID keys file");
   }
-
-  return { changes, warnings };
 }
