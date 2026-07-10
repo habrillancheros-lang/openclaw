@@ -6,7 +6,7 @@ import {
   validateTargetProviderPrefix,
 } from "../infra/outbound/channel-target-prefix.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
-import type { CronDelivery, CronJobCreate } from "./types.js";
+import type { CronDelivery, CronFailureAlert, CronJobCreate } from "./types.js";
 
 function hasExplicitChannelConfigEntry(cfg: OpenClawConfig): boolean {
   const channels = cfg.channels;
@@ -26,7 +26,7 @@ function hasExplicitChannelConfigEntry(cfg: OpenClawConfig): boolean {
 async function assertConfiguredAnnounceChannel(params: {
   cfg: OpenClawConfig;
   channel?: string;
-  field: "delivery.channel" | "delivery.failureDestination.channel";
+  field: "delivery.channel" | "delivery.failureDestination.channel" | "failureAlert.channel";
 }) {
   if (params.channel === "last") {
     return;
@@ -67,7 +67,7 @@ function resolveAnnounceValidationChannel(params: {
 function assertCompatibleAnnounceTarget(params: {
   channel?: string;
   to?: string;
-  field: "delivery.channel" | "delivery.failureDestination.channel";
+  field: "delivery.channel" | "delivery.failureDestination.channel" | "failureAlert.channel";
 }) {
   if (!params.channel || params.channel === "last") {
     return;
@@ -118,6 +118,41 @@ export async function assertValidCronAnnounceDelivery(params: {
   }
 }
 
+/**
+ * Validates the per-job `failureAlert` channel the same way announce delivery is
+ * validated. `failureAlert` is a distinct field from `delivery.failureDestination`
+ * (its own store columns and delivery path), so it needs its own check - otherwise
+ * an explicit unknown channel (e.g. a Slack `C0...` id passed to
+ * `--failure-alert-channel`) is stored and only fails later as `channel_not_found`.
+ */
+export async function assertValidCronFailureAlert(params: {
+  cfg: OpenClawConfig;
+  failureAlert?: CronFailureAlert | false;
+}) {
+  const failureAlert = params.failureAlert;
+  // `false` disables alerts and `undefined` leaves them unset; only announce
+  // alerts route through a channel type (webhook alerts POST to `to`).
+  if (!failureAlert || (failureAlert.mode ?? "announce") !== "announce") {
+    return;
+  }
+  // An unset channel inherits the job delivery channel, which is validated on the
+  // delivery path; only an explicitly set channel needs checking here.
+  if (failureAlert.channel === undefined) {
+    return;
+  }
+  assertCompatibleAnnounceTarget({
+    channel: failureAlert.channel,
+    to: failureAlert.to,
+    field: "failureAlert.channel",
+  });
+  await assertConfiguredAnnounceChannel({
+    cfg: params.cfg,
+    channel: failureAlert.channel,
+    field: "failureAlert.channel",
+  });
+}
+
 export async function assertValidCronCreateDelivery(cfg: OpenClawConfig, job: CronJobCreate) {
   await assertValidCronAnnounceDelivery({ cfg, delivery: job.delivery });
+  await assertValidCronFailureAlert({ cfg, failureAlert: job.failureAlert });
 }

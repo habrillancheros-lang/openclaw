@@ -19,6 +19,7 @@ import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import {
   assertValidCronAnnounceDelivery,
   assertValidCronCreateDelivery,
+  assertValidCronFailureAlert,
 } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreviews } from "../../cron/delivery-preview.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
@@ -215,6 +216,14 @@ async function assertValidCronUpdatePatch(params: {
     await assertValidCronAnnounceDelivery({
       cfg: params.cfg,
       delivery,
+    });
+  }
+  // failureAlert is a separate field from delivery, so a failureAlert-only patch
+  // skips the delivery check above; validate the merged alert channel here too.
+  if ("failureAlert" in params.patch) {
+    await assertValidCronFailureAlert({
+      cfg: params.cfg,
+      failureAlert: nextJob.failureAlert,
     });
   }
 }

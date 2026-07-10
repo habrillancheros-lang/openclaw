@@ -1245,6 +1245,71 @@ describe("cron method validation", () => {
     });
   });
 
+  it("rejects an unknown failureAlert channel on cron.update before the mutation (#102596)", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { failureAlert: { channel: "C0EXAMPLE01" } } },
+      createCronJob(),
+    );
+
+    // Regression: --failure-alert-channel writes patch.failureAlert (not delivery),
+    // so it must be validated even though the patch has no delivery key.
+    expect(context.cron.update).not.toHaveBeenCalled();
+    expectResponseError(respond, {
+      code: "INVALID_REQUEST",
+      messageIncludes: "failureAlert.channel",
+    });
+  });
+
+  it("accepts a configured failureAlert channel on cron.update", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { failureAlert: { channel: "slack" } } },
+      createCronJob(),
+    );
+
+    expect(context.cron.update).toHaveBeenCalled();
+    expectCronSuccess(respond);
+  });
+
+  it("does not channel-type-validate a webhook-mode failureAlert on cron.update", async () => {
+    setRuntimeConfig(telegramSlackConfig());
+
+    const { context, respond } = await invokeCronUpdate(
+      {
+        id: "cron-1",
+        patch: {
+          failureAlert: { mode: "webhook", to: "https://example.invalid/hook" },
+        },
+      },
+      createCronJob(),
+    );
+
+    expect(context.cron.update).toHaveBeenCalled();
+    expectCronSuccess(respond);
+  });
+
+  it("rejects an unknown failureAlert channel on cron.add before the mutation (#102596)", async () => {
+    // Single configured channel so the default announce delivery passes and
+    // validation reaches the failureAlert channel.
+    setRuntimeConfig(slackConfig());
+
+    const { context, respond } = await invokeCronAdd(
+      agentTurnCronParams({
+        name: "unknown failure-alert channel",
+        failureAlert: { channel: "C0EXAMPLE01" },
+      }),
+    );
+
+    expect(context.cron.add).not.toHaveBeenCalled();
+    expectResponseError(respond, {
+      code: "INVALID_REQUEST",
+      messageIncludes: "failureAlert.channel",
+    });
+  });
+
   it("rejects announce targets prefixed for a different explicit delivery channel", async () => {
     setRuntimeConfig(telegramSlackConfig());
 
