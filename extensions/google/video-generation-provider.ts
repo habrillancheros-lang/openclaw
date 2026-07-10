@@ -56,18 +56,22 @@ function resolveGoogleVideoRestBaseUrl(configuredBaseUrl?: string): string {
   return `${configuredBaseUrl ?? "https://generativelanguage.googleapis.com"}/v1beta`;
 }
 
-function resolveGoogleVideoRestModelPath(model: string): string {
+function normalizeGoogleVideoModel(model: string | undefined): string {
   const trimmed = normalizeOptionalString(model) || DEFAULT_GOOGLE_VIDEO_MODEL;
   if (trimmed.startsWith("google/models/")) {
+    return trimmed.slice("google/models/".length);
+  }
+  if (trimmed.startsWith("google/")) {
     return trimmed.slice("google/".length);
   }
   if (trimmed.startsWith("models/")) {
-    return trimmed;
+    return trimmed.slice("models/".length);
   }
-  if (trimmed.startsWith("google/")) {
-    return `models/${trimmed.slice("google/".length)}`;
-  }
-  return `models/${trimmed}`;
+  return trimmed;
+}
+
+function resolveGoogleVideoRestModelPath(model: string): string {
+  return `models/${normalizeGoogleVideoModel(model)}`;
 }
 
 function parseVideoSize(size: string | undefined): { width: number; height: number } | undefined {
@@ -476,7 +480,7 @@ export function buildGoogleVideoGenerationProvider(): VideoGenerationProvider {
         }),
       };
       const durationSeconds = resolveDurationSeconds(req.durationSeconds);
-      const model = normalizeOptionalString(req.model) || DEFAULT_GOOGLE_VIDEO_MODEL;
+      const model = normalizeGoogleVideoModel(req.model);
       const aspectRatio = resolveAspectRatio({ aspectRatio: req.aspectRatio, size: req.size });
       const resolution = resolveResolution({ resolution: req.resolution, size: req.size });
       const hasReferenceInputs =
