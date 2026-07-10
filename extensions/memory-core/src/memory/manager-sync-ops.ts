@@ -2637,7 +2637,15 @@ export abstract class MemoryManagerSyncOps {
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
       ...fallbackRequest,
+    }).catch(() => {
+      log.warn(
+        "memory embeddings: fallback provider creation failed; staying with current provider",
+      );
+      return undefined;
     });
+    if (!fallbackResult) {
+      return false;
+    }
 
     const fallbackState = applyMemoryFallbackProviderState({
       current: {

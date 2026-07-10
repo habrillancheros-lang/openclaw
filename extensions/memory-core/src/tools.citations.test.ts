@@ -729,4 +729,103 @@ describe("memory tools", () => {
       error: "primary read failed",
     });
   });
+
+  it("returns structured error when corpus=wiki supplement get throws", async () => {
+    // memory_get corpus=wiki bypasses memory read entirely and calls
+    // getSupplementMemoryReadResult directly. If the supplement's get()
+    // throws, the tool must return a structured disabled result instead
+    // of crashing with an unhandled rejection.
+    registerMemoryCorpusSupplement("memory-wiki", {
+      search: async () => [],
+      get: async () => {
+        throw new Error("wiki supplement get failed");
+      },
+    });
+
+    const tool = createMemoryGetToolOrThrow();
+    const result = await tool.execute("call_get_wiki_throws", {
+      path: "entities/alpha.md",
+      corpus: "wiki",
+    });
+
+    const details = result.details as {
+      path: string;
+      text: string;
+      disabled: boolean;
+      error: string;
+    };
+    expect(details).toEqual({
+      path: "entities/alpha.md",
+      text: "",
+      disabled: true,
+      error: expect.stringContaining("wiki supplement get failed"),
+    });
+  });
+
+  it("returns unavailable result when all supplements fail to search", async () => {
+    // When every registered supplement's search() throws, the function
+    // must surface the outage via unavailable-phase handling instead of
+    // silently returning an empty success.
+    registerMemoryCorpusSupplement("broken-a", {
+      search: async () => {
+        throw new Error("supplement A failed");
+      },
+      get: async () => null,
+    });
+    registerMemoryCorpusSupplement("broken-b", {
+      search: async () => {
+        throw new Error("supplement B failed");
+      },
+      get: async () => null,
+    });
+
+    const tool = createMemorySearchToolOrThrow();
+    const result = await tool.execute("call_search_all_both_broken", {
+      query: "anything",
+      corpus: "all",
+    });
+
+    expectUnavailableMemorySearchDetails(result.details, {
+      error: expect.stringContaining("All corpus supplements failed to search"),
+      warning: expect.stringContaining("unavailable"),
+      action: expect.any(String),
+    });
+  });
+
+  it("isolates per-supplement search failures so one broken supplement does not discard results from others", async () => {
+    // Two supplements: one throws on search(), one returns valid results.
+    // Memory search returns nothing so only supplement results are visible.
+    // The broken supplement must not prevent the healthy one's results
+    // from being returned.
+    setMemorySearchImpl(async () => []);
+    registerMemoryCorpusSupplement("broken-wiki", {
+      search: async () => {
+        throw new Error("broken supplement search failed");
+      },
+      get: async () => null,
+    });
+    registerMemoryCorpusSupplement("healthy-wiki", {
+      search: async () => [
+        {
+          corpus: "wiki",
+          path: "entities/alpha.md",
+          title: "Alpha",
+          kind: "entity",
+          score: 4,
+          snippet: "Alpha wiki entry",
+        },
+      ],
+      get: async () => null,
+    });
+
+    const tool = createMemorySearchToolOrThrow();
+    const result = await tool.execute("call_search_all_one_broken", {
+      query: "alpha",
+      corpus: "all",
+    });
+
+    const details = result.details as { results: Array<{ path: string }> };
+    expect(details.results).toHaveLength(1);
+    expect(details.results[0]?.path).toBe("entities/alpha.md");
+  });
 });
