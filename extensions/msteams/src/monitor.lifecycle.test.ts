@@ -135,19 +135,31 @@ const isSigninInvokeAuthorized = vi.hoisted(() => vi.fn(async () => true));
 const isCardActionInvokeAuthorized = vi.hoisted(() => vi.fn(async () => true));
 const runMSTeamsFileConsentInvokeHandler = vi.hoisted(() => vi.fn(async () => {}));
 const loadMSTeamsSdkWithAuth = vi.hoisted(() =>
-  vi.fn(async (_creds?: unknown, _options?: unknown) => ({
-    app: {
-      on: vi.fn(),
-      event: vi.fn(),
-      onTokenExchange: vi.fn(async () => ({ status: 200 })),
-      onVerifyState: vi.fn(async () => ({ status: 200 })),
-      initialize: vi.fn(async () => {}),
-      tokenManager: {
-        getBotToken: vi.fn(async () => ({ toString: (): string => "bot-token" })),
-        getGraphToken: vi.fn(async () => ({ toString: (): string => "graph-token" })),
+  vi.fn(async (_creds?: unknown, options?: unknown) => {
+    const cloud = (options as { cloud?: string } | undefined)?.cloud;
+    const tokenServiceUrl =
+      cloud === "USGov"
+        ? "https://tokengcch.botframework.azure.us"
+        : cloud === "USGovDoD"
+          ? "https://apiDoD.botframework.azure.us"
+          : cloud === "China"
+            ? "https://token.botframework.azure.cn"
+            : "https://token.botframework.com";
+    return {
+      app: {
+        on: vi.fn(),
+        event: vi.fn(),
+        onTokenExchange: vi.fn(async () => ({ status: 200 })),
+        onVerifyState: vi.fn(async () => ({ status: 200 })),
+        initialize: vi.fn(async () => {}),
+        cloud: { tokenServiceUrl },
+        tokenManager: {
+          getBotToken: vi.fn(async () => ({ toString: (): string => "bot-token" })),
+          getGraphToken: vi.fn(async () => ({ toString: (): string => "graph-token" })),
+        },
       },
-    },
-  })),
+    };
+  }),
 );
 
 const ssoTokenStore = vi.hoisted(() => ({
@@ -265,6 +277,54 @@ function createStores() {
   };
 }
 
+async function getLoadedMSTeamsApp() {
+  const sdkResultPromise = loadMSTeamsSdkWithAuth.mock.results[0]?.value;
+  if (!sdkResultPromise) {
+    throw new Error("expected loadMSTeamsSdkWithAuth result");
+  }
+  return (await sdkResultPromise).app;
+}
+
+async function getRegisteredMSTeamsRoute(
+  name: string,
+): Promise<(ctx: unknown) => Promise<unknown>> {
+  const app = await getLoadedMSTeamsApp();
+  const route = app.on.mock.calls.find((call: [string, unknown]) => call[0] === name)?.[1];
+  if (typeof route !== "function") {
+    throw new Error(`expected ${name} handler`);
+  }
+  return route as (ctx: unknown) => Promise<unknown>;
+}
+
+function createJsonResponse(body: unknown, status = 200): globalThis.Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function getFetchInputUrl(input: string | URL | Request): string {
+  return typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+}
+
+function createOversizedResponse(): globalThis.Response {
+  const chunk = new Uint8Array(64 * 1024).fill(0x41);
+  let sent = 0;
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 272) {
+          controller.close();
+          return;
+        }
+        sent += 1;
+        controller.enqueue(chunk);
+      },
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
 function requireRegisteredMSTeamsConfig(): OpenClawConfig {
   const registered = registerMSTeamsHandlers.mock.calls[0]?.[1] as
     | { cfg?: OpenClawConfig }
@@ -285,6 +345,7 @@ describe("monitorMSTeamsProvider lifecycle", () => {
     resolveAllowlistMocks.resolveMSTeamsUserAllowlist.mockReset().mockResolvedValue([]);
     isSigninInvokeAuthorized.mockReset().mockResolvedValue(true);
     isCardActionInvokeAuthorized.mockReset().mockResolvedValue(true);
+    vi.unstubAllGlobals();
     runMSTeamsFileConsentInvokeHandler.mockReset().mockResolvedValue(undefined);
     ssoTokenStore.get.mockClear();
     ssoTokenStore.save.mockClear();
@@ -455,12 +516,45 @@ describe("monitorMSTeamsProvider lifecycle", () => {
     await task;
   });
 
-  it("gates SDK SSO invoke routes and persists successful signin events", async () => {
+  it("routes SDK SSO invokes through the bounded OpenClaw User Token helper", async () => {
     const abort = new AbortController();
     const cfg = createConfig(0);
     updateMSTeamsConfig(cfg, {
       sso: { enabled: true, connectionName: "graph" },
     });
+    const fetchMock = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit): Promise<globalThis.Response> => {
+        const url = getFetchInputUrl(input);
+        if (url.includes("/api/usertoken/exchange")) {
+          expect(init?.method).toBe("POST");
+          expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer mock-token");
+          expect(typeof init?.body).toBe("string");
+          if (typeof init?.body !== "string") {
+            throw new Error("expected token exchange body to be a JSON string");
+          }
+          expect(JSON.parse(init.body)).toEqual({ token: "exchangeable-token" });
+          return createJsonResponse({
+            channelId: "msteams",
+            connectionName: "graph",
+            token: "delegated-token-exchange",
+            expiration: "2030-01-01T00:00:00Z",
+          });
+        }
+        if (url.includes("/api/usertoken/GetToken")) {
+          expect(init?.method).toBe("GET");
+          expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer mock-token");
+          expect(url).toContain("code=654321");
+          return createJsonResponse({
+            channelId: "msteams",
+            connectionName: "graph",
+            token: "delegated-token-state",
+            expiration: "2031-02-03T04:05:06Z",
+          });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
 
     const task = monitorMSTeamsProvider({
       cfg,
@@ -478,55 +572,49 @@ describe("monitorMSTeamsProvider lifecycle", () => {
       oauthDefaultConnectionName: "graph",
     });
 
-    const sdkResultPromise = loadMSTeamsSdkWithAuth.mock.results[0]?.value;
-    if (!sdkResultPromise) {
-      throw new Error("expected loadMSTeamsSdkWithAuth result");
-    }
-    const sdkResult = await sdkResultPromise;
-    const app = sdkResult.app;
+    const app = await getLoadedMSTeamsApp();
     expect(app.on).toHaveBeenCalledWith("signin.token-exchange", expect.any(Function));
     expect(app.on).toHaveBeenCalledWith("signin.verify-state", expect.any(Function));
     expect(app.event).toHaveBeenCalledWith("signin", expect.any(Function));
 
-    const tokenExchangeHandler = app.on.mock.calls.find(
-      (call: [string, unknown]) => call[0] === "signin.token-exchange",
-    )?.[1];
-    expect(typeof tokenExchangeHandler).toBe("function");
-    if (typeof tokenExchangeHandler !== "function") {
-      throw new Error("expected signin token-exchange handler");
-    }
+    const tokenExchangeHandler = await getRegisteredMSTeamsRoute("signin.token-exchange");
     const exchangeResult = await tokenExchangeHandler({
-      activity: { from: { id: "29:user", aadObjectId: "aad-user" } },
-    });
-    expect(exchangeResult).toEqual({ status: 200 });
-    expect(app.onTokenExchange).toHaveBeenCalledTimes(1);
-
-    const signinHandler = app.event.mock.calls.find(
-      (call: [string, unknown]) => call[0] === "signin",
-    )?.[1];
-    expect(typeof signinHandler).toBe("function");
-    if (typeof signinHandler !== "function") {
-      throw new Error("expected signin event handler");
-    }
-
-    signinHandler({
-      activity: { from: { id: "29:user", aadObjectId: "aad-user" } },
-      token: {
-        connectionName: "graph",
-        token: "delegated-graph-token",
-        expiration: "2030-01-01T00:00:00Z",
+      activity: {
+        type: "invoke",
+        name: "signin/tokenExchange",
+        channelId: "msteams",
+        from: { id: "29:user", aadObjectId: "aad-user" },
+        value: {
+          id: "exchange-1",
+          connectionName: "graph",
+          token: "exchangeable-token",
+        },
       },
     });
+    expect(exchangeResult).toEqual({ status: 200 });
 
-    await vi.waitFor(() => {
-      expect(isSigninInvokeAuthorized).toHaveBeenCalledTimes(2);
-      expect(ssoTokenStore.save).toHaveBeenCalledTimes(2);
+    const verifyStateHandler = await getRegisteredMSTeamsRoute("signin.verify-state");
+    const verifyResult = await verifyStateHandler({
+      activity: {
+        type: "invoke",
+        name: "signin/verifyState",
+        channelId: "msteams",
+        from: { id: "29:user", aadObjectId: "aad-user" },
+        value: { state: "654321" },
+      },
     });
+    expect(verifyResult).toEqual({ status: 200 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(isSigninInvokeAuthorized).toHaveBeenCalledTimes(2);
+    expect(app.onTokenExchange).not.toHaveBeenCalled();
+    expect(app.onVerifyState).not.toHaveBeenCalled();
+    expect(ssoTokenStore.save).toHaveBeenCalledTimes(4);
     expect(ssoTokenStore.save).toHaveBeenCalledWith(
       expect.objectContaining({
         connectionName: "graph",
         userId: "29:user",
-        token: "delegated-graph-token",
+        token: "delegated-token-exchange",
         expiresAt: "2030-01-01T00:00:00Z",
       }),
     );
@@ -534,10 +622,187 @@ describe("monitorMSTeamsProvider lifecycle", () => {
       expect.objectContaining({
         connectionName: "graph",
         userId: "aad-user",
-        token: "delegated-graph-token",
+        token: "delegated-token-exchange",
         expiresAt: "2030-01-01T00:00:00Z",
       }),
     );
+    expect(ssoTokenStore.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionName: "graph",
+        userId: "29:user",
+        token: "delegated-token-state",
+        expiresAt: "2031-02-03T04:05:06Z",
+      }),
+    );
+    expect(ssoTokenStore.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionName: "graph",
+        userId: "aad-user",
+        token: "delegated-token-state",
+        expiresAt: "2031-02-03T04:05:06Z",
+      }),
+    );
+
+    abort.abort();
+    await task;
+  });
+
+  it("preserves the SDK cloud User Token service URL for registered SSO routes", async () => {
+    const abort = new AbortController();
+    const cfg = createConfig(0);
+    updateMSTeamsConfig(cfg, {
+      cloud: "USGov",
+      serviceUrl: "https://smba.infra.gov.teams.microsoft.us/teams",
+      sso: { enabled: true, connectionName: "graph" },
+    });
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request): Promise<globalThis.Response> => {
+      const url = getFetchInputUrl(input);
+      requestedUrls.push(url);
+      if (url.includes("/api/usertoken/exchange")) {
+        return createJsonResponse({
+          channelId: "msteams",
+          connectionName: "graph",
+          token: "gov-token-exchange",
+        });
+      }
+      if (url.includes("/api/usertoken/GetToken")) {
+        return createJsonResponse({
+          channelId: "msteams",
+          connectionName: "graph",
+          token: "gov-token-state",
+        });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const task = monitorMSTeamsProvider({
+      cfg,
+      runtime: createRuntime(),
+      abortSignal: abort.signal,
+      conversationStore: createStores().conversationStore,
+      pollStore: createStores().pollStore,
+    });
+
+    await vi.waitFor(() => {
+      expect(registerMSTeamsHandlers).toHaveBeenCalled();
+    });
+
+    expect(loadMSTeamsSdkWithAuth.mock.calls[0]?.[1]).toMatchObject({
+      cloud: "USGov",
+      serviceUrl: "https://smba.infra.gov.teams.microsoft.us/teams",
+      oauthDefaultConnectionName: "graph",
+    });
+
+    const tokenExchangeHandler = await getRegisteredMSTeamsRoute("signin.token-exchange");
+    await expect(
+      tokenExchangeHandler({
+        activity: {
+          type: "invoke",
+          name: "signin/tokenExchange",
+          channelId: "msteams",
+          from: { id: "29:user" },
+          value: {
+            id: "exchange-gov",
+            connectionName: "graph",
+            token: "exchangeable-token",
+          },
+        },
+      }),
+    ).resolves.toEqual({ status: 200 });
+
+    const verifyStateHandler = await getRegisteredMSTeamsRoute("signin.verify-state");
+    await expect(
+      verifyStateHandler({
+        activity: {
+          type: "invoke",
+          name: "signin/verifyState",
+          channelId: "msteams",
+          from: { id: "29:user" },
+          value: { state: "654321" },
+        },
+      }),
+    ).resolves.toEqual({ status: 200 });
+
+    expect(requestedUrls).toHaveLength(2);
+    expect(requestedUrls).toEqual([
+      expect.stringMatching(
+        /^https:\/\/tokengcch\.botframework\.azure\.us\/api\/usertoken\/exchange\?/,
+      ),
+      expect.stringMatching(
+        /^https:\/\/tokengcch\.botframework\.azure\.us\/api\/usertoken\/GetToken\?/,
+      ),
+    ]);
+
+    abort.abort();
+    await task;
+  });
+
+  it("rejects oversized User Token responses through registered SSO routes", async () => {
+    const abort = new AbortController();
+    const cfg = createConfig(0);
+    updateMSTeamsConfig(cfg, {
+      sso: { enabled: true, connectionName: "graph" },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => createOversizedResponse()),
+    );
+
+    const task = monitorMSTeamsProvider({
+      cfg,
+      runtime: createRuntime(),
+      abortSignal: abort.signal,
+      conversationStore: createStores().conversationStore,
+      pollStore: createStores().pollStore,
+    });
+
+    await vi.waitFor(() => {
+      expect(registerMSTeamsHandlers).toHaveBeenCalled();
+    });
+
+    const app = await getLoadedMSTeamsApp();
+    const tokenExchangeHandler = await getRegisteredMSTeamsRoute("signin.token-exchange");
+    await expect(
+      tokenExchangeHandler({
+        activity: {
+          type: "invoke",
+          name: "signin/tokenExchange",
+          channelId: "msteams",
+          from: { id: "29:user", aadObjectId: "aad-user" },
+          value: {
+            id: "exchange-oversized",
+            connectionName: "graph",
+            token: "exchangeable-token",
+          },
+        },
+      }),
+    ).resolves.toEqual({
+      status: 412,
+      body: {
+        id: "exchange-oversized",
+        connectionName: "graph",
+        failureDetail: "unable to exchange token...",
+      },
+    });
+
+    const verifyStateHandler = await getRegisteredMSTeamsRoute("signin.verify-state");
+    await expect(
+      verifyStateHandler({
+        activity: {
+          type: "invoke",
+          name: "signin/verifyState",
+          channelId: "msteams",
+          from: { id: "29:user", aadObjectId: "aad-user" },
+          value: { state: "654321" },
+        },
+      }),
+    ).resolves.toEqual({ status: 412 });
+
+    expect(app.onTokenExchange).not.toHaveBeenCalled();
+    expect(app.onVerifyState).not.toHaveBeenCalled();
+    expect(ssoTokenStore.save).not.toHaveBeenCalled();
 
     abort.abort();
     await task;
