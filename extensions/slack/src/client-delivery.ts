@@ -1,19 +1,20 @@
 // Slack plugin module owns WebClient-scoped message and file delivery primitives.
 import type { MessageMetadata } from "@slack/types";
 import type { Block, KnownBlock, WebClient } from "@slack/web-api";
+import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-import {
-  postSlackMessageWithIdentityFallback,
-  type SlackPostMessageIdentity,
-} from "./post-message-identity.js";
 import {
   appendSlackDataVisualizationFallbackText,
   hasSlackDataVisualizationBlock,
   isSlackInvalidBlocksError,
 } from "./data-visualization.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
+import {
+  postSlackMessageWithIdentityFallback,
+  type SlackPostMessageIdentity,
+} from "./post-message-identity.js";
 import {
   buildSlackPostMessagePayload,
   type SlackPostMessagePayload,
@@ -23,9 +24,21 @@ import { loadOutboundMediaFromUrl } from "./runtime-api.js";
 import { truncateSlackText } from "./truncate.js";
 
 const SLACK_UPLOAD_SSRF_POLICY = {
-  allowedHostnames: ["*.slack.com", "*.slack-edge.com", "*.slack-files.com"],
+  // Slack negotiates the capability URL, but file bytes must still stay on
+  // Slack-owned hosts if that control-plane response is ever compromised.
+  hostnameAllowlist: [
+    "slack.com",
+    "*.slack.com",
+    "slack-edge.com",
+    "*.slack-edge.com",
+    "slack-files.com",
+    "*.slack-files.com",
+    "slack-gov.com",
+    "*.slack-gov.com",
+  ],
   allowRfc2544BenchmarkRange: true,
 };
+const SLACK_UPLOAD_POST_TIMEOUT_MS = 120_000;
 const SLACK_DNS_RETRY_CODES = new Set(["EAI_AGAIN", "ENOTFOUND", "UND_ERR_DNS_RESOLVE_FAILED"]);
 const SLACK_DNS_RETRY_ATTEMPTS = 2;
 const SLACK_DNS_RETRY_BASE_DELAY_MS = 250;
@@ -72,6 +85,16 @@ function delaySlackDnsRetry(attempt: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, SLACK_DNS_RETRY_BASE_DELAY_MS * Math.max(1, attempt));
   });
+}
+
+function resolveSlackUploadTimeoutLogUrl(url: string): string | undefined {
+  // Slack puts the upload capability in the URL path. Timeout diagnostics may
+  // name the origin, but must not retain that capability-bearing path.
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function withSlackDnsRequestRetry<T>(
@@ -180,27 +203,42 @@ export async function uploadSlackFile(params: {
     throw new Error(`Failed to get upload URL: ${uploadUrlResp.error ?? "unknown error"}`);
   }
   const uploadFileId = uploadUrlResp.file_id;
-  const { response: uploadResp, release } = await fetchWithSsrFGuard(
-    withTrustedEnvProxyGuardedFetchMode({
-      url: uploadUrlResp.upload_url,
-      init: {
-        method: "POST",
-        ...(contentType ? { headers: { "Content-Type": contentType } } : {}),
-        body: new Uint8Array(buffer) as BodyInit,
-      },
-      policy: SLACK_UPLOAD_SSRF_POLICY,
-      auditContext: params.auditContext ?? "slack-upload-file",
-    }),
-  );
+  // Bound only the byte transfer. Completion may commit server-side before its
+  // response arrives, so timing it out would create unsafe unknown-send retries.
+  const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = buildTimeoutAbortSignal({
+    timeoutMs: SLACK_UPLOAD_POST_TIMEOUT_MS,
+    operation: "slack-upload-file",
+    url: resolveSlackUploadTimeoutLogUrl(uploadUrlResp.upload_url),
+  });
   try {
-    if (!uploadResp.ok) {
-      throw new Error(`Failed to upload file: HTTP ${uploadResp.status}`);
+    const { response: uploadResp, release } = await fetchWithSsrFGuard(
+      withTrustedEnvProxyGuardedFetchMode({
+        url: uploadUrlResp.upload_url,
+        init: {
+          method: "POST",
+          ...(contentType ? { headers: { "Content-Type": contentType } } : {}),
+          body: new Uint8Array(buffer) as BodyInit,
+        },
+        signal: uploadTimeoutSignal,
+        requireHttps: true,
+        policy: SLACK_UPLOAD_SSRF_POLICY,
+        auditContext: params.auditContext ?? "slack-upload-file",
+      }),
+    );
+    try {
+      if (uploadResp.status !== 200) {
+        throw new Error(`Failed to upload file: HTTP ${uploadResp.status}`);
+      }
+    } finally {
+      await release();
     }
   } finally {
-    await release();
+    cleanupUploadTimeout();
   }
 
   await params.onPlatformSendDispatch?.();
+  // Slack allows this finalize call only once. Keep only the pre-connect DNS
+  // retry; a timeout or broader retry would create an unknown-send state.
   const completeResp = await withSlackDnsRequestRetry("files.completeUploadExternal", () =>
     params.client.files.completeUploadExternal({
       files: [{ id: uploadFileId, title: uploadTitle }],
