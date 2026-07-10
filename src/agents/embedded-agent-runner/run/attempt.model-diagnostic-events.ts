@@ -141,6 +141,136 @@ function streamDeltaByteLength(chunk: Record<string, unknown>): number | undefin
   return undefined;
 }
 
+type PlainJsonPropertyValue =
+  | { json: string; kind: "value" }
+  | { kind: "omit" }
+  | { kind: "fallback" };
+
+function plainJsonPropertyValue(value: unknown): PlainJsonPropertyValue {
+  switch (typeof value) {
+    case "string":
+    case "number":
+    case "boolean":
+      return { kind: "value", json: JSON.stringify(value) ?? "null" };
+    case "undefined":
+    case "symbol":
+      return { kind: "omit" };
+    case "object":
+      return value === null ? { kind: "value", json: "null" } : { kind: "fallback" };
+    case "bigint":
+    case "function":
+      return { kind: "fallback" };
+  }
+  return { kind: "fallback" };
+}
+
+function utf8JsonPlainDataObjectByteLengthWithoutOwnKey(
+  object: Record<string, unknown>,
+  excludedKey: string,
+): number | undefined {
+  // Keep the fast path limited to plain data values; anything with JSON hooks,
+  // accessors, or nested object semantics falls back to JSON.stringify below.
+  if ("toJSON" in object) {
+    return undefined;
+  }
+  let bytes = 2;
+  let hasEntry = false;
+  for (const key of Object.keys(object)) {
+    if (key === excludedKey) {
+      continue;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    if (!descriptor || !("value" in descriptor)) {
+      return undefined;
+    }
+    const propertyValue = plainJsonPropertyValue(descriptor.value);
+    if (propertyValue.kind === "omit") {
+      continue;
+    }
+    if (propertyValue.kind !== "value") {
+      return undefined;
+    }
+    if (hasEntry) {
+      bytes += 1;
+    }
+    bytes += Buffer.byteLength(JSON.stringify(key), "utf8") + 1;
+    bytes += Buffer.byteLength(propertyValue.json, "utf8");
+    hasEntry = true;
+  }
+  return bytes;
+}
+
+function canHideOwnPropertyWithProxy(object: Record<string, unknown>, key: string): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(object, key);
+  return (
+    descriptor === undefined || (descriptor.configurable === true && Object.isExtensible(object))
+  );
+}
+
+function utf8JsonObjectByteLengthWithoutOwnKeyViaProxy(
+  object: Record<string, unknown>,
+  excludedKey: string,
+): number | undefined {
+  const snapshotlessObject = new Proxy(object, {
+    get(target, property, receiver) {
+      if (property === excludedKey) {
+        return undefined;
+      }
+      return Reflect.get(target, property, receiver);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      if (property === excludedKey) {
+        return undefined;
+      }
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+    has(target, property) {
+      if (property === excludedKey) {
+        return false;
+      }
+      return Reflect.has(target, property);
+    },
+    ownKeys(target) {
+      return Reflect.ownKeys(target).filter((property) => property !== excludedKey);
+    },
+  });
+  return utf8JsonByteLength(snapshotlessObject);
+}
+
+function utf8JsonObjectByteLengthWithoutOwnKeyViaSnapshot(
+  object: Record<string, unknown>,
+  excludedKey: string,
+): number | undefined {
+  const snapshotlessObject = Object.create(Object.getPrototypeOf(object)) as Record<
+    string,
+    unknown
+  >;
+  for (const key of Reflect.ownKeys(object)) {
+    if (key === excludedKey) {
+      continue;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    if (descriptor) {
+      Object.defineProperty(snapshotlessObject, key, descriptor);
+    }
+  }
+  return utf8JsonByteLength(snapshotlessObject);
+}
+
+function utf8JsonObjectByteLengthWithoutOwnKey(
+  object: Record<string, unknown>,
+  excludedKey: string,
+): number | undefined {
+  const plainDataBytes = utf8JsonPlainDataObjectByteLengthWithoutOwnKey(object, excludedKey);
+  if (plainDataBytes !== undefined) {
+    return plainDataBytes;
+  }
+  if (canHideOwnPropertyWithProxy(object, excludedKey)) {
+    return utf8JsonObjectByteLengthWithoutOwnKeyViaProxy(object, excludedKey);
+  }
+  return utf8JsonObjectByteLengthWithoutOwnKeyViaSnapshot(object, excludedKey);
+}
+
 function responseStreamChunkByteLengthUnchecked(chunk: unknown): number | undefined {
   if (!isRecord(chunk)) {
     return utf8JsonByteLength(chunk);
@@ -152,10 +282,7 @@ function responseStreamChunkByteLengthUnchecked(chunk: unknown): number | undefi
   if (!("partial" in chunk)) {
     return utf8JsonByteLength(chunk);
   }
-  // Plain stream deltas can carry an accumulated partial snapshot. Byte metrics
-  // count the new stream payload, not the answer-so-far replay.
-  const { partial: _partial, ...snapshotlessChunk } = chunk;
-  return utf8JsonByteLength(snapshotlessChunk);
+  return utf8JsonObjectByteLengthWithoutOwnKey(chunk, "partial");
 }
 
 function responseStreamChunkByteLength(chunk: unknown): number | undefined {
@@ -382,23 +509,38 @@ function baseModelCallEvent(
   trace: DiagnosticTraceContext,
   promptStats: ModelCallPromptStats | undefined,
 ): ModelCallEventBase {
-  return {
+  const event: ModelCallEventBase = {
     runId: ctx.runId,
     callId,
-    ...(ctx.sessionKey && { sessionKey: ctx.sessionKey }),
-    ...(ctx.sessionId && { sessionId: ctx.sessionId }),
     provider: ctx.provider,
     model: ctx.model,
-    ...(ctx.api && { api: ctx.api }),
-    ...(ctx.transport && { transport: ctx.transport }),
-    ...(ctx.contextTokenBudget ? { contextTokenBudget: ctx.contextTokenBudget } : {}),
-    ...(ctx.contextWindowSource ? { contextWindowSource: ctx.contextWindowSource } : {}),
-    ...(ctx.contextWindowReferenceTokens
-      ? { contextWindowReferenceTokens: ctx.contextWindowReferenceTokens }
-      : {}),
-    ...(promptStats ? { promptStats } : {}),
     trace,
   };
+  if (ctx.sessionKey) {
+    event.sessionKey = ctx.sessionKey;
+  }
+  if (ctx.sessionId) {
+    event.sessionId = ctx.sessionId;
+  }
+  if (ctx.api) {
+    event.api = ctx.api;
+  }
+  if (ctx.transport) {
+    event.transport = ctx.transport;
+  }
+  if (ctx.contextTokenBudget) {
+    event.contextTokenBudget = ctx.contextTokenBudget;
+  }
+  if (ctx.contextWindowSource) {
+    event.contextWindowSource = ctx.contextWindowSource;
+  }
+  if (ctx.contextWindowReferenceTokens) {
+    event.contextWindowReferenceTokens = ctx.contextWindowReferenceTokens;
+  }
+  if (promptStats) {
+    event.promptStats = promptStats;
+  }
+  return event;
 }
 
 function modelContentPrivateData(modelContent: DiagnosticModelCallContent | undefined) {
