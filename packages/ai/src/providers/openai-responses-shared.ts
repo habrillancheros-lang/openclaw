@@ -42,6 +42,7 @@ import {
   withFirstStreamEventTimeout,
 } from "../utils/stream-first-event-timeout.js";
 import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { hasInlineMediaData } from "./media-blocks.js";
 import {
   resolveOpenAIReasoningEffortForModel,
   supportsOpenAIReasoningEffort,
@@ -414,7 +415,9 @@ export function convertResponsesMessages<TApi extends Api>(
     } else if (msg.role === "toolResult") {
       const textResult = extractToolResultText(msg.content);
       const sanitizedTextResult = sanitizeSurrogates(textResult);
-      const hasImages = msg.content.some((c): c is ImageContent => c.type === "image");
+      const hasImages = msg.content.some(
+        (c): c is ImageContent => c.type === "image" && hasInlineMediaData(c),
+      );
       const mediaPlaceholder = describeToolResultMediaPlaceholder(msg.content);
       const hasText = sanitizedTextResult.trim().length > 0;
       const [callId] = msg.toolCallId.split("|");
@@ -436,7 +439,9 @@ export function convertResponsesMessages<TApi extends Api>(
         }
 
         for (const block of msg.content) {
-          if (block.type === "image") {
+          // Payload-less image blocks would produce an empty data URI the
+          // provider rejects; their placeholder text already replays above.
+          if (block.type === "image" && hasInlineMediaData(block)) {
             contentParts.push({
               type: "input_image",
               detail: "auto",

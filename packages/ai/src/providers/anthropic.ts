@@ -85,6 +85,7 @@ import {
 import { resolveCacheRetention } from "./cache-retention.js";
 import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
+import { hasInlineMediaData } from "./media-blocks.js";
 import { adjustMaxTokensForThinking, buildBaseOptions } from "./simple-options.js";
 import {
   describeToolResultMediaPlaceholder,
@@ -169,7 +170,10 @@ function convertContentBlocks(
     Array.isArray(content) &&
     content.some(
       (item) =>
-        item && typeof item === "object" && (item as Record<string, unknown>).type === "image",
+        item &&
+        typeof item === "object" &&
+        (item as Record<string, unknown>).type === "image" &&
+        hasInlineMediaData(item),
     );
 
   if (!hasImages) {
@@ -202,7 +206,9 @@ function convertContentBlocks(
       blocks.push({ type: "text" as const, text: sanitizeSurrogates(blockText) });
       hasTextBlock = true;
     }
-    if (record.type !== "image") {
+    // A payload-less image block would produce an empty base64 source the API
+    // rejects; its placeholder text was already emitted above.
+    if (record.type !== "image" || !hasInlineMediaData(record)) {
       continue;
     }
     blocks.push({

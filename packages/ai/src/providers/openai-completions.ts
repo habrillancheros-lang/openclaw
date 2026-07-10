@@ -53,6 +53,7 @@ import {
 import { resolveCacheRetention } from "./cache-retention.js";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
+import { hasInlineMediaData } from "./media-blocks.js";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.js";
 import { mapOpenAIStopReason } from "./openai-stop-reason.js";
 import {
@@ -1221,7 +1222,9 @@ export function convertMessages(
 
         if (hasImages && model.input.includes("image")) {
           for (const block of toolMsg.content) {
-            if (isImageContentBlock(block)) {
+            // Skip payload-less image blocks: an empty data URI is an invalid
+            // image part the provider rejects.
+            if (isImageContentBlock(block) && hasInlineMediaData(block)) {
               imageBlocks.push({
                 type: "image_url",
                 image_url: {

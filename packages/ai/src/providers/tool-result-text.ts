@@ -1,41 +1,22 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getAiTransportHost } from "../host.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+import {
+  AUDIO_TOOL_RESULT_TYPES,
+  hasMediaPayload,
+  IMAGE_TOOL_RESULT_TYPES,
+  MEDIA_ONLY_TOOL_RESULT_TYPES,
+  readMediaMimeType as readMimeType,
+} from "./media-blocks.js";
 
 const PROVIDER_TOOL_RESULT_MAX_CHARS = 8000;
-const IMAGE_TOOL_RESULT_TYPES = new Set(["image", "image_url", "input_image"]);
-const AUDIO_TOOL_RESULT_TYPES = new Set(["audio", "input_audio", "output_audio"]);
-const MEDIA_ONLY_TOOL_RESULT_TYPES = new Set([
-  ...IMAGE_TOOL_RESULT_TYPES,
-  ...AUDIO_TOOL_RESULT_TYPES,
-]);
 const INLINE_DATA_URI_PATTERN =
   /(^|[^A-Za-z0-9_])data:([a-z][a-z0-9.+-]*\/[a-z0-9.+-]+(?:;[a-z0-9.+-]+=[^,;"'\s]+|;base64)*,[^\s"'<>)]+)/gi;
-const MIME_KEY_CANDIDATES = [
-  "mimeType",
-  "mime_type",
-  "mediaType",
-  "media_type",
-  "contentType",
-  "content_type",
-];
 const TEXTUAL_MIME_PATTERN =
   /^(?:text\/|application\/(?:json|ld\+json|x-ndjson|xml|javascript|x-www-form-urlencoded)|[^/]+\/[^+]+\+(?:json|xml)$)/i;
 const OPAQUE_OR_BINARY_FIELD_RE = /^(?:blob|buffer|bytes|encrypted_content|encrypted_stdout)$/i;
-
-function readMimeType(value: unknown): string | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  for (const key of MIME_KEY_CANDIDATES) {
-    const mimeType = value[key];
-    if (typeof mimeType === "string" && mimeType.trim().length > 0) {
-      return mimeType;
-    }
-  }
-  return undefined;
-}
+const MISSING_IMAGE_PAYLOAD_TEXT = "[image omitted: missing payload]";
+const MISSING_AUDIO_PAYLOAD_TEXT = "[audio omitted: missing payload]";
 
 function isBinaryMimeType(mimeType: string): boolean {
   const normalized = mimeType.split(";", 1)[0]?.trim().toLowerCase();
@@ -131,20 +112,23 @@ export function describeToolResultMediaPlaceholder(blocks: readonly unknown[]): 
     }
     const record = block as Record<string, unknown>;
     const type = typeof record.type === "string" ? record.type : undefined;
-    const mimeType = readMimeType(record);
-
-    if (
-      (type && IMAGE_TOOL_RESULT_TYPES.has(type)) ||
-      mimeType?.toLowerCase().startsWith("image/")
-    ) {
-      hasImage = true;
+    // A text block's mime metadata describes its own text (e.g. SVG source),
+    // not attached media.
+    const mimeType = type === "text" ? undefined : readMimeType(record)?.toLowerCase();
+    const looksImage =
+      (type ? IMAGE_TOOL_RESULT_TYPES.has(type) : false) || mimeType?.startsWith("image/") === true;
+    const looksAudio =
+      (type ? AUDIO_TOOL_RESULT_TYPES.has(type) : false) || mimeType?.startsWith("audio/") === true;
+    if (!looksImage && !looksAudio) {
+      continue;
     }
-    if (
-      (type && AUDIO_TOOL_RESULT_TYPES.has(type)) ||
-      mimeType?.toLowerCase().startsWith("audio/")
-    ) {
-      hasAudio = true;
+    // A media-shaped block with no payload is a malformed husk, not attached
+    // media; advertising it would point the model at media that was never sent.
+    if (!hasMediaPayload(record)) {
+      continue;
     }
+    hasImage ||= looksImage;
+    hasAudio ||= looksAudio;
   }
 
   if (hasImage && hasAudio) {
@@ -165,7 +149,17 @@ export function extractToolResultBlockText(block: unknown): string | undefined {
   }
   const record = block as Record<string, unknown>;
   if (typeof record.type === "string" && MEDIA_ONLY_TOOL_RESULT_TYPES.has(record.type)) {
-    return undefined;
+    if (hasMediaPayload(record)) {
+      // Genuine media replays through the provider media paths, not as text.
+      return undefined;
+    }
+    // A media-labeled husk with no payload has nothing to render on the media
+    // path. Surface a fixed placeholder: dropping the block makes the tool
+    // output vanish for the model, and JSON-stringifying it can leak nested
+    // payload-shaped fields into provider text.
+    return AUDIO_TOOL_RESULT_TYPES.has(record.type)
+      ? MISSING_AUDIO_PAYLOAD_TEXT
+      : MISSING_IMAGE_PAYLOAD_TEXT;
   }
   if (record.type === "text") {
     const text = typeof record.text === "string" ? record.text : "";
