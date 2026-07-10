@@ -535,7 +535,11 @@ export function createSessionMcpRuntime(params: {
   const createdAt = Date.now();
   let lastUsedAt = createdAt;
   let activeLeases = 0;
+  let disposeStarted = false;
+  let forceDisposeRequested = false;
   let disposed = false;
+  let disposeInFlight: Promise<void> | undefined;
+  const leaseDrainers: Array<() => void> = [];
   let catalog: McpToolCatalog | null = null;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
   let catalogInvalidationGeneration = 0;
@@ -574,6 +578,28 @@ export function createSessionMcpRuntime(params: {
     if (disposed) {
       throw createDisposedError(params.sessionId);
     }
+  };
+  const failIfDisposing = () => {
+    if (disposed || disposeStarted) {
+      throw createDisposedError(params.sessionId);
+    }
+  };
+  const resolveLeaseDrainers = (force = false) => {
+    if (!force && activeLeases !== 0) {
+      return;
+    }
+    const drainers = leaseDrainers.splice(0);
+    for (const resolve of drainers) {
+      resolve();
+    }
+  };
+  const waitForActiveLeases = async () => {
+    if (activeLeases === 0 || forceDisposeRequested) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      leaseDrainers.push(resolve);
+    });
   };
   const requireConnectedSession = (serverName: string): BundleMcpSession => {
     const session = sessions.get(serverName);
@@ -934,6 +960,7 @@ export function createSessionMcpRuntime(params: {
       return activeLeases;
     },
     acquireLease() {
+      failIfDisposing();
       activeLeases += 1;
       let released = false;
       return () => {
@@ -942,6 +969,7 @@ export function createSessionMcpRuntime(params: {
         }
         released = true;
         activeLeases = Math.max(0, activeLeases - 1);
+        resolveLeaseDrainers();
         // Release is not use: refreshing lastUsedAt here defeats the idle-sweep TTL.
       };
     },
@@ -1009,16 +1037,30 @@ export function createSessionMcpRuntime(params: {
           ),
       );
     },
-    async dispose() {
+    async dispose(disposeParams) {
       if (disposed) {
         return;
       }
-      disposed = true;
-      catalog = null;
-      catalogInFlight = undefined;
-      const sessionsToClose = Array.from(sessions.values());
-      sessions.clear();
-      await Promise.allSettled(sessionsToClose.map((session) => disposeSession(session)));
+      disposeStarted = true;
+      if (disposeParams?.force === true) {
+        forceDisposeRequested = true;
+        resolveLeaseDrainers(true);
+      }
+      disposeInFlight ??= (async () => {
+        if (!forceDisposeRequested) {
+          await waitForActiveLeases();
+        }
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        catalog = null;
+        catalogInFlight = undefined;
+        const sessionsToClose = Array.from(sessions.values());
+        sessions.clear();
+        await Promise.allSettled(sessionsToClose.map((session) => disposeSession(session)));
+      })();
+      await disposeInFlight;
     },
   };
 }
@@ -1224,7 +1266,9 @@ function createSessionMcpRuntimeManager(
           allRuntimes.add(runtime);
         }
       }
-      await Promise.allSettled(Array.from(allRuntimes, (runtime) => runtime.dispose()));
+      await Promise.allSettled(
+        Array.from(allRuntimes, (runtime) => runtime.dispose({ force: true })),
+      );
     },
     sweepIdleRuntimes,
     listSessionIds() {

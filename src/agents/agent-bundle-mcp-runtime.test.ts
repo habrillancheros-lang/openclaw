@@ -1816,6 +1816,74 @@ process.on("SIGINT", shutdown);`,
     await expect(retireSessionMcpRuntime({ sessionId: " ", reason: "test" })).resolves.toBe(false);
   });
 
+  it("waits for active materialization leases before retiring a session runtime", async () => {
+    const runtime = await getOrCreateSessionMcpRuntime({
+      sessionId: "session-retire-active-lease",
+      sessionKey: "agent:test:session-retire-active-lease",
+      workspaceDir: "/workspace",
+    });
+    const materialized = await materializeBundleMcpToolsForRun({ runtime });
+
+    let retired = false;
+    const retirePromise = retireSessionMcpRuntime({
+      sessionId: "session-retire-active-lease",
+      reason: "test",
+    }).then((value) => {
+      retired = true;
+      return value;
+    });
+    await Promise.resolve();
+
+    expect(retired).toBe(false);
+    expect(runtime.activeLeases).toBe(1);
+    expect(() => runtime.acquireLease?.()).toThrow(
+      "bundle-mcp runtime disposed for session session-retire-active-lease",
+    );
+
+    await materialized.dispose();
+
+    await expect(retirePromise).resolves.toBe(true);
+    expect(retired).toBe(true);
+    expect(testing.getCachedSessionIds()).not.toContain("session-retire-active-lease");
+    await expect(materializeBundleMcpToolsForRun({ runtime })).rejects.toThrow(
+      "bundle-mcp runtime disposed for session session-retire-active-lease",
+    );
+  });
+
+  it("lets force disposal preempt normal retirement waiting on a lease", async () => {
+    const runtime = await getOrCreateSessionMcpRuntime({
+      sessionId: "session-force-dispose-active-lease",
+      sessionKey: "agent:test:session-force-dispose-active-lease",
+      workspaceDir: "/workspace",
+    });
+    const materialized = await materializeBundleMcpToolsForRun({ runtime });
+
+    let normalDisposed = false;
+    const normalDispose = runtime.dispose().then(() => {
+      normalDisposed = true;
+    });
+    await Promise.resolve();
+
+    expect(normalDisposed).toBe(false);
+    expect(runtime.activeLeases).toBe(1);
+
+    let forcedDisposed = false;
+    const forcedDispose = runtime.dispose({ force: true }).then(() => {
+      forcedDisposed = true;
+    });
+
+    await forcedDispose;
+    await normalDispose;
+
+    expect(forcedDisposed).toBe(true);
+    expect(normalDisposed).toBe(true);
+    expect(runtime.activeLeases).toBe(1);
+    await expect(materializeBundleMcpToolsForRun({ runtime })).rejects.toThrow(
+      "bundle-mcp runtime disposed for session session-force-dispose-active-lease",
+    );
+    await materialized.dispose();
+  });
+
   it("retires global session runtimes by session key", async () => {
     await getOrCreateSessionMcpRuntime({
       sessionId: "session-retire-key",

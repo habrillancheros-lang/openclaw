@@ -82,7 +82,7 @@ export type SessionMcpRuntime = {
   readResource?: (serverName: string, uri: string) => Promise<unknown>;
   listPrompts?: (serverName: string) => Promise<unknown>;
   getPrompt?: (serverName: string, name: string, args?: Record<string, string>) => Promise<unknown>;
-  dispose: () => Promise<void>;
+  dispose: (params?: { force?: boolean }) => Promise<void>;
 };
 
 /** Manager for session-scoped MCP runtimes and their idle lifecycle. */
