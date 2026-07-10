@@ -741,7 +741,14 @@ describe("deliverReplies message_sent hook", () => {
     sendMock.mockResolvedValue({ messageId: "suppressed", channelId: "C123", suppressed: true });
 
     const result = await deliverReplies(
-      baseParams({ replies: [{ text: ":hammer_and_wrench: `pnpm test`" }] }),
+      baseParams({
+        replies: [
+          {
+            text: ":hammer_and_wrench: `pnpm test`",
+            channelData: { slack: { progressChrome: true } },
+          },
+        ],
+      }),
     );
 
     expect(sendMock).toHaveBeenCalledOnce();
@@ -758,7 +765,13 @@ describe("deliverReplies message_sent hook", () => {
 
     const result = await deliverReplies(
       baseParams({
-        replies: [{ text: ":hammer_and_wrench: `pnpm test`" }, { text: "final answer" }],
+        replies: [
+          {
+            text: ":hammer_and_wrench: `pnpm test`",
+            channelData: { slack: { progressChrome: true } },
+          },
+          { text: "final answer" },
+        ],
       }),
     );
 

@@ -139,6 +139,8 @@ type SlackSendOpts = {
   onPlatformSendDispatch?: () => Promise<void>;
   /** Persist each concrete platform send before any later chunk can fail. */
   onDeliveryResult?: (result: SlackSendResult) => Promise<void> | void;
+  /** Internal typed signal: this payload is tool/progress chrome, not arbitrary user-facing text. */
+  progressChrome?: true;
 };
 
 type SlackWebApiErrorData = {
@@ -260,7 +262,10 @@ function readSlackRequestErrorMessage(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-export function detectSlackProgressChromeReaction(text: string): string | undefined {
+export function detectSlackProgressChromeReaction(
+  text: string,
+  opts: { progressChrome?: boolean } = {},
+): string | undefined {
   const trimmed = text.trim();
   const shortcodeMatch = /^:([a-z0-9_+-]+):\s+([\s\S]*)$/i.exec(trimmed);
   const unicodeMatch = /^(\p{Extended_Pictographic}\ufe0f?)\s+([\s\S]*)$/u.exec(trimmed);
@@ -272,6 +277,11 @@ export function detectSlackProgressChromeReaction(text: string): string | undefi
   const body = (shortcodeMatch?.[2] ?? unicodeMatch?.[2] ?? "").trim();
   if (!reaction || !body) {
     return undefined;
+  }
+
+  const hasStandaloneBacktickCommand = /^`[^`\n]{1,240}`$/.test(body);
+  if (!opts.progressChrome) {
+    return hasStandaloneBacktickCommand ? reaction : undefined;
   }
 
   const progressLabelMatch =
@@ -290,7 +300,6 @@ export function detectSlackProgressChromeReaction(text: string): string | undefi
       progressLabelRemainder,
     );
   const progressLabel = progressLabelMatch?.[1]?.toLowerCase().replace(/\s+/g, " ") ?? "";
-  const hasStandaloneBacktickCommand = /^`[^`\n]{1,240}`$/.test(body);
   const isPlainCommandProgressRemainder =
     /^(exec|run|bash|cmd)$/.test(progressLabel) &&
     Boolean(progressLabelRemainder) &&
@@ -1158,7 +1167,9 @@ async function sendMessageSlackQueuedInner(params: {
     return result;
   };
   if (!blocks && !opts.mediaUrl) {
-    const progressReaction = detectSlackProgressChromeReaction(trimmedMessage);
+    const progressReaction = detectSlackProgressChromeReaction(trimmedMessage, {
+      progressChrome: opts.progressChrome === true,
+    });
     if (progressReaction) {
       if (opts.threadTs) {
         try {

@@ -12,6 +12,7 @@ import {
 import {
   deliverTextOrMediaReply,
   getReplyPayloadTtsSupplement,
+  isFastModeAutoProgressPayload,
   resolveSendableOutboundReplyParts,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
@@ -37,6 +38,17 @@ import {
 
 export function readSlackReplyBlocks(payload: ReplyPayload) {
   return resolveSlackReplyBlocks(payload);
+}
+
+function isSlackProgressChromePayload(payload: ReplyPayload): boolean {
+  const slackData = payload.channelData?.slack;
+  return (
+    isFastModeAutoProgressPayload(payload) ||
+    (Boolean(slackData) &&
+      typeof slackData === "object" &&
+      !Array.isArray(slackData) &&
+      (slackData as { progressChrome?: unknown }).progressChrome === true)
+  );
 }
 
 function resolveSlackMediaHookSpokenText(payload: ReplyPayload): string | undefined {
@@ -94,6 +106,7 @@ export async function deliverReplies(params: {
     threadTs?: string | undefined;
     mediaUrl?: string | undefined;
     blocks?: (Block | KnownBlock)[] | undefined;
+    progressChrome?: true | undefined;
   }): Promise<SlackSendResult> => {
     return await sendMessageSlack(params.target, input.text, {
       cfg: params.cfg,
@@ -102,6 +115,7 @@ export async function deliverReplies(params: {
       accountId: params.accountId,
       mediaUrl: input.mediaUrl,
       blocks: input.blocks,
+      ...(input.progressChrome ? { progressChrome: true } : {}),
       ...(params.eventScope
         ? {
             client: params.eventScope.client,
@@ -178,6 +192,7 @@ export async function deliverReplies(params: {
           text: trimmed,
           threadTs,
           ...(slackBlocks?.length ? { blocks: slackBlocks } : {}),
+          ...(isSlackProgressChromePayload(payload) ? { progressChrome: true } : {}),
         });
       } catch (error) {
         emitFailed(trimmed, error);
@@ -214,6 +229,7 @@ export async function deliverReplies(params: {
           lastResult = await sendReply({
             text: trimmed,
             threadTs,
+            ...(isSlackProgressChromePayload(payload) ? { progressChrome: true } : {}),
           });
         },
         sendMedia: async ({ mediaUrl, caption }) => {

@@ -212,6 +212,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
       threadTs: "171234.000",
     });
 
@@ -234,6 +235,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
       threadTs: "171234.000",
     });
 
@@ -256,6 +258,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
       threadTs: "171234.000",
     });
 
@@ -281,6 +284,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
         token: "xoxb-test",
         cfg: SLACK_TEST_CFG,
         client,
+        progressChrome: true,
         threadTs: "171234.000",
       },
     );
@@ -304,6 +308,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
       threadTs: "171234.000",
     });
 
@@ -326,6 +331,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
       threadTs: "171234.000",
     });
 
@@ -348,6 +354,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
       threadTs: "171234.000",
     });
 
@@ -373,6 +380,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
         token: "xoxb-test",
         cfg: SLACK_TEST_CFG,
         client,
+        progressChrome: true,
         threadTs: "171234.000",
       },
     );
@@ -399,6 +407,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
         token: "xoxb-test",
         cfg: SLACK_TEST_CFG,
         client,
+        progressChrome: true,
         threadTs: "171234.000",
       },
     );
@@ -438,6 +447,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
     });
 
     expect(client.chat.postMessage).not.toHaveBeenCalled();
@@ -455,6 +465,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
       token: "xoxb-test",
       cfg: SLACK_TEST_CFG,
       client,
+      progressChrome: true,
       threadTs: "171234.000",
     });
 
@@ -488,6 +499,9 @@ describe("sendMessageSlack customize-scope fallback", () => {
     expect(
       detectSlackProgressChromeReaction("✍️ I wrote the summary and verified production."),
     ).toBeUndefined();
+    expect(detectSlackProgressChromeReaction("🔍 Search: #general")).toBeUndefined();
+    expect(detectSlackProgressChromeReaction("✍️ Write: README.md")).toBeUndefined();
+    expect(detectSlackProgressChromeReaction("📧 Message: @alice")).toBeUndefined();
   });
 
   it("retries without identity when needed contains chat:write.customize", async () => {
