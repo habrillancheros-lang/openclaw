@@ -603,6 +603,7 @@ export abstract class MemoryManagerSyncOps {
       configuredScopeHash: resolveConfiguredScopeHash({
         workspaceDir: this.workspaceDir,
         extraPaths: this.settings.extraPaths,
+        excludePaths: this.settings.excludePaths,
         multimodal: {
           enabled: this.settings.multimodal.enabled,
           modalities: this.settings.multimodal.modalities,
@@ -1987,6 +1988,7 @@ export abstract class MemoryManagerSyncOps {
       this.workspaceDir,
       this.settings.extraPaths,
       this.settings.multimodal,
+      this.settings.excludePaths,
     );
     const fileEntries = (
       await runWithConcurrency(
@@ -2439,6 +2441,7 @@ export abstract class MemoryManagerSyncOps {
       configuredScopeHash: resolveConfiguredScopeHash({
         workspaceDir: this.workspaceDir,
         extraPaths: this.settings.extraPaths,
+        excludePaths: this.settings.excludePaths,
         multimodal: {
           enabled: this.settings.multimodal.enabled,
           modalities: this.settings.multimodal.modalities,
@@ -2762,6 +2765,7 @@ export abstract class MemoryManagerSyncOps {
         scopeHash: resolveConfiguredScopeHash({
           workspaceDir: this.workspaceDir,
           extraPaths: this.settings.extraPaths,
+          excludePaths: this.settings.excludePaths,
           multimodal: {
             enabled: this.settings.multimodal.enabled,
             modalities: this.settings.multimodal.modalities,
