@@ -249,15 +249,15 @@ function resolveReplyToMessageId(params: {
   return trimmed || undefined;
 }
 
-type FeishuMediaReplyMode = {
+type FeishuReplyMode = {
   replyToMessageId: string | undefined;
   replyInThread: boolean;
 };
 
-function resolveFeishuMediaReplyMode(params: {
+function resolveFeishuReplyMode(params: {
   replyToId?: string | null;
   threadId?: string | number | null;
-}): FeishuMediaReplyMode {
+}): FeishuReplyMode {
   const trimmedReplyToId = params.replyToId?.trim() || undefined;
   const replyToMessageId = resolveReplyToMessageId(params);
   const replyInThread = params.threadId != null && !trimmedReplyToId;
@@ -384,7 +384,7 @@ export const feishuOutbound: ChannelOutboundAdapter = {
       });
     }
 
-    const replyToMessageId = resolveReplyToMessageId({
+    const { replyToMessageId, replyInThread } = resolveFeishuReplyMode({
       replyToId: ctx.replyToId,
       threadId: ctx.threadId,
     });
@@ -461,7 +461,7 @@ export const feishuOutbound: ChannelOutboundAdapter = {
             to: ctx.to,
             card,
             replyToMessageId,
-            replyInThread: ctx.threadId != null && !ctx.replyToId,
+            replyInThread,
             accountId: ctx.accountId ?? undefined,
           }),
       }),
@@ -479,7 +479,7 @@ export const feishuOutbound: ChannelOutboundAdapter = {
       mediaLocalRoots,
       identity,
     }) => {
-      const { replyToMessageId, replyInThread } = resolveFeishuMediaReplyMode({
+      const { replyToMessageId, replyInThread } = resolveFeishuReplyMode({
         replyToId,
         threadId,
       });
@@ -568,7 +568,7 @@ export const feishuOutbound: ChannelOutboundAdapter = {
       threadId,
       onDeliveryResult,
     }) => {
-      const { replyToMessageId, replyInThread } = resolveFeishuMediaReplyMode({
+      const { replyToMessageId, replyInThread } = resolveFeishuReplyMode({
         replyToId,
         threadId,
       });
