@@ -1233,6 +1233,26 @@ describe("feishuOutbound.sendPayload native cards", () => {
     expect(commentThreadParams()?.content).toBe("Review this");
     expectFeishuResult(result, "reply_msg");
   });
+
+  it("treats whitespace-only replyToId as absent for replyInThread on native cards", async () => {
+    const text = JSON.stringify({
+      schema: "2.0",
+      body: { elements: [{ tag: "markdown", content: "hello" }] },
+    });
+
+    await feishuOutbound.sendPayload?.({
+      cfg: emptyConfig,
+      to: "chat_1",
+      text,
+      replyToId: "   ",
+      threadId: "om_topic_root",
+      accountId: "main",
+      payload: { text },
+    });
+
+    expect(sendCardCall()?.replyToMessageId).toBe("om_topic_root");
+    expect(sendCardCall()?.replyInThread).toBe(true);
+  });
 });
 
 describe("feishuOutbound comment-thread routing", () => {
