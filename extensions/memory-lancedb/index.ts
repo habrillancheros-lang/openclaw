@@ -25,6 +25,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { readFiniteNumberParam, readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import { resolveLivePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { ensureGlobalUndiciEnvProxyDispatcher } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalRecord as asRecord,
@@ -1428,6 +1429,28 @@ export default definePluginEntry({
     const embeddings = createEmbeddings(api, cfg);
     const autoCaptureCursors = new Map<string, AutoCaptureCursor>();
     let memoryRecallCooldown: { until: number; error: string } | undefined;
+    // Mirrors core resolveMemorySearchConfig gating: the per-agent entry wins
+    // over agents.defaults, and unset means enabled. Without this gate, shared
+    // LanceDB memories leak into agents that disabled memory search (#103590).
+    const agentMemorySearchEnabled = (agentId: string | undefined): boolean => {
+      const runtimeCfg = api.runtime.config?.current?.() as OpenClawConfig | undefined;
+      if (!runtimeCfg) {
+        return true;
+      }
+      // Normalize both sides: configured ids like "XiaoHuo" or ids with stray
+      // whitespace must still hit their per-agent override, not the default.
+      const normalizedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
+      const agentEntry = normalizedAgentId
+        ? runtimeCfg.agents?.list?.find(
+            (entry) => normalizeAgentId(entry.id ?? "") === normalizedAgentId,
+          )
+        : undefined;
+      return (
+        agentEntry?.memorySearch?.enabled ??
+        runtimeCfg.agents?.defaults?.memorySearch?.enabled ??
+        true
+      );
+    };
     const resolveCurrentHookConfig = () => {
       const runtimePluginConfig = resolveLivePluginConfigObject(
         api.runtime.config?.current
@@ -1863,9 +1886,12 @@ export default definePluginEntry({
     // ========================================================================
 
     // Auto-recall: inject relevant memories during prompt build
-    api.on("before_prompt_build", async (event) => {
+    api.on("before_prompt_build", async (event, ctx) => {
       const currentCfg = resolveCurrentHookConfig();
       if (!currentCfg.autoRecall) {
+        return undefined;
+      }
+      if (!agentMemorySearchEnabled(ctx?.agentId)) {
         return undefined;
       }
       if (!event.prompt || event.prompt.length < 5) {
@@ -1925,6 +1951,11 @@ export default definePluginEntry({
     api.on("agent_end", async (event, ctx) => {
       const currentCfg = resolveCurrentHookConfig();
       if (!currentCfg.autoCapture) {
+        return;
+      }
+      // Capture is the sibling leak: a memory-disabled agent's conversations
+      // must not be written into the shared store other agents recall from.
+      if (!agentMemorySearchEnabled(ctx?.agentId)) {
         return;
       }
       if (!event.success || !event.messages || event.messages.length === 0) {
