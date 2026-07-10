@@ -64,6 +64,7 @@ import {
   resolveFeishuGroupSenderActivationIngressAccess,
   resolveFeishuReplyPolicy,
 } from "./policy.js";
+import { inlineReplacePostImages } from "./post-image-inline.js";
 import { resolveFeishuReasoningPreviewEnabled } from "./reasoning-preview.js";
 import { createFeishuReplyDispatcher } from "./reply-dispatcher.js";
 import { getFeishuRuntime } from "./runtime.js";
@@ -1013,14 +1014,32 @@ export async function handleFeishuMessage(params: {
       accountId: account.accountId,
     });
     const mediaList = mediaResolution.media;
+    let postImagePathByKey: Map<string, string> | undefined;
+    // content_v2 images: rewrite ![alt](image_key) in the body to ![alt](local_path)
+    // before deriving agent-facing content so successful downloads reach the agent.
+    if (ctx.contentType === "post") {
+      postImagePathByKey = new Map<string, string>();
+      for (const media of mediaList) {
+        if (media.sourceKey) {
+          postImagePathByKey.set(media.sourceKey, media.path);
+        }
+      }
+      if (postImagePathByKey.size > 0) {
+        ctx.content = inlineReplacePostImages(ctx.content, postImagePathByKey);
+      }
+    }
     const mediaFailurePresentation = resolveFeishuMediaFailurePresentation(
       event.message.content,
       event.message.message_type,
     );
+    const mediaFailureBody =
+      mediaFailurePresentation.unavailableBody && postImagePathByKey && postImagePathByKey.size > 0
+        ? inlineReplacePostImages(mediaFailurePresentation.unavailableBody, postImagePathByKey)
+        : (mediaFailurePresentation.unavailableBody ?? ctx.content);
     const mediaFailureContent =
       mediaResolution.unavailableCount > 0
         ? formatInboundMediaUnavailableText({
-            body: mediaFailurePresentation.unavailableBody ?? ctx.content,
+            body: mediaFailureBody,
             mediaPlaceholder: mediaFailurePresentation.mediaPlaceholder,
             notice: `[feishu ${mediaResolution.unavailableCount > 1 ? `${mediaResolution.unavailableCount} attachments` : "attachment"} unavailable]`,
           })

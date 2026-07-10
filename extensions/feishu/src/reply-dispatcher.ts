@@ -30,11 +30,6 @@ import { FeishuStreamingSession, mergeStreamingText } from "./streaming-card.js"
 import { resolveReceiveIdType } from "./targets.js";
 import { addTypingIndicator, removeTypingIndicator, type TypingIndicatorState } from "./typing.js";
 
-/** Detect if text contains markdown elements that benefit from card rendering */
-function shouldUseCard(text: string): boolean {
-  return /```[\s\S]*?```/.test(text) || /\|.+\|[\r\n]+\|[-:| ]+\|/.test(text);
-}
-
 function mergeStreamingFinalText(
   previousText: string,
   nextText: string,
@@ -256,7 +251,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     fallbackLimit: 4000,
   });
   const chunkMode = core.channel.text.resolveChunkMode(cfg, "feishu");
-  const tableMode = core.channel.text.resolveMarkdownTableMode({ cfg, channel: "feishu" });
   const renderMode = account.config?.renderMode ?? "auto";
   const streamingEnabled = account.config?.streaming !== false && renderMode !== "raw";
   const coreBlockStreamingEnabled = account.config?.blockStreaming === true;
@@ -491,19 +485,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
 
   const sendChunkedTextReply = async (paramsLocal: {
     text: string;
-    useCard: boolean;
     infoKind?: string;
     sendChunk: (params: { chunk: string; isFirst: boolean }) => Promise<void>;
   }) => {
-    const chunkSource = paramsLocal.useCard
-      ? paramsLocal.text
-      : core.channel.text.convertMarkdownTables(paramsLocal.text, tableMode);
-    const chunkText = paramsLocal.useCard
-      ? core.channel.text.chunkMarkdownTextWithMode
-      : core.channel.text.chunkTextWithMode;
+    const chunkSource = paramsLocal.text;
     const chunks = resolveTextChunksWithFallback(
       chunkSource,
-      chunkText(chunkSource, textChunkLimit, chunkMode),
+      core.channel.text.chunkMarkdownTextWithMode(chunkSource, textChunkLimit, chunkMode),
     );
     for (const [index, chunk] of chunks.entries()) {
       await paramsLocal.sendChunk({
@@ -538,7 +526,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           sentFallbackText = true;
           await sendChunkedTextReply({
             text: options.fallbackText,
-            useCard: false,
             infoKind: "final",
             sendChunk: async ({ chunk }) => {
               await sendMessageFeishu({
@@ -565,7 +552,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               sentFallbackText = true;
               await sendChunkedTextReply({
                 text: fallbackText,
-                useCard: false,
                 infoKind: "final",
                 sendChunk: async ({ chunk }) => {
                   await sendMessageFeishu({
@@ -680,8 +666,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         const useStaticCard =
           hasText &&
           (renderMode === "card" ||
-            (info?.kind === "block" && coreBlockStreamingEnabled && renderMode !== "raw") ||
-            (renderMode === "auto" && shouldUseCard(text)));
+            (info?.kind === "block" && coreBlockStreamingEnabled && renderMode !== "raw"));
         const useStreamingCard =
           hasText &&
           streamingEnabled &&
@@ -727,7 +712,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
                 const isFirstBlock = !sentIndependentBlockText;
                 await sendChunkedTextReply({
                   text,
-                  useCard: false,
                   infoKind: "block",
                   sendChunk: async ({ chunk, isFirst }) => {
                     await sendMessageFeishu({
@@ -792,7 +776,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             const cardNote = resolveCardNote(agentId, identity, prefixContext.prefixContext);
             await sendChunkedTextReply({
               text,
-              useCard: true,
               infoKind: info?.kind,
               sendChunk: async ({ chunk }) => {
                 await sendStructuredCardFeishu({
@@ -811,7 +794,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           } else {
             await sendChunkedTextReply({
               text,
-              useCard: false,
               infoKind: info?.kind,
               sendChunk: async ({ chunk, isFirst }) => {
                 await sendMessageFeishu({
