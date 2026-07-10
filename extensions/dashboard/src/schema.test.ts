@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_DASHBOARD_WORKSPACE } from "./default-workspace.js";
+import { validateWorkspaceDoc, type WorkspaceDoc } from "./schema.js";
+
+function validDoc(): WorkspaceDoc {
+  return structuredClone(DEFAULT_DASHBOARD_WORKSPACE);
+}
+
+function expectInvalid(mutator: (doc: WorkspaceDoc) => void, message: string) {
+  const doc = validDoc();
+  mutator(doc);
+
+  expect(() => validateWorkspaceDoc(doc)).toThrow(message);
+}
+
+describe("dashboard workspace schema", () => {
+  it("accepts the default workspace seed", () => {
+    expect(validateWorkspaceDoc(validDoc())).toEqual(validDoc());
+  });
+
+  it("rejects invalid tab slugs", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.slug = "Bad Slug";
+    }, "tabs[0].slug");
+  });
+
+  it("rejects duplicate tab slugs", () => {
+    expectInvalid((doc) => {
+      doc.tabs.push({ ...structuredClone(doc.tabs[0]!), title: "Duplicate" });
+    }, "duplicate tab slug");
+  });
+
+  it("rejects widget grid overflow", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.grid = { x: 10, y: 0, w: 3, h: 2 };
+    }, "x + w");
+  });
+
+  it("rejects invalid widget kinds", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.kind = "builtin:unknown";
+    }, "widgets[0].kind");
+  });
+
+  it("rejects invalid binding unions", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        bad: { source: "command", value: "date" } as never,
+      };
+    }, "bindings.bad.source");
+  });
+
+  it("rejects non-allowlisted rpc binding methods at write time", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets[0]!.bindings = {
+        sessions: { source: "rpc", method: "config.get" },
+      };
+    }, "bindings.sessions.method is not allowlisted");
+  });
+
+  it("rejects tabs and widgets over the caps", () => {
+    expectInvalid((doc) => {
+      doc.tabs = Array.from({ length: 33 }, (_, index) => ({
+        ...structuredClone(doc.tabs[0]!),
+        slug: `tab-${index}`,
+      }));
+    }, "tabs must contain at most 32 entries");
+
+    expectInvalid((doc) => {
+      doc.tabs[0]!.widgets = Array.from({ length: 25 }, (_, index) => ({
+        ...structuredClone(doc.tabs[0]!.widgets[0]!),
+        id: `w_${index}`,
+      }));
+    }, "widgets must contain at most 24 entries");
+  });
+
+  it("rejects invalid createdBy provenance", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.createdBy = "robot" as never;
+    }, "createdBy");
+  });
+
+  it("accepts a private tab with an owner and preserves both fields", () => {
+    const doc = validDoc();
+    doc.tabs[0]!.visibility = "private";
+    doc.tabs[0]!.owner = "device:abc-123";
+    const validated = validateWorkspaceDoc(doc);
+    expect(validated.tabs[0]).toMatchObject({ visibility: "private", owner: "device:abc-123" });
+  });
+
+  it("drops visibility when shared (shared is the omitted default)", () => {
+    const doc = validDoc();
+    doc.tabs[0]!.visibility = "shared";
+    const validated = validateWorkspaceDoc(doc);
+    expect(validated.tabs[0]!.visibility).toBeUndefined();
+  });
+
+  it("rejects an invalid visibility value", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.visibility = "secret" as never;
+    }, "visibility");
+  });
+
+  it("rejects an invalid owner identity", () => {
+    expectInvalid((doc) => {
+      doc.tabs[0]!.owner = "bad owner!";
+    }, "owner");
+  });
+});
