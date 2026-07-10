@@ -15,6 +15,7 @@
 @import "./styles/codex-sessions.css";
 @import "./styles/dreams.css";
 @import "./styles/lobster-pet.css";
+@import "./styles/dashboard.css";
 @import "./styles/workboard.css";
 @import "./styles/skill-workshop.css";
 @import "@create-markdown/preview/themes/system.css";
