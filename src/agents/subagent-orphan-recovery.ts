@@ -35,6 +35,8 @@ import {
   replaceSubagentRunAfterSteer,
 } from "./subagent-registry-steer-runtime.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isStaleUnendedSubagentRun } from "./subagent-run-liveness.js";
+import { getSubagentSessionStartedAt } from "./subagent-session-metrics.js";
 
 const log = createSubsystemLogger("subagent-interrupted-resume");
 
@@ -260,6 +262,41 @@ export async function recoverOrphanedSubagentSessions(params: {
           continue;
         }
 
+        // Runs that are too old to be worth recovering must be finalized
+        // so they don't remain in an unended state. The scheduler only
+        // retries failedRuns; a plain skip would leave the run orphaned.
+        if (isStaleUnendedSubagentRun(runRecord, now)) {
+          const staleStartedAt = getSubagentSessionStartedAt(runRecord) ?? now;
+          const staleAgeSeconds = Math.round((now - staleStartedAt) / 1000);
+          const staleError = `stale aborted subagent run not resumed (${staleAgeSeconds}s old, exceeds stale-run window)`;
+          try {
+            const updated = await finalizeInterruptedSubagentRun({
+              runId,
+              error: staleError,
+            });
+            if (updated === 0) {
+              result.failed++;
+              result.failedRuns.push({
+                runId,
+                childSessionKey,
+                error: staleError,
+              });
+            } else {
+              result.skipped++;
+            }
+          } catch (err: unknown) {
+            const error = formatErrorMessage(err);
+            log.warn(`finalize stale run ${runId}: ${error}`);
+            result.failed++;
+            result.failedRuns.push({
+              runId,
+              childSessionKey,
+              error,
+            });
+          }
+          continue;
+        }
+
         const recoveryGate = evaluateSubagentRecoveryGate(entry, now);
         if (!recoveryGate.allowed) {
           if (recoveryGate.shouldMarkWedged) {
@@ -454,11 +491,12 @@ export function scheduleOrphanRecovery(params: {
             return;
           }
           const attempts = attempt + 1;
+          // A child session may already have a newer generation. Retire only
+          // the exact run that exhausted recovery so its successor stays live.
           void Promise.allSettled(
             result.failedRuns.map((run) =>
               finalizeInterruptedSubagentRun({
                 runId: run.runId,
-                childSessionKey: run.childSessionKey,
                 error: buildRecoveryFailureMessage({
                   attempts,
                   error: run.error,

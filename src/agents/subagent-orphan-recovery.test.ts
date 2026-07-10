@@ -201,6 +201,68 @@ describe("subagent-orphan-recovery", () => {
     });
   });
 
+  it("finalizes stale aborted runs instead of resuming them", async () => {
+    mockSingleAbortedSession();
+    const now = Date.now();
+    const staleSessionStartedAt = now - 3 * 60 * 60 * 1_000;
+    const activeRuns = createActiveRuns(
+      createTestRunRecord({
+        createdAt: staleSessionStartedAt,
+        startedAt: now - 60_000,
+        sessionStartedAt: staleSessionStartedAt,
+      }),
+    );
+
+    const result = await recoverOrphanedSubagentSessions({
+      getActiveRuns: () => activeRuns,
+    });
+
+    expect(result.recovered).toBe(0);
+    expect(result.failed).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(gateway.callGateway).not.toHaveBeenCalled();
+    expect(subagentRegistrySteerRuntime.finalizeInterruptedSubagentRun).toHaveBeenCalledOnce();
+    const finalizeParams = requireRecord(
+      firstCallParam(
+        vi.mocked(subagentRegistrySteerRuntime.finalizeInterruptedSubagentRun).mock.calls,
+        "stale finalize",
+      ),
+      "stale finalize params",
+    );
+    expect(finalizeParams).toEqual({
+      runId: "run-1",
+      error: "stale aborted subagent run not resumed (10800s old, exceeds stale-run window)",
+    });
+  });
+
+  it("reports stale finalization failures for scheduler retry", async () => {
+    mockSingleAbortedSession();
+    vi.mocked(subagentRegistrySteerRuntime.finalizeInterruptedSubagentRun).mockResolvedValueOnce(0);
+    const staleStartedAt = Date.now() - 3 * 60 * 60 * 1_000;
+    const activeRuns = createActiveRuns(
+      createTestRunRecord({
+        createdAt: staleStartedAt,
+        startedAt: staleStartedAt,
+      }),
+    );
+
+    const result = await recoverOrphanedSubagentSessions({
+      getActiveRuns: () => activeRuns,
+    });
+
+    expect(result.recovered).toBe(0);
+    expect(result.failed).toBe(1);
+    expect(result.skipped).toBe(0);
+    expect(result.failedRuns).toEqual([
+      {
+        runId: "run-1",
+        childSessionKey: "agent:main:subagent:test-session-1",
+        error: expect.stringContaining("stale aborted subagent run not resumed"),
+      },
+    ]);
+    expect(gateway.callGateway).not.toHaveBeenCalled();
+  });
+
   it("skips runs that have already ended", async () => {
     const activeRuns = new Map<string, SubagentRunRecord>();
     activeRuns.set(
@@ -653,9 +715,10 @@ describe("subagent-orphan-recovery", () => {
       ),
       "interrupted run finalization params",
     );
-    expect(finalizeParams.runId).toBe("run-1");
-    expect(finalizeParams.childSessionKey).toBe("agent:main:subagent:test-session-1");
-    expect(finalizeParams.error).toContain("Automatic recovery failed after 2 attempts");
-    expect(finalizeParams.error).toContain("service restart");
+    expect(finalizeParams).toEqual({
+      runId: "run-1",
+      error:
+        "Subagent run was interrupted by a gateway restart or connection loss. Automatic recovery failed after 2 attempts. Please retry. (service restart)",
+    });
   });
 });
