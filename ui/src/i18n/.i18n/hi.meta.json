@@ -1,9 +1,9 @@
 {
   "fallbackKeys": [],
-  "generatedAt": "2026-07-10T16:53:24.402Z",
+  "generatedAt": "2026-07-10T17:23:50.871Z",
   "locale": "hi",
-  "model": "gpt-5.5",
-  "provider": "openai",
+  "model": "claude-opus-4-8",
+  "provider": "anthropic",
   "sourceHash": "3ecc6d1217991a6735785d1c54b09e2bf78fe5a5bbd13f0359e7fa2f01d95b5a",
   "totalKeys": 1958,
   "translatedKeys": 1958,
