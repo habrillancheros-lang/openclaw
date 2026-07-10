@@ -152,6 +152,25 @@ describe("Canvas tool", () => {
     );
   });
 
+  it.each([
+    ["malformed JSONL", "{not-json}", /Invalid A2UI JSONL/],
+    [
+      "A2UI v0.9 JSONL",
+      JSON.stringify({ createSurface: { surfaceId: "main", root: "root" } }),
+      /OpenClaw currently supports v0\.8 only/,
+    ],
+  ])("rejects %s before invoking node A2UI commands", async (_label, jsonl, message) => {
+    const tool = createCanvasTool();
+
+    await expect(
+      tool.execute("tool-call-1", {
+        action: "a2ui_push",
+        jsonl,
+      }),
+    ).rejects.toThrow(message);
+    expect(mocks.callGatewayTool).not.toHaveBeenCalled();
+  });
+
   it("rejects malformed numeric canvas params before invoking node commands", async () => {
     const tool = createCanvasTool();
 
