@@ -84,6 +84,11 @@ export function filterMemoryWikiBridgeArtifacts(params: {
   });
 }
 
+type SyncMemoryWikiBridgeSourcesParams = {
+  config: ResolvedMemoryWikiConfig;
+  appConfig?: OpenClawConfig;
+};
+
 function shouldImportArtifact(
   artifact: MemoryPluginPublicArtifact,
   bridgeConfig: ResolvedMemoryWikiConfig["bridge"],
@@ -255,10 +260,9 @@ async function writeBridgeSourcePage(params: {
   });
 }
 
-export async function syncMemoryWikiBridgeSources(params: {
-  config: ResolvedMemoryWikiConfig;
-  appConfig?: OpenClawConfig;
-}): Promise<BridgeMemoryWikiResult> {
+export async function syncMemoryWikiBridgeSources(
+  params: SyncMemoryWikiBridgeSourcesParams,
+): Promise<BridgeMemoryWikiResult> {
   resolveMemoryWikiVaultAgentId(params.config);
   await initializeMemoryWikiVault(params.config);
   if (
