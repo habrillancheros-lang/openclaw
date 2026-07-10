@@ -1,6 +1,7 @@
 // Line plugin module implements send behavior.
 import { messagingApi } from "@line/bot-sdk";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -24,11 +25,23 @@ type TemplateMessage = messagingApi.TemplateMessage;
 type QuickReply = messagingApi.QuickReply;
 type QuickReplyItem = messagingApi.QuickReplyItem;
 
+const LINE_USER_PROFILE_CACHE_MAX_ENTRIES = 1024;
 const userProfileCache = new Map<
   string,
   { displayName: string; pictureUrl?: string; fetchedAt: number }
 >();
 const PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function cacheLineUserProfile(
+  userId: string,
+  value: { displayName: string; pictureUrl?: string; fetchedAt: number },
+): void {
+  if (userProfileCache.has(userId)) {
+    userProfileCache.delete(userId);
+  }
+  userProfileCache.set(userId, value);
+  pruneMapToMaxSize(userProfileCache, LINE_USER_PROFILE_CACHE_MAX_ENTRIES);
+}
 
 interface LineSendOpts {
   cfg: OpenClawConfig;
@@ -511,7 +524,7 @@ export async function getUserProfile(
       pictureUrl: profile.pictureUrl,
     };
 
-    userProfileCache.set(userId, {
+    cacheLineUserProfile(userId, {
       ...result,
       fetchedAt: Date.now(),
     });
@@ -526,4 +539,8 @@ export async function getUserProfile(
 export async function getUserDisplayName(userId: string, opts: LineClientOpts): Promise<string> {
   const profile = await getUserProfile(userId, opts);
   return profile?.displayName ?? userId;
+}
+
+export function resetLineUserProfileCacheForTests(): void {
+  userProfileCache.clear();
 }
