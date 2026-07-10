@@ -824,25 +824,25 @@ Agents use the `google_meet` tool:
 }
 ```
 
-| `action`                | Purpose                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------- |
-| `join`                  | Join an explicit Meet URL                                                                         |
-| `create`                | Create a space (and join by default); supports `accessType`/`entryPointAccess`                    |
-| `status`                | List active sessions, or inspect one by `sessionId`                                               |
-| `setup_status`          | Run the same checks as `googlemeet setup`                                                         |
-| `resolve_space`         | Resolve a URL/code/`spaces/{id}` via `spaces.get`                                                 |
-| `preflight`             | Validate OAuth + meeting resolution prerequisites                                                 |
-| `latest`                | Find the latest conference record for a meeting                                                   |
-| `calendar_events`       | Preview Calendar events with Meet links                                                           |
-| `artifacts`             | List conference records and participant/recording/transcript/smart-note metadata                  |
-| `attendance`            | List participants and participant sessions                                                        |
-| `export`                | Write the artifacts/attendance/transcript/manifest bundle; set `"dryRun": true` for manifest-only |
-| `recover_current_tab`   | Focus/inspect an existing Meet tab without opening a new one                                      |
-| `leave`                 | End a session (hangs up the underlying Twilio call for delegated sessions)                        |
-| `end_active_conference` | End the active Google Meet conference for an API-managed space                                    |
-| `speak`                 | Make the realtime agent speak immediately, given `sessionId` and `message`                        |
-| `test_speech`           | Create/reuse a session, trigger a known phrase, return Chrome health                              |
-| `test_listen`           | Create/reuse an observe-only session, wait for caption/transcript movement                        |
+| `action`                | Purpose                                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `join`                  | Join an explicit Meet URL                                                                                                                   |
+| `create`                | Create a space (and join by default); supports `accessType`/`entryPointAccess`                                                              |
+| `status`                | List active sessions, or inspect one by `sessionId`                                                                                         |
+| `setup_status`          | Run the same checks as `googlemeet setup`                                                                                                   |
+| `resolve_space`         | Resolve a URL/code/`spaces/{id}` via `spaces.get`                                                                                           |
+| `preflight`             | Validate OAuth + meeting resolution prerequisites                                                                                           |
+| `latest`                | Find the latest conference record for a meeting                                                                                             |
+| `calendar_events`       | Preview Calendar events with Meet links                                                                                                     |
+| `artifacts`             | List conference records and participant/recording/transcript/smart-note metadata                                                            |
+| `attendance`            | List participants and participant sessions                                                                                                  |
+| `export`                | Write the artifacts/attendance/transcript/manifest bundle; set `"dryRun": true` for manifest-only                                           |
+| `recover_current_tab`   | Focus/inspect an existing Meet tab without opening a new one                                                                                |
+| `leave`                 | End a session (clicks Leave call and closes the Meet tab for Chrome transports; hangs up the underlying Twilio call for delegated sessions) |
+| `end_active_conference` | End the active Google Meet conference for an API-managed space                                                                              |
+| `speak`                 | Make the realtime agent speak immediately, given `sessionId` and `message`                                                                  |
+| `test_speech`           | Create/reuse a session, trigger a known phrase, return Chrome health                                                                        |
+| `test_listen`           | Create/reuse an observe-only session, wait for caption/transcript movement                                                                  |
 
 `test_speech` always forces `mode: "agent"` or `"bidi"` and fails if asked to run in `mode: "transcribe"`, because observe-only sessions cannot emit speech. Its `speechOutputVerified` result is based on realtime audio output bytes increasing during that call, so a reused session with older audio does not count as a fresh check.
 

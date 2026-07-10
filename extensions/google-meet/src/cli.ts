@@ -2322,17 +2322,29 @@ export function registerGoogleMeetCli(params: {
     .command("leave")
     .argument("<session-id>", "Meet session ID")
     .action(async (sessionId: string) => {
+      // browserLeft: false means the session ended but the browser participant
+      // could not be removed from the call; plain "left" would misreport it.
+      const printLeaveResult = (result: { browserLeft?: boolean }) => {
+        if (result.browserLeft === false) {
+          writeStdoutLine(
+            "left %s, but the browser participant may still be in the call; check session notes",
+            sessionId,
+          );
+          return;
+        }
+        writeStdoutLine("left %s", sessionId);
+      };
       const delegated = await callGoogleMeetGateway({
         callGateway,
         method: "googlemeet.leave",
         payload: { sessionId },
       });
       if (delegated.ok) {
-        const result = delegated.payload as { found?: boolean };
+        const result = delegated.payload as { found?: boolean; browserLeft?: boolean };
         if (!result.found) {
           throw new Error("session not found");
         }
-        writeStdoutLine("left %s", sessionId);
+        printLeaveResult(result);
         return;
       }
       const rt = await params.ensureRuntime();
@@ -2340,7 +2352,7 @@ export function registerGoogleMeetCli(params: {
       if (!result.found) {
         throw new Error("session not found");
       }
-      writeStdoutLine("left %s", sessionId);
+      printLeaveResult(result);
     });
 
   root
