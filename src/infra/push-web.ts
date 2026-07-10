@@ -1,10 +1,17 @@
 // Stores and verifies web push subscriptions and delivery payloads.
+// Runtime state backed by the shared SQLite state DB; legacy JSON files
+// are imported once at startup and archived with a .migrated suffix.
 import { randomUUID } from "node:crypto";
-import path from "node:path";
-import { resolveStateDir } from "../config/paths.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sha256HexPrefix } from "./crypto-digest.js";
-import { createAsyncLock, tryReadJson, writeJson } from "./json-files.js";
+import { createAsyncLock } from "./json-files.js";
+import {
+  loadWebPushSubscriptionState,
+  persistWebPushSubscriptionState,
+  loadVapidKeyPair,
+  persistVapidKeyPair,
+  type WebPushStoreState,
+} from "./push-web-store.js";
 
 // --- Types ---
 
@@ -14,10 +21,6 @@ type WebPushSubscription = {
   keys: { p256dh: string; auth: string };
   createdAtMs: number;
   updatedAtMs: number;
-};
-
-type WebPushRegistrationState = {
-  subscriptionsByEndpointHash: Record<string, WebPushSubscription>;
 };
 
 type VapidKeyPair = {
@@ -35,8 +38,6 @@ type WebPushSendResult = {
 
 // --- Constants ---
 
-const WEB_PUSH_STATE_FILENAME = "push/web-push-subscriptions.json";
-const VAPID_KEYS_FILENAME = "push/vapid-keys.json";
 const MAX_ENDPOINT_LENGTH = 2048;
 const MAX_KEY_LENGTH = 512;
 const DEFAULT_VAPID_SUBJECT = "https://openclaw.ai";
@@ -51,16 +52,6 @@ const loadWebPushRuntime = createLazyRuntimeModule(() =>
 );
 
 // --- Helpers ---
-
-function resolveWebPushStatePath(baseDir?: string): string {
-  const root = baseDir ?? resolveStateDir();
-  return path.join(root, WEB_PUSH_STATE_FILENAME);
-}
-
-function resolveVapidKeysPath(baseDir?: string): string {
-  const root = baseDir ?? resolveStateDir();
-  return path.join(root, VAPID_KEYS_FILENAME);
-}
 
 function hashEndpoint(endpoint: string): string {
   return sha256HexPrefix(endpoint, 32);
@@ -82,24 +73,19 @@ function isValidKey(key: string): boolean {
   return typeof key === "string" && key.length > 0 && key.length <= MAX_KEY_LENGTH;
 }
 
-// --- State persistence ---
+// --- State persistence (SQLite) ---
 
-async function loadState(baseDir?: string): Promise<WebPushRegistrationState> {
-  const filePath = resolveWebPushStatePath(baseDir);
-  const state = await tryReadJson<WebPushRegistrationState>(filePath);
-  return state ?? { subscriptionsByEndpointHash: {} };
+function loadState(baseDir?: string): WebPushStoreState {
+  return loadWebPushSubscriptionState(baseDir);
 }
 
-async function persistState(state: WebPushRegistrationState, baseDir?: string): Promise<void> {
-  const filePath = resolveWebPushStatePath(baseDir);
-  await writeJson(filePath, state, { trailingNewline: true });
+function persistState(state: WebPushStoreState, baseDir?: string): void {
+  persistWebPushSubscriptionState(state, baseDir);
 }
 
 // --- VAPID keys ---
 
 export async function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair> {
-  // Env vars take precedence — allows operators to share a stable VAPID
-  // identity across multiple gateway instances.
   const envPublic = resolveVapidPublicKeyFromEnv();
   const envPrivate = resolveVapidPrivateKeyFromEnv();
   if (envPublic && envPrivate) {
@@ -110,16 +96,12 @@ export async function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair> 
     };
   }
 
-  // Fall back to persisted keys, generating on first use under a lock to
-  // prevent concurrent bootstraps from writing different keypairs.
   return await withLock(async () => {
-    const filePath = resolveVapidKeysPath(baseDir);
-    const existing = await tryReadJson<VapidKeyPair>(filePath);
+    const existing = loadVapidKeyPair(baseDir);
     if (existing?.publicKey && existing?.privateKey) {
       return {
         publicKey: existing.publicKey,
         privateKey: existing.privateKey,
-        // Env var always wins so operators can change subject without deleting vapid-keys.json.
         subject: resolveVapidSubjectFromEnv(),
       };
     }
@@ -131,7 +113,7 @@ export async function resolveVapidKeys(baseDir?: string): Promise<VapidKeyPair> 
       privateKey: keys.privateKey,
       subject: resolveVapidSubjectFromEnv(),
     };
-    await writeJson(filePath, pair, { trailingNewline: true });
+    persistVapidKeyPair(pair, baseDir);
     return pair;
   });
 }
@@ -169,7 +151,7 @@ export async function registerWebPushSubscription(
   }
 
   return await withLock(async () => {
-    const state = await loadState(baseDir);
+    const state = loadState(baseDir);
     const hash = hashEndpoint(endpoint);
     const now = Date.now();
 
@@ -183,13 +165,13 @@ export async function registerWebPushSubscription(
     };
 
     state.subscriptionsByEndpointHash[hash] = subscription;
-    await persistState(state, baseDir);
+    persistState(state, baseDir);
     return subscription;
   });
 }
 
 export async function listWebPushSubscriptions(baseDir?: string): Promise<WebPushSubscription[]> {
-  const state = await loadState(baseDir);
+  const state = loadState(baseDir);
   return Object.values(state.subscriptionsByEndpointHash);
 }
 
@@ -198,11 +180,11 @@ export async function clearWebPushSubscriptionByEndpoint(
   baseDir?: string,
 ): Promise<boolean> {
   return await withLock(async () => {
-    const state = await loadState(baseDir);
+    const state = loadState(baseDir);
     const hash = hashEndpoint(endpoint);
     if (state.subscriptionsByEndpointHash[hash]) {
       delete state.subscriptionsByEndpointHash[hash];
-      await persistState(state, baseDir);
+      persistState(state, baseDir);
       return true;
     }
     return false;
