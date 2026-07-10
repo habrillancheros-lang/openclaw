@@ -16,10 +16,10 @@ import {
   type OfficialExternalPluginCatalogEntry,
   DEFAULT_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_FEED_URL,
   createInMemoryHostedOfficialExternalPluginCatalogSnapshotStore,
+  filterOfficialExternalPluginCatalogEntriesBySourceRefs,
   getOfficialExternalPluginCatalogEntry,
   getOfficialExternalPluginCatalogManifest,
   isOfficialExternalPluginCatalogFeed,
-  filterOfficialExternalPluginCatalogEntriesBySourceRefs,
   listOfficialExternalPluginCatalogEntries,
   loadConfiguredHostedOfficialExternalPluginCatalogEntries,
   loadHostedOfficialExternalPluginCatalogEntries,
@@ -2207,6 +2207,19 @@ describe("official external plugin catalog", () => {
       defaultChoice: "npm",
       minHostVersion: ">=2026.6.9",
     });
+  });
+
+  it("keeps Sherpa ONNX TTS ClawHub-only without inventing an npm fallback", () => {
+    const sherpa = expectCatalogEntry("sherpa-onnx-tts");
+
+    expect(resolveOfficialExternalPluginInstall(sherpa)).toEqual({
+      clawhubSpec: "clawhub:@openclaw/sherpa-onnx-tts",
+      defaultChoice: "clawhub",
+      minHostVersion: ">=2026.6.11",
+    });
+    expect(
+      getOfficialExternalPluginCatalogManifest(sherpa)?.contracts?.speechProviders,
+    ).toBeUndefined();
   });
 
   it("resolves third-party channel lookup aliases to published plugin ids", () => {
