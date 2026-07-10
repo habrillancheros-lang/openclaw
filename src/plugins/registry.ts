@@ -393,9 +393,9 @@ function resolvePluginRegistrationCapabilities(
 function adaptPluginGatewayMethodHandler(handler: GatewayRequestHandler): GatewayRequestHandler {
   return async (opts) => {
     let responded = false;
-    const respond: RespondFn = (ok, payload, error, meta) => {
+    const respond: RespondFn = (ok, payload, error, logMeta, wireMeta) => {
       responded = true;
-      opts.respond(ok, payload, error, meta);
+      opts.respond(ok, payload, error, logMeta, wireMeta);
     };
     const result = (await handler({ ...opts, respond })) as unknown;
     if (!responded && result !== undefined) {

@@ -182,6 +182,14 @@ export const RequestFrameSchema = Type.Object(
   { additionalProperties: false },
 );
 
+/** Opt-in response metadata safe to expose across the gateway wire boundary. */
+export const ResponseFrameMetaSchema = Type.Object(
+  {
+    replayed: Type.Literal(true),
+  },
+  { additionalProperties: false },
+);
+
 /** Server response frame envelope paired with a prior request id. */
 export const ResponseFrameSchema = Type.Object(
   {
@@ -190,6 +198,7 @@ export const ResponseFrameSchema = Type.Object(
     ok: Type.Boolean(),
     payload: Type.Optional(Type.Unknown()),
     error: Type.Optional(ErrorShapeSchema),
+    meta: Type.Optional(ResponseFrameMetaSchema),
   },
   { additionalProperties: false },
 );

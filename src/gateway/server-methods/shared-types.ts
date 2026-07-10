@@ -4,6 +4,7 @@ import type {
   ConnectParams,
   ErrorShape,
   RequestFrame,
+  ResponseFrameMeta,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { CliDeps } from "../../cli/deps.types.js";
@@ -62,7 +63,8 @@ export type RespondFn = (
   ok: boolean,
   payload?: unknown,
   error?: ErrorShape,
-  meta?: Record<string, unknown>,
+  logMeta?: Record<string, unknown>,
+  wireMeta?: ResponseFrameMeta,
 ) => void;
 
 /** Runtime services and mutable gateway state available to request handlers. */
