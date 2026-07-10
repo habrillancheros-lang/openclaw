@@ -63,6 +63,7 @@ const GOOGLE_AUTH_ALLOWED_HOST_SUFFIXES = ["accounts.google.com", "googleapis.co
 const GOOGLE_AUTH_POLICY = buildHostnameAllowlistPolicyFromSuffixAllowlist(
   GOOGLE_AUTH_ALLOWED_HOST_SUFFIXES,
 );
+const GOOGLE_AUTH_REQUEST_TIMEOUT_MS = 30_000;
 const GOOGLE_AUTH_AUDIT_CONTEXT = "googlechat.auth.google-auth";
 const GOOGLE_AUTH_URI = "https://accounts.google.com/o/oauth2/auth";
 const GOOGLE_AUTH_PROVIDER_CERTS_URL = "https://www.googleapis.com/oauth2/v1/certs";
@@ -440,11 +441,19 @@ export function createGoogleAuthFetch(baseFetch?: FetchLike): FetchLike {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = input instanceof Request ? input.url : String(input);
     const guardedOptions = resolveGoogleAuthDispatcherPolicy(input, init);
+    const { signal: callerSignal, ...restInit } = (guardedOptions.init ?? {}) as RequestInit & {
+      signal?: AbortSignal;
+    };
+    const initWithoutSignal = callerSignal
+      ? (restInit as RequestInit | undefined)
+      : guardedOptions.init;
     const { response, release } = await fetchWithSsrFGuard({
       auditContext: GOOGLE_AUTH_AUDIT_CONTEXT,
       dispatcherPolicy: guardedOptions.dispatcherPolicy,
-      init: guardedOptions.init,
+      init: initWithoutSignal,
       policy: GOOGLE_AUTH_POLICY,
+      ...(callerSignal ? { signal: callerSignal } : {}),
+      timeoutMs: GOOGLE_AUTH_REQUEST_TIMEOUT_MS,
       url,
       ...(baseFetch ? { fetchImpl: baseFetch } : {}),
     });

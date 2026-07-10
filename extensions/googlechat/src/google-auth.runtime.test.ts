@@ -1,5 +1,7 @@
 // Googlechat tests cover google auth plugin behavior.
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -118,6 +120,7 @@ describe("googlechat google auth runtime", () => {
       policy: {
         hostnameAllowlist: ["accounts.google.com", "googleapis.com"],
       },
+      timeoutMs: 30_000,
       url: "https://oauth2.googleapis.com/token",
     });
     await expect(response.text()).resolves.toBe("ok");
@@ -194,6 +197,7 @@ describe("googlechat google auth runtime", () => {
       policy: {
         hostnameAllowlist: ["accounts.google.com", "googleapis.com"],
       },
+      timeoutMs: 30_000,
       url: "https://oauth2.googleapis.com/token",
     });
     await expect(response.text()).resolves.toBe("ok");
@@ -231,6 +235,7 @@ describe("googlechat google auth runtime", () => {
       policy: {
         hostnameAllowlist: ["accounts.google.com", "googleapis.com"],
       },
+      timeoutMs: 30_000,
       url: "https://oauth2.googleapis.com/token",
     });
     await expect(response.text()).resolves.toBe("ok");
@@ -567,5 +572,169 @@ describe("googlechat google auth runtime", () => {
     expect((thrown as Error).message).not.toMatch(
       /ENOENT|service-account\.json|googlechat-auth-missing/,
     );
+  });
+
+  it("passes a 30s timeout deadline to guarded Google auth fetches", async () => {
+    const release = vi.fn();
+    mocks.fetchWithSsrFGuard.mockResolvedValueOnce({
+      response: new Response("ok", { status: 200 }),
+      release,
+    });
+
+    const guardedFetch = createGoogleAuthFetch();
+    await guardedFetch("https://oauth2.googleapis.com/token", { method: "POST" });
+
+    const callArg = mockCallArg(mocks.fetchWithSsrFGuard) as Record<string, unknown>;
+    expect(callArg.timeoutMs).toBe(30_000);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("times out a hanging Google auth request on a real stalled connection", async () => {
+    const release = vi.fn();
+
+    // Route through real fetch so the abort races a genuine TCP connection.
+    // The real guard (fetchWithSsrFGuard) is mocked, but its timeoutMs is
+    // forwarded to AbortSignal.timeout on the real globalThis.fetch call.
+    mocks.fetchWithSsrFGuard.mockImplementationOnce(
+      async (params: { url: string; init?: RequestInit; timeoutMs?: number }) => {
+        expect(params.timeoutMs).toBe(30_000);
+        const signal =
+          params.init?.signal ??
+          (typeof params.timeoutMs === "number" &&
+          Number.isFinite(params.timeoutMs) &&
+          params.timeoutMs > 0
+            ? AbortSignal.timeout(250)
+            : undefined);
+        const response = await globalThis.fetch(params.url, {
+          ...params.init,
+          signal,
+        });
+        return { response, release };
+      },
+    );
+
+    const sockets = new Set<import("node:net").Socket>();
+    let requestCount = 0;
+    const server = createServer((_req, _res) => {
+      requestCount += 1;
+    });
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("expected loopback server address");
+    }
+    const port = (addr as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const startedAt = Date.now();
+
+    const guardedFetch = createGoogleAuthFetch();
+
+    try {
+      await expect(
+        Promise.race([
+          guardedFetch(`${baseUrl}/token`, { method: "POST" }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("auth fetch did not time out")), 2_000),
+          ),
+        ]),
+      ).rejects.toThrow(/aborted|timeout|timed out/i);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(requestCount).toBe(1);
+    } finally {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => {
+          if (err) {
+            reject(err);
+          } else {
+            resolve();
+          }
+        });
+      });
+    }
+  });
+
+  it("forwards a caller AbortSignal so the guard composes it with the deadline", async () => {
+    const release = vi.fn();
+    const callerController = new AbortController();
+    let observedSignal: AbortSignal | undefined;
+
+    mocks.fetchWithSsrFGuard.mockImplementationOnce(async (params: { signal?: AbortSignal }) => {
+      observedSignal = params.signal;
+      return { response: new Response("ok", { status: 200 }), release };
+    });
+
+    const guardedFetch = createGoogleAuthFetch();
+    await guardedFetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      signal: callerController.signal,
+    });
+
+    expect(observedSignal).toBe(callerController.signal);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("rejects when the caller aborts before the 30s guard deadline", async () => {
+    vi.useFakeTimers();
+    const callerController = new AbortController();
+    let observedSignal: AbortSignal | undefined;
+    const release = vi.fn();
+
+    mocks.fetchWithSsrFGuard.mockImplementationOnce(
+      async (params: { signal?: AbortSignal; timeoutMs?: number }) => {
+        const deadlineController = new AbortController();
+        if (params.timeoutMs && params.timeoutMs > 0) {
+          setTimeout(() => {
+            deadlineController.abort(new DOMException("request timed out", "TimeoutError"));
+          }, params.timeoutMs);
+        }
+        const composedSignal =
+          params.signal && deadlineController.signal
+            ? AbortSignal.any([params.signal, deadlineController.signal])
+            : (params.signal ?? deadlineController.signal);
+        observedSignal = composedSignal;
+        const body = new ReadableStream<Uint8Array>({
+          start(streamController) {
+            if (composedSignal) {
+              composedSignal.addEventListener(
+                "abort",
+                () => streamController.error(composedSignal!.reason),
+                { once: true },
+              );
+            }
+          },
+        });
+        return { response: new Response(body, { status: 200 }), release };
+      },
+    );
+
+    const guardedFetch = createGoogleAuthFetch();
+    const pendingFetch = guardedFetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      signal: callerController.signal,
+    } as RequestInit);
+    const fetchError = pendingFetch.catch((error: unknown) => error);
+
+    await vi.waitFor(() => expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce());
+    const signal = observedSignal;
+    if (!signal) {
+      throw new Error("expected composed signal");
+    }
+    expect(signal.aborted).toBe(false);
+
+    callerController.abort(new DOMException("caller aborted", "AbortError"));
+    expect(signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await expect(fetchError).resolves.toMatchObject({
+      name: "AbortError",
+      message: "caller aborted",
+    });
+    expect(release).toHaveBeenCalledOnce();
   });
 });
