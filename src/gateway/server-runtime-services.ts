@@ -231,6 +231,8 @@ export function activateGatewayScheduledServices(params: {
     // production starts without launching background loops.
     return { heartbeatRunner: createNoopHeartbeatRunner(), stopModelPricingRefresh: () => {} };
   }
+  // Heartbeat plugin channel preactivation happens inside startHeartbeatRunner's
+  // initial updateConfig call, which also covers hot reload and config updates.
   const heartbeatRunner = startHeartbeatRunner({
     cfg: params.cfgAtStart,
     readCurrentConfig: getRuntimeConfig,

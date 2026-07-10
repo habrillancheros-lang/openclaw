@@ -151,6 +151,7 @@ import {
   setHeartbeatWakeHandler,
 } from "./heartbeat-wake.js";
 import type { OutboundSendDeps } from "./outbound/deliver.js";
+import { preactivateHeartbeatChannelPlugins } from "./outbound/heartbeat-pre-activate.js";
 import { resolveAgentOutboundIdentity } from "./outbound/identity.js";
 import { buildOutboundSessionContext } from "./outbound/session-context.js";
 import {
@@ -2553,6 +2554,10 @@ export function startHeartbeatRunner(opts: {
     if (state.stopped) {
       return;
     }
+    // Pre-activate heartbeat plugin channels so the hot path can skip
+    // bootstrap for explicitly configured external targets. Covers both the
+    // initial startup config and hot-reload/config-update paths.
+    preactivateHeartbeatChannelPlugins({ cfg });
     const now = Date.now();
     const prevAgents = state.agents;
     const prevEnabled = prevAgents.size > 0;
@@ -2668,18 +2673,34 @@ export function startHeartbeatRunner(opts: {
           advanceStaleScheduleAfterDeferral(targetAgent, now, reason, deferral);
           return { status: "skipped", reason: deferral.reason };
         }
+        // Resolve the merged effective heartbeat for this targeted wake so
+        // preactivation sees the full override including inherited fields (to,
+        // accountId) from the agent config. Preactivation must happen before
+        // runOnce because delivery resolution skips bootstrap for explicit
+        // external-plugin targets.
+        const effectiveHeartbeat = resolveHeartbeatForWake({
+          cfg: wakeConfig,
+          agentId: targetAgent.agentId,
+          configuredHeartbeat: targetAgent.heartbeat,
+          requestedHeartbeat,
+          source: params.source,
+          mergeRequestedHeartbeat: true,
+        });
+        // External plugin targets from heartbeat overrides (e.g. cron/manual
+        // wakes with a requestedHeartbeat) may not be in the active registry.
+        // Only preactivate when a requested override is present — configured
+        // targets were already preactivated in updateConfig. Without this
+        // gate, every session/agent targeted wake without an override would
+        // call allowBootstrap: true again, re-scanning all installed plugins
+        // and reintroducing the latency loop this PR removes.
+        if (requestedHeartbeat) {
+          preactivateHeartbeatChannelPlugins({ cfg: wakeConfig, heartbeat: effectiveHeartbeat });
+        }
         try {
           const res = await runOnce({
             cfg: wakeConfig,
             agentId: targetAgent.agentId,
-            heartbeat: resolveHeartbeatForWake({
-              cfg: wakeConfig,
-              agentId: targetAgent.agentId,
-              configuredHeartbeat: targetAgent.heartbeat,
-              requestedHeartbeat,
-              source: params.source,
-              mergeRequestedHeartbeat: true,
-            }),
+            heartbeat: effectiveHeartbeat,
             source: params.source,
             intent,
             reason,

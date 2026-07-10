@@ -95,6 +95,9 @@ export function describeHeartbeatSessionTargetIssues(cfg: OpenClawConfig): strin
     const deliveryWithoutSession = resolveHeartbeatDeliveryTarget({
       cfg,
       heartbeat: heartbeatConfig,
+      // Doctor runs outside the wake loop and must resolve external plugin
+      // targets that may not have been pre-activated at gateway startup.
+      allowBootstrap: true,
     });
     if (deliveryWithoutSession.channel !== "none" && deliveryWithoutSession.to) {
       continue;

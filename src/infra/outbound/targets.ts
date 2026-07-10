@@ -101,6 +101,12 @@ export function resolveHeartbeatDeliveryTarget(params: {
   entry?: SessionEntry;
   heartbeat?: AgentDefaultsConfig["heartbeat"];
   turnSource?: DeliveryContext;
+  /** When true, allow plugin bootstrap for explicitly configured external
+   *  targets. Defaults to false because the wake hot path must not trigger
+   *  a full plugin registry scan. Diagnostic paths (doctor) that run
+   *  outside the wake loop should pass true so they can resolve external
+   *  plugin targets without prior preactivation. */
+  allowBootstrap?: boolean;
 }): OutboundTarget {
   const { cfg, entry } = params;
   const heartbeat = params.heartbeat ?? cfg.agents?.defaults?.heartbeat;
@@ -117,10 +123,16 @@ export function resolveHeartbeatDeliveryTarget(params: {
     } else {
       const explicitTo = heartbeat?.to?.trim();
       if (explicitTo) {
+        // The wake hot path must not trigger plugin bootstrap because it
+        // would call resolveRuntimePluginRegistry which scans all installed
+        // plugins (~60s), blocking the wake loop. Diagnostic paths (doctor)
+        // pass allowBootstrap: true to resolve external plugin targets
+        // without prior preactivation.
         preparedExplicitPlugin = resolveOutboundChannelPlugin({
           channel: rawTarget,
           cfg,
-          allowBootstrap: true,
+          allowBootstrap: params.allowBootstrap === true,
+          allowBundledFallback: false,
         });
         if (preparedExplicitPlugin) {
           target = preparedExplicitPlugin.id as HeartbeatTarget;
@@ -196,14 +208,29 @@ export function resolveHeartbeatDeliveryTarget(params: {
     });
   }
 
-  // Bootstrap once after a concrete route exists, then carry the prepared plugin
-  // through account validation, target policy, and allow-from comparison.
+  // Resolve the channel plugin for account validation, policy checks, and
+  // allow-from comparison. Explicitly configured targets are pre-activated at
+  // startup and must not trigger bootstrap on the hot path. Session-derived
+  // targets (target: "last" or implicit last from turn source) cannot be
+  // pre-activated because the concrete channel depends on session state, so
+  // keep the guarded bootstrap for those routes.
+  const isSessionDerived = target === "last";
   const plugin =
     preparedExplicitPlugin ??
     resolveOutboundChannelPlugin({
       channel: resolvedTarget.channel,
       cfg,
-      allowBootstrap: true,
+      // Session-derived targets (target: "last") keep bootstrap because the
+      // concrete channel depends on session state and cannot be pre-activated.
+      // Explicit targets honor the caller's allowBootstrap opt-in so doctor can
+      // resolve external plugins without prior preactivation, while the wake hot
+      // path stays bootstrap-free.
+      allowBootstrap: isSessionDerived || params.allowBootstrap === true,
+      // Never enable bundled fallback on the heartbeat delivery path. Bundled
+      // channels are either already loaded (standard setup) or intentionally
+      // absent (plugin-only deployments). Lazy-loading bundled module code from
+      // the hot path undermines the latency boundary this PR enforces.
+      allowBundledFallback: false,
     });
 
   if (heartbeatAccountId) {
@@ -335,10 +362,20 @@ export async function resolveHeartbeatDeliveryTargetWithSessionRoute(params: {
     return delivery;
   }
   const deliveryTo = delivery.to;
+  // Session-route resolution must not trigger plugin bootstrap on the wake path
+  // for explicitly configured targets (pre-activated at startup). Session-derived
+  // targets cannot be pre-activated, so keep the guarded fallback for them.
+  const isSessionDerivedRoute =
+    heartbeat?.target === "last" ||
+    (heartbeat?.target === undefined && params.turnSource?.channel != null);
   const plugin = resolveOutboundChannelPlugin({
     channel: delivery.channel,
     cfg: params.cfg,
-    allowBootstrap: true,
+    allowBootstrap: isSessionDerivedRoute,
+    // Never enable bundled fallback on the heartbeat session-route path.
+    // Bundled channels are either already loaded or intentionally absent;
+    // lazy-loading bundled module code here undermines the latency boundary.
+    allowBundledFallback: false,
   });
   const resolveSessionRoute = plugin?.messaging?.resolveOutboundSessionRoute;
   if (!resolveSessionRoute && !plugin?.messaging?.targetResolver) {
