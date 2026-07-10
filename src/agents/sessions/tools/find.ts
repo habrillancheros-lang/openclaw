@@ -178,6 +178,7 @@ export function createFindToolDefinition(
 
         let settled = false;
         let stopChild: (() => void) | undefined;
+        let stopChildKilling = false;
         const settle = (fn: () => void) => {
           if (settled) {
             return;
@@ -283,13 +284,16 @@ export function createFindToolDefinition(
             const lines: string[] = [];
 
             stopChild = () => {
-              if (!child.killed) {
-                child.kill();
+              if (stopChildKilling || child.killed) {
+                return;
               }
+              stopChildKilling = true;
+              child.kill();
             };
 
             const cleanup = () => {
               rl.close();
+              stopChild?.();
             };
             const onStreamError = (stream: "stdout" | "stderr", error: Error) => {
               if (settled) {
