@@ -622,6 +622,42 @@ describe("subagent-orphan-recovery", () => {
     expect(sessions.updateSessionStore).toHaveBeenCalledOnce();
   });
 
+  it("coalesces overlapping scheduled recovery into one follow-up scan", async () => {
+    const childSessionKey = "agent:main:subagent:test-session-1";
+    const store: ReturnType<typeof sessions.loadSessionStore> = {
+      [childSessionKey]: {
+        sessionId: "session-abc",
+        updatedAt: Date.now(),
+        abortedLastRun: true,
+      },
+    };
+    vi.mocked(sessions.loadSessionStore).mockReturnValue(store);
+    vi.mocked(sessions.updateSessionStore).mockImplementation(async (_storePath, update) => {
+      await update(store);
+    });
+
+    let resolveResume: (result: { runId: string }) => void = () => {};
+    const parkedResume = new Promise<{ runId: string }>((resolve) => {
+      resolveResume = resolve;
+    });
+    vi.mocked(gateway.callGateway).mockResolvedValue({ runId: "unexpected-run" } as never);
+    vi.mocked(gateway.callGateway).mockImplementationOnce(() => parkedResume as never);
+
+    const getActiveRuns = () => createActiveRuns(createTestRunRecord());
+    scheduleOrphanRecovery({ getActiveRuns, delayMs: 1, maxRetries: 0 });
+    scheduleOrphanRecovery({ getActiveRuns, delayMs: 1, maxRetries: 0 });
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gateway.callGateway).toHaveBeenCalledOnce();
+
+    resolveResume({ runId: "resumed-run" });
+    await vi.runAllTimersAsync();
+
+    expect(sessions.loadSessionStore).toHaveBeenCalledTimes(2);
+    expect(gateway.callGateway).toHaveBeenCalledOnce();
+    expect(store[childSessionKey]?.abortedLastRun).toBe(false);
+  });
+
   it("finalizes interrupted runs with a readable failure after recovery retries are exhausted", async () => {
     vi.mocked(sessions.loadSessionStore).mockReturnValue({
       "agent:main:subagent:test-session-1": {
