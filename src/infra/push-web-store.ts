@@ -104,10 +104,10 @@ function fromVapidKeyRow(row: WebPushVapidKeys): VapidKeyPair {
 }
 
 /** Try to read a JSON file, returning undefined if missing or malformed. */
-function tryReadJsonSync<T>(filePath: string): T | undefined {
+function tryReadJson(filePath: string): unknown {
   try {
     const raw = fs.readFileSync(filePath, "utf8");
-    return JSON.parse(raw) as T;
+    return JSON.parse(raw);
   } catch {
     return undefined;
   }
@@ -116,9 +116,9 @@ function tryReadJsonSync<T>(filePath: string): T | undefined {
 function migrateLegacyWebPushSubscriptions(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();
   const legacyPath = legacyWebPushStatePath(stateDir);
-  const legacy = tryReadJsonSync<{
-    subscriptionsByEndpointHash: Record<string, WebPushSubscription>;
-  }>(legacyPath);
+  const legacy = tryReadJson(legacyPath) as
+    | { subscriptionsByEndpointHash: Record<string, WebPushSubscription> }
+    | undefined;
   if (!legacy) {
     return;
   }
@@ -152,7 +152,7 @@ function migrateLegacyWebPushSubscriptions(baseDir?: string): void {
 function migrateLegacyVapidKeys(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();
   const legacyPath = legacyVapidKeysPath(stateDir);
-  const legacy = tryReadJsonSync<VapidKeyPair>(legacyPath);
+  const legacy = tryReadJson(legacyPath) as VapidKeyPair | undefined;
   if (!legacy?.publicKey || !legacy?.privateKey) {
     return;
   }
