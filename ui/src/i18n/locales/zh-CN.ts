@@ -1782,6 +1782,13 @@ export const zh_CN: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "CI 监控",
+      openChecks: "在 GitHub 上打开检查",
+      checksPassed: "已通过",
+      checksFailed: "失败",
+      checksRunning: "运行中",
+      checksSkipped: "已跳过",
+      showMore: "再显示 {count} 个",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

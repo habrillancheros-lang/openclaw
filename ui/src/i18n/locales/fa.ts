@@ -1827,6 +1827,13 @@ export const fa: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "پایش CI",
+      openChecks: "باز کردن بررسی‌ها در GitHub",
+      checksPassed: "قبول شد",
+      checksFailed: "ناموفق بود",
+      checksRunning: "در حال اجرا",
+      checksSkipped: "رد شد",
+      showMore: "نمایش {count} مورد بیشتر",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

@@ -1821,6 +1821,13 @@ export const ko: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "CI 모니터링",
+      openChecks: "GitHub에서 검사 열기",
+      checksPassed: "통과",
+      checksFailed: "실패",
+      checksRunning: "실행 중",
+      checksSkipped: "건너뜀",
+      showMore: "{count}개 더 보기",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

@@ -1831,6 +1831,13 @@ export const id: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "Pemantauan CI",
+      openChecks: "Buka pemeriksaan di GitHub",
+      checksPassed: "Lulus",
+      checksFailed: "Gagal",
+      checksRunning: "Berjalan",
+      checksSkipped: "Dilewati",
+      showMore: "Tampilkan {count} lagi",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

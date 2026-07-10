@@ -1787,6 +1787,13 @@ export const th: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "การตรวจสอบ CI",
+      openChecks: "เปิดการตรวจสอบบน GitHub",
+      checksPassed: "ผ่าน",
+      checksFailed: "ล้มเหลว",
+      checksRunning: "กำลังทำงาน",
+      checksSkipped: "ข้าม",
+      showMore: "แสดงอีก {count} รายการ",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

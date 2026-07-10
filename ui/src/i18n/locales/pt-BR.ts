@@ -1833,6 +1833,13 @@ export const pt_BR: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "Monitoramento de CI",
+      openChecks: "Abrir verificações no GitHub",
+      checksPassed: "Aprovadas",
+      checksFailed: "Falharam",
+      checksRunning: "Em execução",
+      checksSkipped: "Ignoradas",
+      showMore: "Mostrar mais {count}",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

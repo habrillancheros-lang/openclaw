@@ -1849,6 +1849,13 @@ export const de: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "CI-Überwachung",
+      openChecks: "Checks auf GitHub öffnen",
+      checksPassed: "Bestanden",
+      checksFailed: "Fehlgeschlagen",
+      checksRunning: "Läuft",
+      checksSkipped: "Übersprungen",
+      showMore: "{count} weitere anzeigen",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

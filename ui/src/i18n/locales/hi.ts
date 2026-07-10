@@ -1807,6 +1807,13 @@ export const hi: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "CI निगरानी",
+      openChecks: "GitHub पर जाँचें खोलें",
+      checksPassed: "पास हुआ",
+      checksFailed: "विफल",
+      checksRunning: "चल रहा है",
+      checksSkipped: "छोड़ा गया",
+      showMore: "{count} और दिखाएँ",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },

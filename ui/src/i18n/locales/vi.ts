@@ -1819,6 +1819,13 @@ export const vi: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "Giám sát CI",
+      openChecks: "Mở kiểm tra trên GitHub",
+      checksPassed: "Đã qua",
+      checksFailed: "Thất bại",
+      checksRunning: "Đang chạy",
+      checksSkipped: "Đã bỏ qua",
+      showMore: "Hiển thị thêm {count}",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },
