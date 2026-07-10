@@ -206,6 +206,28 @@ function requireSessionKey(key: unknown, respond: RespondFn): string | null {
   return normalized;
 }
 
+function pluginRuntimeSessionMismatchError(params: {
+  client: GatewayClient | null;
+  key: string;
+  entry: SessionEntry | undefined;
+  action: "delete" | "patch";
+}): ReturnType<typeof errorShape> | undefined {
+  const pluginOwnerId = normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId);
+  if (!pluginOwnerId || !params.entry) {
+    return undefined;
+  }
+  // Fail closed: plugin-runtime callers may only mutate rows they created.
+  // Legacy ownerless rows have no safe plugin authority and are rejected.
+  const entryOwnerId = normalizeOptionalString(params.entry.pluginOwnerId);
+  if (entryOwnerId === pluginOwnerId) {
+    return undefined;
+  }
+  return errorShape(
+    ErrorCodes.INVALID_REQUEST,
+    `Plugin "${pluginOwnerId}" cannot ${params.action} session "${params.key}" because it did not create it.`,
+  );
+}
+
 function rejectPluginRuntimeSessionMismatch(params: {
   client: GatewayClient | null;
   key: string;
@@ -213,24 +235,11 @@ function rejectPluginRuntimeSessionMismatch(params: {
   respond: RespondFn;
   action: "delete" | "patch";
 }): boolean {
-  const pluginOwnerId = normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId);
-  if (!pluginOwnerId || !params.entry) {
+  const mismatchError = pluginRuntimeSessionMismatchError(params);
+  if (!mismatchError) {
     return false;
   }
-  // Fail closed: plugin-runtime callers may only mutate rows they created.
-  // Legacy ownerless rows have no safe plugin authority and are rejected.
-  const entryOwnerId = normalizeOptionalString(params.entry.pluginOwnerId);
-  if (entryOwnerId === pluginOwnerId) {
-    return false;
-  }
-  params.respond(
-    false,
-    undefined,
-    errorShape(
-      ErrorCodes.INVALID_REQUEST,
-      `Plugin "${pluginOwnerId}" cannot ${params.action} session "${params.key}" because it did not create it.`,
-    ),
-  );
+  params.respond(false, undefined, mismatchError);
   return true;
 }
 
@@ -2092,17 +2101,6 @@ export const sessionsHandlers: GatewayRequestHandlers = {
     };
     const applyPatch = async () => {
       const currentLifecycleEntry = loadSessionEntry(key, { agentId: requestedAgentId }).entry;
-      if (
-        rejectPluginRuntimeSessionMismatch({
-          client,
-          key: canonicalKey,
-          entry: currentLifecycleEntry,
-          respond,
-          action: "patch",
-        })
-      ) {
-        return null;
-      }
       // A reset queued ahead of archive can rotate the row before this mutation starts.
       // Never apply stale destructive intent to the replacement session identity.
       const lifecycleEntryRemoved =
@@ -2167,8 +2165,17 @@ export const sessionsHandlers: GatewayRequestHandlers = {
           });
           return { primaryKey, candidateKeys: migratedTarget.storeKeys };
         },
-        project: async ({ primaryKey, existingEntry, entries }) =>
-          await projectSessionsPatchEntry({
+        project: async ({ primaryKey, existingEntry, entries }) => {
+          const mismatchError = pluginRuntimeSessionMismatchError({
+            client,
+            key: primaryKey,
+            entry: existingEntry,
+            action: "patch",
+          });
+          if (mismatchError) {
+            return { ok: false, error: mismatchError };
+          }
+          return await projectSessionsPatchEntry({
             cfg,
             entries,
             existingEntry,
@@ -2178,7 +2185,8 @@ export const sessionsHandlers: GatewayRequestHandlers = {
 <<<<<<< HEAD
             loadGatewayModelCatalog: loadPatchModelCatalog,
             pluginOwnerId: normalizeOptionalString(client?.internal?.pluginRuntimeOwnerId),
-          }),
+          });
+        },
       });
     };
     const applied = await runExclusiveSessionLifecycleMutation({
