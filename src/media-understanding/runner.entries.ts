@@ -18,6 +18,7 @@ import {
   collectProviderApiKeysForExecution,
   executeWithApiKeyRotation,
 } from "../agents/api-key-rotation.js";
+import { resolveBundledStaticCatalogModel } from "../agents/embedded-agent-runner/model.static-catalog.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import {
   mergeModelProviderRequestOverrides,
@@ -38,6 +39,9 @@ import { writeExternalFileWithinRoot } from "../infra/fs-safe.js";
 import { resolveProxyFetchFromEnv } from "../infra/net/proxy-fetch.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { runFfmpeg } from "../media/media-services.js";
+import type { ImageCompressionModelPolicy, ImageCompressionPolicy } from "../media/web-media.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
+import { effectiveImageBytesCap, optimizeImageBufferForWebMedia } from "../media/web-media.js";
 import {
   getOfficialExternalPluginCatalogManifest,
   listOfficialExternalProviderCatalogEntries,
@@ -445,6 +449,117 @@ function resolveEntryRunOptions(params: {
   };
 }
 
+/**
+ * Resolves image compression policy from agent defaults config and
+ * (when available) the selected provider/model mediaInput.image limits.
+ *
+ * Config-only policy (agents.defaults) provides a preferred resize side but
+ * does not set hard maxSidePx/maxPixels caps, so oversized images from
+ * media-understanding paths can still bypass provider limits. When provider
+ * and model are known this merges two sources:
+ *
+ * 1. Configured model limits (openclaw.json providers.*.models[].mediaInput.image)
+ *    via direct config lookup — covers custom/user-configured vision models
+ *    that may not appear in the bundled static catalog.
+ * 2. Bundled static catalog limits (resolveBundledStaticCatalogModel) as
+ *    safety-net fallback for bundled providers.
+ *
+ * Configured limits take priority (matching mergeImageCompressionPolicies
+ * contract in image-tool.ts); catalog fills any missing fields.
+ */
+export function resolveImageCompressionPolicyFromConfig(
+  cfg: OpenClawConfig,
+  opts?: {
+    provider?: string;
+    model?: string;
+    agentDir?: string;
+    workspaceDir?: string;
+  },
+): ImageCompressionPolicy {
+  const quality = cfg.agents?.defaults?.imageQuality;
+  const imageMaxDimensionPx = cfg.agents?.defaults?.imageMaxDimensionPx;
+  const policy: ImageCompressionPolicy = { quality };
+  const models: ImageCompressionPolicy["models"] = [];
+
+  if (imageMaxDimensionPx) {
+    models.push({ preferredSidePx: imageMaxDimensionPx });
+  }
+
+  if (opts?.provider && opts?.model) {
+    // Source 1: Configured model metadata from openclaw.json. Resolve the
+    // model definition from cfg.models.providers (supports both string and
+    // object entries with mediaInput.image limits).
+    let configuredImage: ImageCompressionModelPolicy | undefined;
+    const providerConfig = cfg.models?.providers?.[opts.provider];
+    if (providerConfig) {
+      const modelDef = providerConfig.models?.find((m) => {
+        if (typeof m === "string") {
+          return m === opts.model;
+        }
+        // Objects may match by id or one of their aliases.
+        const def = m as ModelDefinitionConfig;
+        return def.id === opts.model;
+      }) as ModelDefinitionConfig | string | undefined;
+      if (modelDef && typeof modelDef === "object") {
+        const image = modelDef.mediaInput?.image;
+        if (image) {
+          configuredImage = {};
+          if (image.maxSidePx != null) {
+            configuredImage.maxSidePx = image.maxSidePx;
+          }
+          if (image.maxPixels != null) {
+            configuredImage.maxPixels = image.maxPixels;
+          }
+          if (image.preferredSidePx != null) {
+            configuredImage.preferredSidePx = image.preferredSidePx;
+          }
+          if (image.maxBytes != null) {
+            configuredImage.maxBytes = image.maxBytes;
+          }
+        }
+      }
+    }
+
+    // Source 2: Bundled static catalog limits. These fill any gaps left by
+    // configured metadata and serve as the fallback for models that are not
+    // individually configured.
+    const catalogModel = resolveBundledStaticCatalogModel({
+      provider: opts.provider,
+      modelId: opts.model,
+      cfg,
+      ...(opts.workspaceDir ? { workspaceDir: opts.workspaceDir } : {}),
+      includeRuntimeDiscovery: true,
+    });
+    const catalogImage = catalogModel?.mediaInput?.image;
+
+    // Merge: configured takes priority over catalog (mirrors image-tool's
+    // mergeImageCompressionPolicies where staticPolicy overrides runtimePolicy).
+    const imagePolicy = { ...catalogImage, ...configuredImage };
+
+    if (imagePolicy) {
+      const entry: ImageCompressionModelPolicy = {};
+      if (imagePolicy.maxSidePx != null) {
+        entry.maxSidePx = imagePolicy.maxSidePx;
+      }
+      if (imagePolicy.maxPixels != null) {
+        entry.maxPixels = imagePolicy.maxPixels;
+      }
+      if (imagePolicy.preferredSidePx != null) {
+        entry.preferredSidePx = imagePolicy.preferredSidePx;
+      }
+      if (imagePolicy.maxBytes != null) {
+        entry.maxBytes = imagePolicy.maxBytes;
+      }
+      models.push(entry);
+    }
+  }
+
+  if (models.length > 0) {
+    policy.models = models;
+  }
+  return policy;
+}
+
 function resolveMediaRequestOverrides(config: MediaUnderstandingConfig | undefined): {
   prompt?: string;
   language?: string;
@@ -799,17 +914,40 @@ export async function runProviderEntry(params: {
       maxBytes,
       timeoutMs,
     });
-    const normalizedMedia = await normalizeImageDescriptionInput({
+
+    // Resolve image compression policy from config and model catalog to ensure
+    // media:// references follow the same resize ladder as the image tool
+    // (agents.defaults + provider/model mediaInput.image limits).
+    const imageCompression = resolveImageCompressionPolicyFromConfig(cfg, {
+      provider: requestProviderId,
+      model: modelId,
+      agentDir: params.agentDir,
+      workspaceDir: params.workspaceDir,
+    });
+
+    // Optimize the image buffer before provider execution, applying the configured
+    // compression policy (agents.defaults.imageMaxDimensionPx/imageQuality).
+    const effectiveCap = effectiveImageBytesCap(maxBytes, imageCompression) ?? maxBytes;
+    const optimizedMedia = await optimizeImageBufferForWebMedia({
       buffer: media.buffer,
+      contentType: media.mime,
       fileName: media.fileName,
-      mime: media.mime,
-      maxBytes,
+      maxBytes: effectiveCap,
+      imageCompression,
+    });
+
+    const normalizedMedia = await normalizeImageDescriptionInput({
+      buffer: optimizedMedia.buffer,
+      fileName: optimizedMedia.fileName ?? media.fileName,
+      mime: optimizedMedia.contentType,
+      maxBytes: effectiveCap,
+      imageCompression,
     });
     const requestOverrides = resolveMediaRequestOverrides(params.config);
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
       buffer: normalizedMedia.buffer,
-      fileName: media.fileName,
+      fileName: optimizedMedia.fileName ?? media.fileName,
       mime: normalizedMedia.mime,
       model: modelId,
       provider: requestProviderId,
