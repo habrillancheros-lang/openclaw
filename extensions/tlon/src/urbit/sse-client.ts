@@ -2,10 +2,10 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import type { LookupFn, SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import { ensureUrbitChannelOpen, pokeUrbitChannel, scryUrbitPath } from "./channel-ops.js";
 import { getUrbitContext, normalizeUrbitCookie } from "./context.js";
-import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { urbitFetch } from "./fetch.js";
 
 type UrbitSseLogger = {
@@ -26,7 +26,12 @@ type UrbitSseOptions = {
   logger?: UrbitSseLogger;
 };
 
+const MAX_SSE_PAYLOAD_BYTES = 16 * 1024 * 1024;
+
 function parseUrbitSsePayload(data: string): { id?: number; json?: unknown; response?: string } {
+  if (Buffer.byteLength(data, "utf8") > MAX_SSE_PAYLOAD_BYTES) {
+    throw new Error("Tlon Urbit SSE payload exceeds 16 MiB limit");
+  }
   try {
     return JSON.parse(data) as { id?: number; json?: unknown; response?: string };
   } catch (cause) {
@@ -233,17 +238,27 @@ export class UrbitSSEClient {
         ? Readable.fromWeb(body as never)
         : (body as NodeJS.ReadableStream);
     let buffer = "";
+    let bufferBytes = 0;
 
     try {
       for await (const chunk of stream) {
         if (this.aborted) {
           break;
         }
-        buffer += chunk.toString();
+        const chunkStr = chunk.toString();
+        const chunkBytes = Buffer.byteLength(chunkStr, "utf8");
+        // Reject before concatenating so an oversized chunk never lands in the
+        // pending buffer — the guard protects memory, not just the byte counter.
+        if (bufferBytes + chunkBytes > MAX_SSE_PAYLOAD_BYTES) {
+          throw new Error("Tlon Urbit SSE stream buffer exceeded 16 MiB limit");
+        }
+        buffer += chunkStr;
+        bufferBytes += chunkBytes;
         let eventEnd;
         while ((eventEnd = buffer.indexOf("\n\n")) !== -1) {
           const eventData = buffer.slice(0, eventEnd);
           buffer = buffer.slice(eventEnd + 2);
+          bufferBytes = Buffer.byteLength(buffer, "utf8");
           this.processEvent(eventData);
         }
       }
