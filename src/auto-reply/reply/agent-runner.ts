@@ -10,7 +10,12 @@ import {
 } from "../../agents/agent-scope.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
+import { isMessagingToolDuplicate } from "../../agents/embedded-agent-helpers.js";
 import { isLikelyContextOverflowError } from "../../agents/embedded-agent-helpers/errors.js";
+import type {
+  MessagingToolSend,
+  MessagingToolSourceReplyPayload,
+} from "../../agents/embedded-agent-messaging.types.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasVisibleCommittedMessagingToolDeliveryEvidence,
@@ -32,8 +37,17 @@ import {
   resolveSessionPluginTraceLines,
   type SessionEntry,
 } from "../../config/sessions.js";
-import { loadSessionEntry, updateSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  persistSessionTranscriptTurn,
+  updateSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import { parseSessionThreadInfoFast } from "../../config/sessions/thread-info.js";
+import {
+  MESSAGE_TOOL_ONLY_UNDELIVERED_FINAL_CUSTOM_TYPE,
+  MESSAGE_TOOL_ONLY_UNDELIVERED_FINAL_NOTICE,
+  type MessageToolOnlyUndeliveredFinalNoticeDetails,
+} from "../../config/sessions/undelivered-final-notice.js";
 import type { TypingMode } from "../../config/types.js";
 import { resolveSessionTranscriptCandidates } from "../../gateway/session-utils.fs.js";
 import { logVerbose } from "../../globals.js";
@@ -70,7 +84,7 @@ import {
 } from "../reply-payload.js";
 import type { OriginatingChannelType, TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
-import { SILENT_REPLY_TOKEN } from "../tokens.js";
+import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import {
   buildEmptyInteractiveReplyPayload,
@@ -217,6 +231,132 @@ function resolveSourceReplyPolicy(params: {
     requested: params.opts?.sourceReplyDeliveryMode,
     sendPolicy,
   });
+}
+
+function hasDeliveredFinalText(params: { finalText: string; sentTexts: string[] }): boolean {
+  const finalText = params.finalText.trim();
+  if (!finalText) {
+    return false;
+  }
+  return (
+    params.sentTexts.some((sentText) => sentText.trim() === finalText) ||
+    isMessagingToolDuplicate(finalText, params.sentTexts)
+  );
+}
+
+function hasSourceReplyPayloadDeliveredFinalText(params: {
+  finalText: string;
+  sourceReplyPayloads?: MessagingToolSourceReplyPayload[];
+}): boolean {
+  const sentTexts =
+    params.sourceReplyPayloads?.flatMap((payload) =>
+      typeof payload.text === "string" && payload.text.trim() ? [payload.text] : [],
+    ) ?? [];
+  return hasDeliveredFinalText({ finalText: params.finalText, sentTexts });
+}
+
+async function hasMessagingToolDeliveredFinalTextToCurrentSourceRoute(params: {
+  cfg: OpenClawConfig;
+  messageProvider?: string;
+  messagingToolSentTexts?: string[];
+  messagingToolSentTargets?: MessagingToolSend[];
+  originatingTo?: string;
+  originatingThreadId?: string | number;
+  accountId?: string;
+  finalText: string;
+}): Promise<boolean> {
+  const sentTargets = params.messagingToolSentTargets ?? [];
+  const sentTexts = params.messagingToolSentTexts ?? [];
+  if (sentTargets.length === 0) {
+    return hasDeliveredFinalText({ finalText: params.finalText, sentTexts });
+  }
+
+  const dedupeRuntime = await import("./reply-payloads-dedupe.runtime.js");
+  const decision = dedupeRuntime.resolveMessagingToolPayloadDedupe({
+    config: params.cfg,
+    messageProvider: params.messageProvider,
+    messagingToolSentTargets: sentTargets,
+    originatingTo: params.originatingTo,
+    originatingThreadId: params.originatingThreadId,
+    accountId: params.accountId,
+  });
+  if (!decision.shouldDedupePayloads) {
+    return false;
+  }
+  const routeSentTexts =
+    decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+      ? decision.routeSentTexts
+      : sentTexts;
+  return hasDeliveredFinalText({ finalText: params.finalText, sentTexts: routeSentTexts });
+}
+
+async function persistMessageToolOnlyUndeliveredFinalNotice(params: {
+  cfg: OpenClawConfig;
+  sessionEntry?: SessionEntry;
+  sessionStore?: Record<string, SessionEntry>;
+  sessionId: string;
+  sessionKey?: string;
+  storePath?: string;
+  sessionAgentId?: string;
+  threadId?: string | number;
+  workspaceDir: string;
+  sourceReplyDeliveryMode?: string;
+  sendPolicyDenied: boolean;
+  finalTextDeliveredToCurrentSourceRoute: boolean;
+  finalText: string;
+}): Promise<void> {
+  if (
+    params.sourceReplyDeliveryMode !== "message_tool_only" ||
+    params.sendPolicyDenied ||
+    params.finalTextDeliveredToCurrentSourceRoute
+  ) {
+    return;
+  }
+  const trimmed = params.finalText.trim();
+  if (!trimmed || isSilentReplyText(trimmed)) {
+    return;
+  }
+  const sessionKey = params.sessionKey?.trim();
+  const sessionId = params.sessionId.trim();
+  if (!sessionKey || !sessionId) {
+    return;
+  }
+
+  await persistSessionTranscriptTurn(
+    {
+      sessionId,
+      sessionKey,
+      sessionEntry: params.sessionEntry,
+      sessionStore: params.sessionStore,
+      storePath: params.storePath,
+      agentId: params.sessionAgentId,
+      threadId: params.threadId,
+    },
+    {
+      config: params.cfg,
+      cwd: params.workspaceDir,
+      messages: [
+        {
+          message: {
+            role: "custom",
+            customType: MESSAGE_TOOL_ONLY_UNDELIVERED_FINAL_CUSTOM_TYPE,
+            content: MESSAGE_TOOL_ONLY_UNDELIVERED_FINAL_NOTICE,
+            display: false,
+            details: {
+              sourceReplyDeliveryMode: "message_tool_only",
+              delivered: false,
+              finalTextLength: trimmed.length,
+            } satisfies MessageToolOnlyUndeliveredFinalNoticeDetails,
+            timestamp: Date.now(),
+          },
+        },
+      ],
+      publishWhen: "when-appended",
+      touchSessionEntry: true,
+      updateMode: "file-only",
+      ...(params.storePath ? { expectedSessionId: sessionId } : {}),
+    },
+  );
 }
 
 function resolveReplyRunDeliveryContext(params: {
@@ -2579,6 +2719,24 @@ export async function runReplyAgent(params: {
       // message_tool_only, no tool call can be intentional silence, and
       // finalDeliveryText also includes verbose/status/usage metadata.
       const assistantFinalText = rawAssistantText ?? "";
+      const finalTextDeliveredToCurrentSourceRoute =
+        hasSourceReplyPayloadDeliveredFinalText({
+          finalText: assistantFinalText,
+          sourceReplyPayloads: runResult.messagingToolSourceReplyPayloads,
+        }) ||
+        (await hasMessagingToolDeliveredFinalTextToCurrentSourceRoute({
+          cfg,
+          messageProvider: followupRun.run.messageProvider,
+          messagingToolSentTexts: runResult.messagingToolSentTexts,
+          messagingToolSentTargets: runResult.messagingToolSentTargets,
+          originatingTo: resolveOriginMessageTo({
+            originatingTo: sessionCtx.OriginatingTo,
+            to: sessionCtx.To,
+          }),
+          originatingThreadId: replyRouteThreadId,
+          accountId: sessionCtx.AccountId,
+          finalText: assistantFinalText,
+        }));
       if (
         shouldWarnAboutPrivateMessageToolFinal({
           sourceReplyDeliveryMode: sourceReplyPolicy.sourceReplyDeliveryMode,
@@ -2597,6 +2755,21 @@ export async function runReplyAgent(params: {
           finalTextLength: assistantFinalText.trim().length,
         });
       }
+      await persistMessageToolOnlyUndeliveredFinalNotice({
+        cfg,
+        sessionEntry: activeSessionEntry,
+        sessionStore: activeSessionStore,
+        sessionId: followupRun.run.sessionId,
+        sessionKey,
+        storePath,
+        sessionAgentId: followupRun.run.agentId,
+        threadId: replyRouteThreadId,
+        workspaceDir: followupRun.run.workspaceDir,
+        sourceReplyDeliveryMode: sourceReplyPolicy.sourceReplyDeliveryMode,
+        sendPolicyDenied: sourceReplyPolicy.sendPolicyDenied,
+        finalTextDeliveredToCurrentSourceRoute,
+        finalText: assistantFinalText,
+      });
       const pendingText = sourceReplyPolicy.suppressDelivery ? "" : finalDeliveryText;
       const agentId = followupRun.run.agentId;
       const heartbeatAgentCfg = agentId ? resolveAgentConfig(cfg, agentId)?.heartbeat : undefined;
