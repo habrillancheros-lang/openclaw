@@ -1215,6 +1215,32 @@ export async function resetSessionEntryLifecycle(params: {
         sessionFile: nextSessionFile,
         sessionId: nextEntry.sessionId,
       });
+      if (previousSessionId && previousSessionId !== nextEntry.sessionId) {
+        const { reassignSessionTrajectoryPathOwner } = await loadTrajectoryCleanupRuntime();
+        await reassignSessionTrajectoryPathOwner({
+          previousSessionId,
+          previousSessionFile,
+          nextSessionId: nextEntry.sessionId,
+          nextSessionFile,
+        });
+      }
+    } else if (previousSessionId) {
+      // The previous path is genuinely abandoned (different transcript path):
+      // retire it exactly like a delete, unless another row still points at it.
+      const referencedSessionIds = new Set(
+        Object.values(store)
+          .map((entry) => entry?.sessionId)
+          .filter((sessionId): sessionId is string => Boolean(sessionId)),
+      );
+      if (!referencedSessionIds.has(previousSessionId)) {
+        const { removeRemovedSessionTrajectoryArtifacts } = await loadTrajectoryCleanupRuntime();
+        await removeRemovedSessionTrajectoryArtifacts({
+          removedSessionFiles: [[previousSessionId, previousSessionFile]],
+          referencedSessionIds,
+          storePath: params.storePath,
+          restrictToStoreDir: true,
+        });
+      }
     }
     const result: ResetSessionEntryLifecycleResult = {
       ...mutation,
@@ -1294,6 +1320,23 @@ export async function deleteSessionEntryLifecycle(params: {
           reason: "deleted",
         })
       : [];
+    if (params.archiveTranscript && deletedSessionId) {
+      // Trajectory artifacts pair with the live transcript: reclaim them only
+      // when the transcript is archived away, and never while another store
+      // entry still references the same session.
+      const referencedSessionIds = new Set(
+        Object.values(store)
+          .map((entry) => entry?.sessionId)
+          .filter((sessionId): sessionId is string => Boolean(sessionId)),
+      );
+      const { removeRemovedSessionTrajectoryArtifacts } = await loadTrajectoryCleanupRuntime();
+      await removeRemovedSessionTrajectoryArtifacts({
+        removedSessionFiles: [[deletedSessionId, deletedSessionFile]],
+        referencedSessionIds,
+        storePath: params.storePath,
+        restrictToStoreDir: true,
+      });
+    }
     const result: DeleteSessionEntryLifecycleResult = {
       archivedTranscripts,
       deleted: true,

@@ -1,7 +1,6 @@
 // Trajectory runtime records runtime events into trajectory log files.
 import fs from "node:fs";
 import path from "node:path";
-import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { sanitizeDiagnosticPayload } from "../agents/payload-redaction.js";
 import type {
   QueuedFileWriter,
@@ -22,6 +21,12 @@ import {
   resolveTrajectoryPointerOpenFlags,
 } from "./paths.js";
 import type { TrajectoryEvent, TrajectoryToolDefinition } from "./types.js";
+import {
+  acquireTrajectoryWriterLease,
+  canonicalizeTrajectoryPath,
+  reapRetiredTrajectoryPathEntries,
+  withTrajectoryPathLock,
+} from "./writer-lifecycle.js";
 
 type TrajectoryRuntimeInit = {
   cfg?: OpenClawConfig;
@@ -47,7 +52,6 @@ type TrajectoryRuntimeRecorder = {
 };
 
 const writers = new Map<string, TrajectoryRuntimeWriter>();
-const windowFlushes = new KeyedAsyncQueue();
 const MAX_TRAJECTORY_WRITERS = 100;
 const TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS = 32_768;
 const TRAJECTORY_RUNTIME_DATA_ARRAY_MAX_ITEMS = 64;
@@ -62,6 +66,8 @@ type TrajectoryRuntimeWriterDiagnostics = Omit<QueuedFileWriterDiagnostics, "act
 type TrajectoryRuntimeWriter = Omit<QueuedFileWriter, "describeQueue"> & {
   describeQueue?: () => TrajectoryRuntimeWriterDiagnostics;
   nextSourceSeq?: () => number;
+  /** Immutable incarnation captured at construction; absent for test-injected writers. */
+  leaseIncarnation?: number;
 };
 
 function writeTrajectoryPointerBestEffort(params: {
@@ -113,6 +119,7 @@ function writeTrajectoryPointerBestEffort(params: {
 }
 
 function trimTrajectoryWriterCache(): void {
+  reapRetiredTrajectoryPathEntries();
   while (writers.size >= MAX_TRAJECTORY_WRITERS) {
     const oldestKey = writers.keys().next().value;
     if (!oldestKey) {
@@ -385,19 +392,10 @@ async function replaceTrajectoryWindow(params: {
   });
 }
 
-async function queueTrajectoryWindowFlush(params: {
-  filePath: string;
-  maxFileBytes: number;
-  appendedLines: string[];
-}): Promise<void> {
-  await windowFlushes.enqueue(params.filePath, async () => {
-    await replaceTrajectoryWindow(params);
-  });
-}
-
 function createTrajectoryWindowWriter(
   filePath: string,
   maxFileBytes: number,
+  leaseIncarnation: number,
 ): TrajectoryRuntimeWriter {
   let pendingLines: string[] = [];
   let queuedBytes = 0;
@@ -405,9 +403,11 @@ function createTrajectoryWindowWriter(
   let activeOperation: TrajectoryRuntimeWriterDiagnostics["activeOperation"] = "idle";
   let queue: Promise<unknown> = Promise.resolve();
   let sourceSeq = readMaxTrajectorySourceSeq(filePath);
+  const canonicalPath = canonicalizeTrajectoryPath(filePath);
 
   return {
     filePath,
+    leaseIncarnation,
     write: (line) => {
       const lineBytes = Buffer.byteLength(line, "utf8");
       if (lineBytes > maxFileBytes) {
@@ -430,10 +430,16 @@ function createTrajectoryWindowWriter(
       queue = queue
         .then(async () => {
           activeOperation = "file-replace";
-          await queueTrajectoryWindowFlush({
-            filePath,
-            maxFileBytes,
-            appendedLines,
+          await withTrajectoryPathLock(canonicalPath, async ({ currentIncarnation, retired }) => {
+            if (retired || currentIncarnation !== leaseIncarnation) {
+              // Stale incarnation: the path was retired or reclaimed by a
+              // newer owner since this writer's lease was issued. Drop the
+              // write silently rather than resurrecting a deleted artifact
+              // (F1/F2/F5), and rather than trusting a restartable per-path
+              // counter that a reaped-then-reclaimed path could reuse (P1-B).
+              return;
+            }
+            await replaceTrajectoryWindow({ filePath, maxFileBytes, appendedLines });
           });
         })
         .catch(() => undefined)
@@ -461,13 +467,14 @@ function createTrajectoryWindowWriter(
 function getTrajectoryWindowWriter(
   filePath: string,
   maxFileBytes: number,
+  leaseIncarnation: number,
 ): TrajectoryRuntimeWriter {
   const existing = writers.get(filePath);
-  if (existing) {
+  if (existing && existing.leaseIncarnation === leaseIncarnation) {
     return existing;
   }
   trimTrajectoryWriterCache();
-  const writer = createTrajectoryWindowWriter(filePath, maxFileBytes);
+  const writer = createTrajectoryWindowWriter(filePath, maxFileBytes, leaseIncarnation);
   writers.set(filePath, writer);
   return writer;
 }
@@ -492,9 +499,9 @@ export function toTrajectoryToolDefinitions(
     .toSorted((left, right) => left.name.localeCompare(right.name));
 }
 
-export function createTrajectoryRuntimeRecorder(
+export async function createTrajectoryRuntimeRecorder(
   params: TrajectoryRuntimeInit,
-): TrajectoryRuntimeRecorder | null {
+): Promise<TrajectoryRuntimeRecorder | null> {
   const env = params.env ?? process.env;
   // Trajectory capture is now default-on. The env var remains as an explicit
   // override so operators can still disable recording with OPENCLAW_TRAJECTORY=0.
@@ -503,16 +510,22 @@ export function createTrajectoryRuntimeRecorder(
     return null;
   }
 
-  const filePath = resolveTrajectoryFilePath({
+  const candidatePath = resolveTrajectoryFilePath({
     env,
     sessionFile: params.sessionFile,
     sessionId: params.sessionId,
   });
+  const lease = await acquireTrajectoryWriterLease({
+    sessionId: params.sessionId,
+    candidatePath,
+  });
+  const filePath = lease.filePath;
   const maxRuntimeFileBytes = Math.max(
     1,
     Math.floor(params.maxRuntimeFileBytes ?? TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES),
   );
-  const writer = params.writer ?? getTrajectoryWindowWriter(filePath, maxRuntimeFileBytes);
+  const writer =
+    params.writer ?? getTrajectoryWindowWriter(filePath, maxRuntimeFileBytes, lease.incarnation);
   writeTrajectoryPointerBestEffort({
     filePath,
     sessionFile: params.sessionFile,
