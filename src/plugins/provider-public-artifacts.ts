@@ -14,6 +14,7 @@ import type {
   ProviderThinkingProfile,
 } from "./provider-thinking.types.js";
 import { loadBundledPluginPublicArtifactModuleSync } from "./public-surface-loader.js";
+import { isBundledPluginDirName } from "./public-surface-runtime.js";
 
 const PROVIDER_POLICY_ARTIFACT_CANDIDATES = ["provider-policy-api.js"] as const;
 const providerPolicySurfaceByPluginId = new Map<string, BundledProviderPolicySurface | null>();
@@ -44,6 +45,12 @@ function hasProviderPolicyHook(
 function tryLoadBundledProviderPolicySurface(
   pluginId: string,
 ): BundledProviderPolicySurface | null {
+  // Provider ids reach this lookup on request paths (sessions.list, spawn).
+  // Custom providers and mis-parsed `provider:org/model` refs are not bundled
+  // plugin dirs; they must resolve to "no surface", not crash (#103744).
+  if (!isBundledPluginDirName(pluginId)) {
+    return null;
+  }
   const cacheKey = `${resolveBundledPluginsDir() ?? ""}\0${pluginId}`;
   const cached = providerPolicySurfaceByPluginId.get(cacheKey);
   if (cached !== undefined) {
