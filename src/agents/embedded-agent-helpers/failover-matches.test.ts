@@ -43,6 +43,12 @@ describe("Z.ai vendor error codes (#48988)", () => {
       expect(isAuthErrorMessage(raw)).toBe(false);
     });
 
+    it("classifies the Claude CLI logged-out result text as auth", () => {
+      // Verbatim `-p --output-format json` result text on Claude Code v2.1.206
+      // when the CLI session is logged out (#103773).
+      expect(isAuthErrorMessage("Not logged in · Please run /login")).toBe(true);
+    });
+
     it("classifies long Z.ai 1311 payloads as billing", () => {
       const raw = JSON.stringify({
         code: 1311,
