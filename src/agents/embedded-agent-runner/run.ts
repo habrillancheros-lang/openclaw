@@ -2281,6 +2281,7 @@ async function runEmbeddedAgentInternal(
             extraSystemPrompt: params.extraSystemPrompt,
             sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
             taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
+            promptSourceReplyDeliveryMode: params.promptSourceReplyDeliveryMode,
             inputProvenance: params.inputProvenance,
             streamParams: params.streamParams,
             modelRun: params.modelRun,
@@ -2587,6 +2588,7 @@ async function runEmbeddedAgentInternal(
                     bashElevated: params.bashElevated,
                     extraSystemPrompt: params.extraSystemPrompt,
                     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+                    promptSourceReplyDeliveryMode: params.promptSourceReplyDeliveryMode,
                     ownerNumbers: params.ownerNumbers,
                     activeProcessSessions: listActiveProcessSessionReferences({
                       scopeKey: resolveProcessToolScopeKey({
@@ -2796,6 +2798,7 @@ async function runEmbeddedAgentInternal(
                     bashElevated: params.bashElevated,
                     extraSystemPrompt: params.extraSystemPrompt,
                     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+                    promptSourceReplyDeliveryMode: params.promptSourceReplyDeliveryMode,
                     ownerNumbers: params.ownerNumbers,
                     activeProcessSessions: listActiveProcessSessionReferences({
                       scopeKey: resolveProcessToolScopeKey({

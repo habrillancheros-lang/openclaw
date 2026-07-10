@@ -680,6 +680,7 @@ function buildCompactionContextEngineRuntimeContext(params: {
       bashElevated: params.params.bashElevated,
       extraSystemPrompt: params.params.extraSystemPrompt,
       sourceReplyDeliveryMode: params.params.sourceReplyDeliveryMode,
+      promptSourceReplyDeliveryMode: params.params.promptSourceReplyDeliveryMode,
       ownerNumbers: params.params.ownerNumbers,
     }),
     ...resolveContextEngineCapabilities({

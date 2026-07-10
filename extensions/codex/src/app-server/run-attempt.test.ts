@@ -1130,25 +1130,61 @@ describe("runCodexAppServerAttempt", () => {
     const params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
     params.sourceReplyDeliveryMode = "message_tool_only";
 
-    expect(
-      testing.buildDeveloperInstructions(params, {
-        dynamicTools: [createMessageDynamicTool("Message test tool")],
-      }),
-    ).toContain("Visible source replies are not automatically delivered for this run.");
-
-    const withoutMessageToolInstructions = testing.buildDeveloperInstructions(params, {
-      dynamicTools: [],
+    const threadInstructions = testing.buildDeveloperInstructions(params, {
+      dynamicTools: [createMessageDynamicTool("Message test tool")],
     });
-    expect(withoutMessageToolInstructions).toContain(
-      "reply normally in your final assistant message",
+    expect(threadInstructions).toContain("Source-reply delivery is turn-scoped");
+    expect(threadInstructions).not.toContain(
+      "Visible source replies are not automatically delivered",
     );
-    expect(withoutMessageToolInstructions).not.toContain("message(action=send)");
-    expect(withoutMessageToolInstructions).not.toContain("Use `message`");
+
+    const messageToolTurn = buildTurnStartParams(params, {
+      threadId: "thread-1",
+      cwd: workspaceDir,
+      appServer: resolveCodexAppServerRuntimeOptions({}),
+      dynamicTools: [createMessageDynamicTool("Message test tool")],
+    });
+    const messageToolTurnInstructions =
+      messageToolTurn.collaborationMode?.settings?.developer_instructions ?? "";
+    expect(messageToolTurnInstructions).toContain(
+      "Visible source replies are not automatically delivered for this run.",
+    );
+    expect(messageToolTurnInstructions).toContain("message(action=send)");
 
     params.sourceReplyDeliveryMode = "automatic";
-    const automaticInstructions = testing.buildDeveloperInstructions(params);
-    expect(automaticInstructions).toContain("reply normally in your final assistant message");
-    expect(automaticInstructions).not.toContain("message(action=send)");
+    const automaticTurn = buildTurnStartParams(params, {
+      threadId: "thread-1",
+      cwd: workspaceDir,
+      appServer: resolveCodexAppServerRuntimeOptions({}),
+      dynamicTools: [createMessageDynamicTool("Message test tool")],
+    });
+    expect(automaticTurn.collaborationMode?.settings?.developer_instructions).toBeNull();
+  });
+
+  it("keeps thread instructions stable and scopes effective delivery to the current turn", () => {
+    const workspaceDir = path.join(tempDir, "workspace");
+    const params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
+    params.sourceReplyDeliveryMode = "message_tool_only";
+    params.promptSourceReplyDeliveryMode = "automatic";
+
+    const threadInstructions = testing.buildDeveloperInstructions(params, {
+      dynamicTools: [createMessageDynamicTool("Message test tool")],
+    });
+    const turn = buildTurnStartParams(params, {
+      threadId: "thread-1",
+      cwd: workspaceDir,
+      appServer: resolveCodexAppServerRuntimeOptions({}),
+      dynamicTools: [createMessageDynamicTool("Message test tool")],
+    });
+    const turnInstructions = turn.collaborationMode?.settings?.developer_instructions ?? "";
+
+    expect(threadInstructions).toContain("Source-reply delivery is turn-scoped");
+    expect(threadInstructions).toContain("current turn instructs you");
+    expect(threadInstructions).not.toContain(
+      "Visible source replies are not automatically delivered",
+    );
+    expect(turnInstructions).toContain("Visible source replies are not automatically delivered");
+    expect(turnInstructions).toContain("message(action=send)");
   });
 
   it("includes Codex app-server scoped plugin command guidance in developer instructions", () => {

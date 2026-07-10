@@ -1284,6 +1284,7 @@ export async function runCodexAppServerAttempt(
       memoryCollaborationInstructions: workspaceBootstrapContext.memoryCollaborationInstructions,
       heartbeatCollaborationInstructions:
         workspaceBootstrapContext.heartbeatCollaborationInstructions,
+      dynamicTools: toolBridge.availableSpecs,
     }).settings.developer_instructions ?? undefined;
   const buildRenderedCodexDeveloperInstructions = () =>
     joinPresentSections(
@@ -2803,6 +2804,7 @@ export async function runCodexAppServerAttempt(
       memoryCollaborationInstructions: workspaceBootstrapContext.memoryCollaborationInstructions,
       heartbeatCollaborationInstructions:
         workspaceBootstrapContext.heartbeatCollaborationInstructions,
+      dynamicTools: toolBridge.availableSpecs,
     });
     codexModelCallDiagnostics.setRequestPayloadBytes(utf8JsonByteLength(turnStartParams));
     // Keep turn/start diagnostics scoped to this attempt: resumed native work

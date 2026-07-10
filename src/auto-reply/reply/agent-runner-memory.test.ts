@@ -128,6 +128,8 @@ type CompactEmbeddedAgentSessionParams = {
   sessionFile?: string;
   sessionId?: string;
   trigger?: string;
+  sourceReplyDeliveryMode?: string;
+  promptSourceReplyDeliveryMode?: string;
 };
 
 function requireRefreshQueuedFollowupSessionCall(index = 0) {
@@ -1090,6 +1092,8 @@ describe("runMemoryFlushIfNeeded", () => {
         sessionId: "session",
         sessionFile,
         sessionKey: "agent:main:main",
+        sourceReplyDeliveryMode: "message_tool_only",
+        promptSourceReplyDeliveryMode: "automatic",
       }),
       defaultModel: "anthropic/claude-opus-4-6",
       agentCfgContextTokens: 100,
@@ -1112,6 +1116,8 @@ describe("runMemoryFlushIfNeeded", () => {
       preflightCompactionTrigger: "tokens",
       deferOwningContextEngineCompaction: false,
       contextTokenBudget: 100,
+      sourceReplyDeliveryMode: "message_tool_only",
+      promptSourceReplyDeliveryMode: "automatic",
     });
     expect(incrementCompactionCountMock).not.toHaveBeenCalled();
     expect(onCompactionNotice).toHaveBeenNthCalledWith(1, "start");

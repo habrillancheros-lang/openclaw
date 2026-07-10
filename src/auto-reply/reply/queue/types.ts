@@ -167,6 +167,7 @@ export type FollowupRun = {
     extraSystemPrompt?: string;
     sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
     taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
+    promptSourceReplyDeliveryMode?: SourceReplyDeliveryMode;
     silentReplyPromptMode?: SilentReplyPromptMode;
     extraSystemPromptStatic?: string;
     cliSessionBindingFacts?: CliSessionBindingFacts;

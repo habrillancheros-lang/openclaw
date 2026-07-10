@@ -299,6 +299,47 @@ describe("runEmbeddedAttempt context engine sessionKey forwarding", () => {
     expect(toolSearchControlsCase.toolSearchCatalogRef).toEqual({});
   });
 
+  it("uses prompt-stable source reply delivery mode for embedded system prompts", async () => {
+    await createContextEngineAttemptRunner({
+      contextEngine: createContextEngineBootstrapAndAssemble(),
+      sessionKey,
+      tempPaths,
+      attemptOverrides: {
+        sourceReplyDeliveryMode: "message_tool_only",
+        promptSourceReplyDeliveryMode: "automatic",
+      },
+    });
+
+    const promptInput = hoisted.embeddedSystemPromptInputs.at(-1) as {
+      sourceReplyDeliveryMode?: string;
+    };
+    expect(promptInput.sourceReplyDeliveryMode).toBe("automatic");
+  });
+
+  it("uses prompt-stable source reply delivery mode for embedded tool construction", async () => {
+    await createContextEngineAttemptRunner({
+      contextEngine: {
+        assemble: async ({ messages }) => ({ messages, estimatedTokens: 1 }),
+      },
+      sessionKey,
+      tempPaths,
+      attemptOverrides: {
+        disableTools: false,
+        sourceReplyDeliveryMode: "message_tool_only",
+        promptSourceReplyDeliveryMode: "automatic",
+      },
+    });
+
+    const options = mockParams(
+      hoisted.createOpenClawCodingToolsMock,
+      0,
+      "createOpenClawCodingTools options",
+    );
+    expect(options.sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(options.promptSourceReplyDeliveryMode).toBe("automatic");
+    expect(options.forceMessageTool).toBe(true);
+  });
+
   it("keeps client tool names out of context engine capability guidance", async () => {
     const contextEngine = createContextEngineBootstrapAndAssemble();
 
@@ -565,6 +606,25 @@ describe("runEmbeddedAttempt context engine sessionKey forwarding", () => {
     });
 
     expect(seenSystemPrompt).toBe("system prompt");
+  });
+
+  it("keeps owner-only tool authorization out of the system prompt", async () => {
+    let seenSystemPrompt: string | undefined;
+
+    await createContextEngineAttemptRunner({
+      contextEngine: createContextEngineBootstrapAndAssemble(),
+      sessionKey,
+      tempPaths,
+      attemptOverrides: {
+        senderIsOwner: false,
+      },
+      sessionPrompt: async (activeSession) => {
+        seenSystemPrompt = activeSession.agent.state.systemPrompt;
+      },
+    });
+
+    expect(seenSystemPrompt).toBeDefined();
+    expect(seenSystemPrompt).not.toContain("Current Turn Tool Authorization");
   });
 
   it("enforces code-mode payload surface from active-agent config during an embedded attempt", async () => {

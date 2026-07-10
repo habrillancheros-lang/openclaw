@@ -350,6 +350,73 @@ describe("streamOpenAICodexResponses transport", () => {
     expect(connections).toBe(2);
   });
 
+  it("continues cached websocket turns with only the new input", async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+
+    class CachedContextWebSocket extends EventTarget {
+      readyState = 1;
+
+      constructor() {
+        super();
+        queueMicrotask(() => this.dispatchEvent(new Event("open")));
+      }
+
+      send(data: string): void {
+        sentBodies.push(JSON.parse(data) as Record<string, unknown>);
+        const responseId = `resp_${sentBodies.length}`;
+        queueMicrotask(() => {
+          this.dispatchEvent(
+            Object.assign(new Event("message"), {
+              data: JSON.stringify({
+                type: "response.completed",
+                response: {
+                  id: responseId,
+                  status: "completed",
+                  output: [],
+                  usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
+                },
+              }),
+            }),
+          );
+        });
+      }
+
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+
+    vi.stubGlobal("WebSocket", CachedContextWebSocket);
+    const apiKey = createJwt({
+      "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" },
+    });
+    const sessionId = "cached-context-session";
+
+    await streamOpenAICodexResponses(
+      { ...model, id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
+      context,
+      { apiKey, sessionId, transport: "auto" },
+    ).result();
+    await streamOpenAICodexResponses(
+      { ...model, id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
+      {
+        messages: [...context.messages, { role: "user", content: "next", timestamp: 2 }],
+      },
+      { apiKey, sessionId, transport: "auto" },
+    ).result();
+
+    expect(sentBodies).toHaveLength(2);
+    expect(sentBodies[0]?.previous_response_id).toBeUndefined();
+    expect(sentBodies[1]?.previous_response_id).toBe("resp_1");
+    expect(sentBodies[1]?.input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "next" }],
+      },
+    ]);
+  });
+
   it("preserves max for GPT-5.6 simple Codex Responses requests", async () => {
     let capturedPayload: Record<string, unknown> | undefined;
     const stream = streamSimpleOpenAICodexResponses(

@@ -585,10 +585,12 @@ describe("createOpenClawCodingTools", () => {
       config: testConfig,
       forceMessageTool: true,
       sourceReplyDeliveryMode: "message_tool_only",
+      promptSourceReplyDeliveryMode: "automatic",
     });
 
     expect(createOpenClawToolsMock).toHaveBeenCalledTimes(1);
     expect(latestCreateOpenClawToolsOptions().sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(latestCreateOpenClawToolsOptions().promptSourceReplyDeliveryMode).toBe("automatic");
   });
 
   it("passes configured filesystem policy to OpenClaw tool construction", () => {
@@ -636,6 +638,26 @@ describe("createOpenClawCodingTools", () => {
     });
 
     expect(latestCreateOpenClawToolsOptions().cwd).toBe("/task/repo");
+  });
+
+  it("uses the non-owner owner-only core tool inventory for room events", () => {
+    const ownerDirectTools = createOpenClawCodingTools({ config: testConfig, senderIsOwner: true });
+    const ownerRoomEventTools = createOpenClawCodingTools({
+      config: testConfig,
+      senderIsOwner: true,
+      inboundEventKind: "room_event",
+    });
+    const nonOwnerTools = createOpenClawCodingTools({ config: testConfig, senderIsOwner: false });
+
+    for (const name of ["cron", "gateway", "nodes"]) {
+      expect(toolNameList(ownerDirectTools)).toContain(name);
+      expect(toolNameList(ownerRoomEventTools)).not.toContain(name);
+      expect(toolNameList(nonOwnerTools)).not.toContain(name);
+    }
+
+    expect(latestCreateOpenClawToolsOptions().pluginToolDenylist ?? []).toEqual(
+      expect.arrayContaining(["cron", "gateway", "nodes"]),
+    );
   });
 
   it("skips unrelated tool families when construction is planned from a narrow allowlist", () => {
