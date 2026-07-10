@@ -50,6 +50,27 @@ export function isSameMeetUrlForReuse(a: string | undefined, b: string | undefin
   return Boolean(normalizedA && normalizedB && normalizedA === normalizedB);
 }
 
+// Check if a Meet tab URL has explicit English UI (hl=en only).
+// Non-English and ambiguous tabs must be skipped because Meet DOM scripts match English labels.
+// A tab without hl parameter can still be localized by the signed-in Google account,
+// so we only reuse tabs we explicitly pinned to English with hl=en.
+export function isEnglishMeetTab(url: string | undefined | null): boolean {
+  if (!url) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "meet.google.com") {
+      return false;
+    }
+    const hl = parsed.searchParams.get("hl");
+    // Only accept explicit hl=en; no hl means ambiguous (could be localized)
+    return hl?.toLowerCase() === "en";
+  } catch {
+    return false;
+  }
+}
+
 type GoogleMeetNodeInfo = {
   caps?: string[];
   commands?: string[];
