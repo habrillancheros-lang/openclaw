@@ -128,7 +128,14 @@ async function runProcess(
   child.stdout.on("data", (chunk: Buffer) =>
     appendProcessChunk(managed, managed.tty ? "pty" : "stdout", chunk),
   );
+  child.stdout.on("error", (error) => {
+    managed.failure = error.message;
+    emitProcessClosed(managed, null);
+  });
   child.stderr.on("data", (chunk: Buffer) => appendProcessChunk(managed, "stderr", chunk));
+  child.stderr.on("error", (error) => {
+    embeddedAgentLog.warn("codex sandbox stderr stream failed", { error });
+  });
   child.once("error", (error) => {
     // Node can report an abort or transport error before the child exits. The
     // backend lease and Codex terminal notifications stay owned until close.
