@@ -7031,6 +7031,28 @@ public struct SkillsSecurityVerdictsParams: Codable, Sendable {
     }
 }
 
+public struct SkillsSecurityReviewParams: Codable, Sendable {
+    public let slug: String
+    public let version: String
+    public let ownerhandle: String?
+
+    public init(
+        slug: String,
+        version: String,
+        ownerhandle: String? = nil)
+    {
+        self.slug = slug
+        self.version = version
+        self.ownerhandle = ownerhandle
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case slug
+        case version
+        case ownerhandle = "ownerHandle"
+    }
+}
+
 public struct SkillsSecurityVerdictsResult: Codable, Sendable {
     public let schema: String
     public let items: [[String: AnyCodable]]

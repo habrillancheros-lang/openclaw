@@ -1,3 +1,4 @@
+import { isClawHubSkillVerdictBlockingReason } from "../../infra/clawhub-install-trust.js";
 // ClawHub verdict helpers normalize skill security verdicts from registry metadata.
 import {
   fetchClawHubSkillSecurityVerdicts,
@@ -15,6 +16,7 @@ type OpenClawSkillSecurityVerdictItem = Omit<
   decision: string;
   securityStatus?: string | null;
   securityPassed?: boolean | null;
+  disposition: "clean" | "review-required" | "blocked";
   error?: {
     code?: string;
     message?: string;
@@ -22,10 +24,12 @@ type OpenClawSkillSecurityVerdictItem = Omit<
 };
 
 function readSecurityStatus(security: unknown): string | null | undefined {
-  if (!security || typeof security !== "object" || !("status" in security)) {
+  if (!security || typeof security !== "object") {
     return undefined;
   }
-  const status = (security as { status?: unknown }).status;
+  const status =
+    (security as { rawStatus?: unknown; status?: unknown }).status ??
+    (security as { rawStatus?: unknown }).rawStatus;
   return typeof status === "string" ? status : undefined;
 }
 
@@ -37,12 +41,31 @@ function readSecurityPassed(security: unknown): boolean | null | undefined {
   return typeof passed === "boolean" ? passed : undefined;
 }
 
+function securityVerdictDisposition(
+  item: ClawHubSkillSecurityVerdictItem,
+): "clean" | "review-required" | "blocked" {
+  const decision = item.decision.trim().toLowerCase();
+  const status = readSecurityStatus(item.security)?.trim().toLowerCase();
+  const passed = readSecurityPassed(item.security);
+  if (
+    decision === "blocked" ||
+    status === "malicious" ||
+    item.reasons.some(isClawHubSkillVerdictBlockingReason)
+  ) {
+    return "blocked";
+  }
+  return item.ok && decision === "pass" && status === "clean" && passed === true
+    ? "clean"
+    : "review-required";
+}
+
 function projectClawHubVerdictItem(
   item: ClawHubSkillSecurityVerdictItem,
   registry: string,
 ): OpenClawSkillSecurityVerdictItem {
   const projected: OpenClawSkillSecurityVerdictItem = {
     registry,
+    disposition: securityVerdictDisposition(item),
     ok: item.ok,
     decision: item.decision,
     reasons: item.reasons,
@@ -117,8 +140,11 @@ function canAutoFetchVerdictRegistry(registry: string): boolean {
 
 export function collectClawHubVerdictTargets(
   report: ReturnType<typeof buildWorkspaceSkillStatus>,
-): Array<{ registry: string; slug: string; version: string }> {
-  const targets = new Map<string, { registry: string; slug: string; version: string }>();
+): Array<{ registry: string; slug: string; version: string; ownerHandle?: string }> {
+  const targets = new Map<
+    string,
+    { registry: string; slug: string; version: string; ownerHandle?: string }
+  >();
   for (const skill of report.skills) {
     const link = skill.clawhub;
     if (!link || link.status !== "linked" || !link.valid) {
@@ -127,23 +153,31 @@ export function collectClawHubVerdictTargets(
     if (!canAutoFetchVerdictRegistry(link.registry)) {
       continue;
     }
-    const key = `${link.registry}\0${link.slug}\0${link.installedVersion}`;
+    const key = `${link.registry}\0${link.ownerHandle ?? ""}\0${link.slug}\0${link.installedVersion}`;
     targets.set(key, {
       registry: link.registry,
       slug: link.slug,
       version: link.installedVersion,
+      ...(link.ownerHandle ? { ownerHandle: link.ownerHandle } : {}),
     });
   }
   return [...targets.values()];
 }
 
 export async function fetchOpenClawSkillSecurityVerdicts(
-  targets: Array<{ registry: string; slug: string; version: string }>,
+  targets: Array<{ registry: string; slug: string; version: string; ownerHandle?: string }>,
 ): Promise<OpenClawSkillSecurityVerdictItem[]> {
-  const byRegistry = new Map<string, Array<{ slug: string; version: string }>>();
+  const byRegistry = new Map<
+    string,
+    Array<{ slug: string; version: string; ownerHandle?: string }>
+  >();
   for (const target of targets) {
     const registryTargets = byRegistry.get(target.registry) ?? [];
-    registryTargets.push({ slug: target.slug, version: target.version });
+    registryTargets.push({
+      slug: target.slug,
+      version: target.version,
+      ...(target.ownerHandle ? { ownerHandle: target.ownerHandle } : {}),
+    });
     byRegistry.set(target.registry, registryTargets);
   }
 

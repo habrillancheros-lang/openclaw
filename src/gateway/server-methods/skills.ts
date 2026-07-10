@@ -17,6 +17,7 @@ import {
   validateSkillsProposalsListParams,
   validateSkillsProposalUpdateParams,
   validateSkillsSearchParams,
+  validateSkillsSecurityReviewParams,
   validateSkillsSecurityVerdictsParams,
   validateSkillsSkillCardParams,
   validateSkillsStatusParams,
@@ -30,7 +31,7 @@ import {
 import { canExecRequestNode } from "../../agents/exec-defaults.js";
 import { listAgentWorkspaceDirs } from "../../agents/workspace-dirs.js";
 import { redactConfigObject } from "../../config/redact-snapshot.js";
-import { fetchClawHubSkillDetail } from "../../infra/clawhub.js";
+import { fetchClawHubSkillDetail, resolveClawHubBaseUrl } from "../../infra/clawhub.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { updateSkillConfigEntry } from "../../skills/config/mutations.js";
@@ -105,6 +106,60 @@ type ResolvedSkillsWorkspace = Extract<
   ReturnType<typeof resolveSkillsAgentWorkspace>,
   { ok: true }
 >;
+
+type ClawHubVerdictTarget = {
+  registry: string;
+  slug: string;
+  version: string;
+  ownerHandle?: string;
+};
+
+function buildClawHubSecurityReviewTarget(params: {
+  slug: string;
+  version: string;
+  ownerHandle?: string;
+}): ClawHubVerdictTarget {
+  const registry = resolveClawHubBaseUrl();
+  const ownerHandle = params.ownerHandle?.trim();
+  return {
+    registry,
+    slug: params.slug,
+    version: params.version,
+    ...(ownerHandle ? { ownerHandle } : {}),
+  };
+}
+
+function assertClawHubSecurityReviewIdentity(
+  target: ClawHubVerdictTarget,
+  item: Awaited<ReturnType<typeof fetchOpenClawSkillSecurityVerdicts>>[number] | undefined,
+): void {
+  if (!item) {
+    throw new Error(`ClawHub returned no security verdict for ${target.slug}@${target.version}.`);
+  }
+  if (
+    item.requestedSlug !== target.slug ||
+    item.requestedVersion !== target.version ||
+    item.slug !== target.slug ||
+    item.version !== target.version
+  ) {
+    throw new Error("ClawHub returned a security verdict for a different release.");
+  }
+  if (target.ownerHandle && item.publisherHandle !== target.ownerHandle) {
+    throw new Error("ClawHub returned a security verdict for a different publisher.");
+  }
+}
+
+async function respondWithClawHubVerdictTargets(
+  targets: readonly ClawHubVerdictTarget[],
+  respond: RespondFn,
+): Promise<void> {
+  if (targets.length === 0) {
+    respond(true, { schema: "openclaw.skills.security-verdicts.v1", items: [] }, undefined);
+    return;
+  }
+  const items = await fetchOpenClawSkillSecurityVerdicts([...targets]);
+  respond(true, { schema: "openclaw.skills.security-verdicts.v1", items }, undefined);
+}
 
 function buildRemoteAwareWorkspaceSkillStatus(resolved: ResolvedSkillsWorkspace) {
   // Remote skill availability depends on the agent's executable-node surface,
@@ -238,19 +293,39 @@ export const skillsHandlers: GatewayRequestHandlers = {
     ) {
       return;
     }
-    const resolved = resolveSkillsAgentWorkspace(params, context);
-    if (!resolved.ok) {
-      respond(false, undefined, resolved.error);
+    try {
+      const resolved = resolveSkillsAgentWorkspace(params, context);
+      if (!resolved.ok) {
+        respond(false, undefined, resolved.error);
+        return;
+      }
+      await respondWithClawHubVerdictTargets(
+        collectClawHubVerdictTargets(buildRemoteAwareWorkspaceSkillStatus(resolved)),
+        respond,
+      );
+    } catch (err) {
+      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)));
+    }
+  },
+  "skills.securityReview": async ({ params, respond }) => {
+    if (
+      !assertValidParams(
+        params,
+        validateSkillsSecurityReviewParams,
+        "skills.securityReview",
+        respond,
+      )
+    ) {
       return;
     }
     try {
-      const report = buildRemoteAwareWorkspaceSkillStatus(resolved);
-      const targets = collectClawHubVerdictTargets(report);
-      if (targets.length === 0) {
-        respond(true, { schema: "openclaw.skills.security-verdicts.v1", items: [] }, undefined);
-        return;
-      }
-      const items = await fetchOpenClawSkillSecurityVerdicts(targets);
+      const target = buildClawHubSecurityReviewTarget({
+        slug: params.slug,
+        version: params.version,
+        ...(params.ownerHandle ? { ownerHandle: params.ownerHandle } : {}),
+      });
+      const items = await fetchOpenClawSkillSecurityVerdicts([target]);
+      assertClawHubSecurityReviewIdentity(target, items[0]);
       respond(true, { schema: "openclaw.skills.security-verdicts.v1", items }, undefined);
     } catch (err) {
       respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(err)));

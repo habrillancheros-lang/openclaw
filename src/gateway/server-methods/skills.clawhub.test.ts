@@ -140,6 +140,7 @@ describe("skills gateway handlers (clawhub)", () => {
             valid: true,
             registry: "https://clawhub.ai",
             slug: "agentreceipt",
+            ownerHandle: "openclaw",
             installedVersion: "1.2.3",
             installedAt: 123,
           },
@@ -175,7 +176,7 @@ describe("skills gateway handlers (clawhub)", () => {
     expect(fetchClawHubSkillSecurityVerdictsMock).toHaveBeenCalledTimes(1);
     expect(fetchClawHubSkillSecurityVerdictsMock).toHaveBeenCalledWith({
       baseUrl: "https://clawhub.ai",
-      items: [{ slug: "agentreceipt", version: "1.2.3" }],
+      items: [{ slug: "agentreceipt", version: "1.2.3", ownerHandle: "openclaw" }],
       skipAuth: true,
     });
     expect(ok).toBe(true);
@@ -195,6 +196,168 @@ describe("skills gateway handlers (clawhub)", () => {
     });
     expect(JSON.stringify(response)).not.toContain("scannerPayload");
     expect(JSON.stringify(response)).not.toContain('"security":');
+  });
+
+  it("fetches one admin-scoped ClawHub verdict for pre-install review without scanning installed skills", async () => {
+    fetchClawHubSkillSecurityVerdictsMock.mockResolvedValue({
+      schema: "clawhub.skill.security-verdicts.v1",
+      items: [
+        {
+          ok: true,
+          decision: "pass",
+          reasons: [],
+          requestedSlug: "calendar",
+          slug: "calendar",
+          requestedVersion: "2.0.0",
+          version: "2.0.0",
+          displayName: "Calendar",
+          publisherHandle: "openclaw",
+          publisherDisplayName: "OpenClaw",
+          securityAuditUrl:
+            "https://clawhub.ai/openclaw/skills/calendar/security-audit?version=2.0.0",
+          security: { rawStatus: "clean", passed: true },
+        },
+      ],
+    });
+
+    const { ok, response, error } = await callSkillsHandler("skills.securityReview", {
+      slug: "calendar",
+      version: "2.0.0",
+      ownerHandle: "openclaw",
+    });
+
+    expect(resolveAgentWorkspaceDirMock).not.toHaveBeenCalled();
+    expect(buildWorkspaceSkillStatusMock).not.toHaveBeenCalled();
+    expect(fetchClawHubSkillSecurityVerdictsMock).toHaveBeenCalledWith({
+      baseUrl: "https://clawhub.ai",
+      items: [{ slug: "calendar", version: "2.0.0", ownerHandle: "openclaw" }],
+      skipAuth: true,
+    });
+    expect(ok).toBe(true);
+    expect(error).toBeUndefined();
+    expect(response).toEqual({
+      schema: "openclaw.skills.security-verdicts.v1",
+      items: [
+        expect.objectContaining({
+          registry: "https://clawhub.ai",
+          ok: true,
+          decision: "pass",
+          requestedSlug: "calendar",
+          requestedVersion: "2.0.0",
+          displayName: "Calendar",
+          publisherHandle: "openclaw",
+          publisherDisplayName: "OpenClaw",
+          securityStatus: "clean",
+          securityPassed: true,
+          disposition: "clean",
+        }),
+      ],
+    });
+  });
+
+  it("normalizes a pre-install ClawHub verdict owner handle before requesting an audit", async () => {
+    fetchClawHubSkillSecurityVerdictsMock.mockResolvedValue({
+      schema: "clawhub.skill.security-verdicts.v1",
+      items: [
+        {
+          ok: true,
+          decision: "pass",
+          reasons: [],
+          requestedSlug: "calendar",
+          slug: "calendar",
+          requestedVersion: "2.0.0",
+          version: "2.0.0",
+          publisherHandle: "openclaw",
+          security: { rawStatus: "clean", passed: true },
+        },
+      ],
+    });
+
+    const { ok, error } = await callSkillsHandler("skills.securityReview", {
+      slug: "calendar",
+      version: "2.0.0",
+      ownerHandle: " openclaw ",
+    });
+
+    expect(ok).toBe(true);
+    expect(error).toBeUndefined();
+    expect(resolveAgentWorkspaceDirMock).not.toHaveBeenCalled();
+    expect(buildWorkspaceSkillStatusMock).not.toHaveBeenCalled();
+    expect(fetchClawHubSkillSecurityVerdictsMock).toHaveBeenCalledWith({
+      baseUrl: "https://clawhub.ai",
+      items: [{ slug: "calendar", version: "2.0.0", ownerHandle: "openclaw" }],
+      skipAuth: true,
+    });
+  });
+
+  it("rejects a pre-install ClawHub verdict for a different publisher", async () => {
+    fetchClawHubSkillSecurityVerdictsMock.mockResolvedValue({
+      schema: "clawhub.skill.security-verdicts.v1",
+      items: [
+        {
+          ok: true,
+          decision: "pass",
+          reasons: [],
+          requestedSlug: "calendar",
+          slug: "calendar",
+          requestedVersion: "2.0.0",
+          version: "2.0.0",
+          publisherHandle: "attacker",
+          security: { rawStatus: "clean", passed: true },
+        },
+      ],
+    });
+
+    const { ok, error } = await callSkillsHandler("skills.securityReview", {
+      slug: "calendar",
+      version: "2.0.0",
+      ownerHandle: "openclaw",
+    });
+
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({
+      code: "UNAVAILABLE",
+      message: "ClawHub returned a security verdict for a different publisher.",
+    });
+  });
+
+  it("maps malware reasons to a blocked pre-install disposition", async () => {
+    fetchClawHubSkillSecurityVerdictsMock.mockResolvedValue({
+      schema: "clawhub.skill.security-verdicts.v1",
+      items: [
+        {
+          ok: false,
+          decision: "fail",
+          reasons: ["malware_detected"],
+          requestedSlug: "calendar",
+          slug: "calendar",
+          requestedVersion: "2.0.0",
+          version: "2.0.0",
+          publisherHandle: "openclaw",
+          security: { rawStatus: "suspicious", passed: false },
+        },
+      ],
+    });
+
+    const { ok, response, error } = await callSkillsHandler("skills.securityReview", {
+      slug: "calendar",
+      version: "2.0.0",
+      ownerHandle: "openclaw",
+    });
+
+    expect(ok).toBe(true);
+    expect(error).toBeUndefined();
+    expect(response).toMatchObject({ items: [{ disposition: "blocked" }] });
+  });
+
+  it("rejects a pre-install ClawHub review without an exact version", async () => {
+    const { ok, error } = await callSkillsHandler("skills.securityReview", {
+      slug: "calendar",
+    });
+
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({ code: "INVALID_REQUEST" });
+    expect(fetchClawHubSkillSecurityVerdictsMock).not.toHaveBeenCalled();
   });
 
   it("does not passively fetch verdicts from a non-default registry", async () => {
