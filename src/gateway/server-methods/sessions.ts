@@ -206,11 +206,12 @@ function requireSessionKey(key: unknown, respond: RespondFn): string | null {
   return normalized;
 }
 
-function rejectPluginRuntimeDeleteMismatch(params: {
+function rejectPluginRuntimeSessionMismatch(params: {
   client: GatewayClient | null;
   key: string;
   entry: SessionEntry | undefined;
   respond: RespondFn;
+  action: "delete" | "patch";
 }): boolean {
   const pluginOwnerId = normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId);
   if (!pluginOwnerId || !params.entry) {
@@ -224,7 +225,7 @@ function rejectPluginRuntimeDeleteMismatch(params: {
     undefined,
     errorShape(
       ErrorCodes.INVALID_REQUEST,
-      `Plugin "${pluginOwnerId}" cannot delete session "${params.key}" because it did not create it.`,
+      `Plugin "${pluginOwnerId}" cannot ${params.action} session "${params.key}" because it did not create it.`,
     ),
   );
   return true;
@@ -2060,6 +2061,17 @@ export const sessionsHandlers: GatewayRequestHandlers = {
     });
     const canonicalKey = target.canonicalKey ?? key;
     const lifecycleEntry = loadSessionEntry(key, { agentId: requestedAgentId }).entry;
+    if (
+      rejectPluginRuntimeSessionMismatch({
+        client,
+        key: canonicalKey,
+        entry: lifecycleEntry,
+        respond,
+        action: "patch",
+      })
+    ) {
+      return;
+    }
     const lifecycleIdentities = [canonicalKey, key, lifecycleEntry?.sessionId];
     if (p.archived === true && isSessionLifecycleMutationActive(storePath, lifecycleIdentities)) {
       respond(
@@ -2077,6 +2089,17 @@ export const sessionsHandlers: GatewayRequestHandlers = {
     };
     const applyPatch = async () => {
       const currentLifecycleEntry = loadSessionEntry(key, { agentId: requestedAgentId }).entry;
+      if (
+        rejectPluginRuntimeSessionMismatch({
+          client,
+          key: canonicalKey,
+          entry: currentLifecycleEntry,
+          respond,
+          action: "patch",
+        })
+      ) {
+        return null;
+      }
       // A reset queued ahead of archive can rotate the row before this mutation starts.
       // Never apply stale destructive intent to the replacement session identity.
       const lifecycleEntryRemoved =
@@ -2438,11 +2461,12 @@ export const sessionsHandlers: GatewayRequestHandlers = {
       return;
     }
     if (
-      rejectPluginRuntimeDeleteMismatch({
+      rejectPluginRuntimeSessionMismatch({
         client,
         key: target.canonicalKey ?? key,
         entry: initialDeleteEntry,
         respond,
+        action: "delete",
       })
     ) {
       return;
@@ -2503,11 +2527,12 @@ export const sessionsHandlers: GatewayRequestHandlers = {
           return undefined;
         }
         if (
-          rejectPluginRuntimeDeleteMismatch({
+          rejectPluginRuntimeSessionMismatch({
             client,
             key: canonicalKey ?? key,
             entry,
             respond,
+            action: "delete",
           })
         ) {
           return undefined;

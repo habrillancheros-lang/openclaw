@@ -674,6 +674,74 @@ test("sessions.delete limits plugin-runtime cleanup to sessions owned by that pl
   expect(deleted.payload?.deleted).toBe(true);
 });
 
+test("sessions.patch limits plugin-runtime mutations to sessions owned by that plugin", async () => {
+  const { storePath } = await createSessionStoreDir();
+  await writeSessionStore({
+    entries: {
+      "agent:main:dreaming-narrative-owned": sessionStoreEntry("sess-owned", {
+        pluginOwnerId: "memory-core",
+      }),
+      "agent:main:dreaming-narrative-foreign": sessionStoreEntry("sess-foreign", {
+        pluginOwnerId: "other-plugin",
+      }),
+      "agent:main:dreaming-narrative-foreign-archived": sessionStoreEntry("sess-foreign-archived", {
+        pluginOwnerId: "other-plugin",
+        archivedAt: Date.now(),
+      }),
+    },
+  });
+
+  const pluginClient = {
+    connect: {
+      scopes: ["operator.admin"],
+    },
+    internal: {
+      pluginRuntimeOwnerId: "memory-core",
+    },
+  } as never;
+
+  const archiveForeign = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-foreign",
+      archived: true,
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(archiveForeign.ok).toBe(false);
+  expect(archiveForeign.error?.message).toContain("did not create it");
+
+  const unarchiveForeign = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-foreign-archived",
+      archived: false,
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(unarchiveForeign.ok).toBe(false);
+  expect(unarchiveForeign.error?.message).toContain("did not create it");
+
+  const patchOwned = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-owned",
+      label: "patched by owner",
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(patchOwned.ok).toBe(true);
+  expect(
+    loadSessionStore(storePath, { skipCache: true })["agent:main:dreaming-narrative-owned"]?.label,
+  ).toBe("patched by owner");
+});
+
 test("sessions.delete scopes selected global deletes to the requested agent", async () => {
   const globalStores = await createConfiguredGlobalAgentSessionStore({ writePrimeStore: true });
 
