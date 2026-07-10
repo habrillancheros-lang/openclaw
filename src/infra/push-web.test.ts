@@ -11,6 +11,7 @@ import {
   registerWebPushSubscription,
   resolveVapidKeys,
 } from "./push-web.js";
+import { loadVapidKeyPair } from "./push-web-store.js";
 
 // Stub resolveStateDir so tests use a temp directory.
 let tmpDir: string;
@@ -45,10 +46,8 @@ describe("resolveVapidKeys", () => {
     expect(keys.publicKey).toBe("test-public-key-base64url");
     expect(keys.privateKey).toBe("test-private-key-base64url");
     expect(keys.subject).toBe("https://openclaw.ai");
-    const persistedKeys = JSON.parse(
-      await fs.readFile(path.join(tmpDir, "push", "vapid-keys.json"), "utf8"),
-    ) as { subject?: string };
-    expect(persistedKeys.subject).toBe("https://openclaw.ai");
+    const persistedKeys = loadVapidKeyPair(tmpDir);
+    expect(persistedKeys?.subject).toBe("https://openclaw.ai");
 
     // Second call returns same keys.
     const keys2 = await resolveVapidKeys(tmpDir);
