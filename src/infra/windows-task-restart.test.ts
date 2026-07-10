@@ -97,7 +97,7 @@ describe("relaunchGatewayScheduledTask", () => {
     spawnMock.mockImplementation((_file: string, args: string[]) => {
       seenCommandArg = args[3];
       createdScriptPaths.add(decodeCmdPathArg(args[3]));
-      return { unref };
+      return { on: vi.fn(), unref };
     });
 
     const result = relaunchGatewayScheduledTask({ OPENCLAW_PROFILE: "work" });
@@ -142,7 +142,7 @@ describe("relaunchGatewayScheduledTask", () => {
   it("prefers OPENCLAW_WINDOWS_TASK_NAME overrides", () => {
     spawnMock.mockImplementation((_file: string, args: string[]) => {
       createdScriptPaths.add(decodeCmdPathArg(args[3]));
-      return { unref: vi.fn() };
+      return { on: vi.fn(), unref: vi.fn() };
     });
 
     relaunchGatewayScheduledTask({
@@ -158,7 +158,7 @@ describe("relaunchGatewayScheduledTask", () => {
   it("escapes custom task names in the PowerShell running-task probe", () => {
     spawnMock.mockImplementation((_file: string, args: string[]) => {
       createdScriptPaths.add(decodeCmdPathArg(args[3]));
-      return { unref: vi.fn() };
+      return { on: vi.fn(), unref: vi.fn() };
     });
 
     relaunchGatewayScheduledTask({
@@ -190,7 +190,7 @@ describe("relaunchGatewayScheduledTask", () => {
     const metacharTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw&(restart)-"));
     createdTmpDirs.add(metacharTmpDir);
     resolvePreferredOpenClawTmpDirMock.mockReturnValue(metacharTmpDir);
-    spawnMock.mockReturnValue({ unref });
+    spawnMock.mockReturnValue({ on: vi.fn(), unref });
 
     relaunchGatewayScheduledTask({ OPENCLAW_PROFILE: "work" });
 
@@ -225,7 +225,7 @@ describe("relaunchGatewayScheduledTask", () => {
 
     spawnMock.mockImplementation((_file: string, args: string[]) => {
       createdScriptPaths.add(decodeCmdPathArg(args[3]));
-      return { unref: vi.fn() };
+      return { on: vi.fn(), unref: vi.fn() };
     });
 
     const result = relaunchGatewayScheduledTask({ OPENCLAW_PROFILE: "work" });
