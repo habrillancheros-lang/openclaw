@@ -18,6 +18,7 @@ import {
   resolveStorePath,
   updateSessionStore,
   type SessionEntry,
+  loadSessionEntry,
 } from "../config/sessions.js";
 import { callGateway } from "../gateway/call.js";
 import { readSessionMessagesAsync } from "../gateway/session-transcript-readers.js";
@@ -342,7 +343,11 @@ export async function recoverOrphanedSubagentSessions(params: {
         }
         inFlightOrphanResumes.add(childSessionKey);
         try {
-          const freshEntry = loadSessionStore(storePath)[childSessionKey];
+          const freshEntry = loadSessionEntry({
+            sessionKey: childSessionKey,
+            agentId,
+            readConsistency: "latest",
+          });
           if (!freshEntry?.abortedLastRun) {
             result.skipped++;
             continue;

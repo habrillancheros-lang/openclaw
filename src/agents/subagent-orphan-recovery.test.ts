@@ -21,12 +21,20 @@ vi.mock("../config/config.js", () => ({
   })),
 }));
 
-vi.mock("../config/sessions.js", () => ({
-  loadSessionStore: vi.fn(() => ({})),
-  resolveAgentIdFromSessionKey: vi.fn(() => "main"),
-  resolveStorePath: vi.fn(() => "/tmp/test-sessions.json"),
-  updateSessionStore: vi.fn(async () => {}),
-}));
+vi.mock("../config/sessions.js", () => {
+  const loadSessionStore = vi.fn(() => ({}));
+  return {
+    loadSessionStore,
+    // Mirror the accessor's latest-read semantics over the same mocked store data.
+    loadSessionEntry: vi.fn(
+      (scope: { sessionKey: string }) =>
+        (loadSessionStore() as Record<string, unknown>)[scope.sessionKey],
+    ),
+    resolveAgentIdFromSessionKey: vi.fn(() => "main"),
+    resolveStorePath: vi.fn(() => "/tmp/test-sessions.json"),
+    updateSessionStore: vi.fn(async () => {}),
+  };
+});
 
 vi.mock("../gateway/call.js", () => ({
   callGateway: vi.fn(async () => ({ runId: "test-run-id" })),
