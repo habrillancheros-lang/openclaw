@@ -93,3 +93,14 @@ export function validateA2UIJsonl(jsonl: string) {
   const version: A2UIVersion = sawV09 ? "v0.9" : "v0.8";
   return { version, messageCount };
 }
+
+/** Validates A2UI JSONL against the Canvas runtime's currently supported dialect. */
+export function validateSupportedA2UIJsonl(jsonl: string) {
+  const result = validateA2UIJsonl(jsonl);
+  if (result.version === "v0.9") {
+    throw new Error(
+      "Detected A2UI v0.9 JSONL (createSurface). OpenClaw currently supports v0.8 only.",
+    );
+  }
+  return result;
+}
