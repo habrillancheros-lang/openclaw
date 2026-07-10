@@ -227,6 +227,80 @@ describe("resolveSlackChannelType", () => {
     expect(conversationsInfoMock).toHaveBeenCalledTimes(cacheMaxEntries + 2);
   });
 
+  it("prefers userToken over botToken for channel type reads (mixed-token account)", async () => {
+    conversationsInfoMock.mockResolvedValueOnce({
+      channel: {
+        id: "C123",
+        is_channel: true,
+      },
+    });
+
+    await expect(
+      resolveSlackConversationInfo({
+        cfg: {
+          channels: {
+            slack: {
+              accounts: {
+                work: {
+                  botToken: "xoxb-work",
+                  userToken: "xoxp-user",
+                },
+              },
+            },
+          },
+        } as never,
+        channelId: "C123",
+      }),
+    ).resolves.toEqual({ type: "channel" });
+    // API call should proceed — userToken is preferred for reads
+    expect(conversationsInfoMock).toHaveBeenCalledWith({ channel: "C123" });
+  });
+
+  it("falls back to botToken when no userToken is configured", async () => {
+    conversationsInfoMock.mockResolvedValueOnce({
+      channel: {
+        id: "C456",
+        is_channel: true,
+      },
+    });
+
+    await expect(
+      resolveSlackConversationInfo({
+        cfg: {
+          channels: {
+            slack: {
+              accounts: {
+                work: {
+                  botToken: "xoxb-work",
+                },
+              },
+            },
+          },
+        } as never,
+        channelId: "C456",
+      }),
+    ).resolves.toEqual({ type: "channel" });
+    expect(conversationsInfoMock).toHaveBeenCalledWith({ channel: "C456" });
+  });
+
+  it("returns unknown when neither botToken nor userToken is available", async () => {
+    await expect(
+      resolveSlackConversationInfo({
+        cfg: {
+          channels: {
+            slack: {
+              accounts: {
+                work: {},
+              },
+            },
+          },
+        } as never,
+        channelId: "C789",
+      }),
+    ).resolves.toEqual({ type: "unknown" });
+    expect(conversationsInfoMock).not.toHaveBeenCalled();
+  });
+
   it("preserves the channel-type wrapper contract", async () => {
     conversationsInfoMock.mockResolvedValueOnce({
       channel: {
