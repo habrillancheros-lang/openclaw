@@ -3447,8 +3447,9 @@ class NodeRuntime private constructor(
     gatewayScope: GatewayDataScope,
     method: String,
     paramsJson: String?,
+    timeoutMs: Long = 15_000,
   ): String {
-    val response = operatorSession.requestForEndpoint(gatewayScope.stableId, method, paramsJson)
+    val response = operatorSession.requestForEndpoint(gatewayScope.stableId, method, paramsJson, timeoutMs)
     if (!isGatewayDataScopeCurrent(gatewayScope)) throw CancellationException("gateway scope changed")
     return response
   }
@@ -3524,7 +3525,12 @@ class NodeRuntime private constructor(
     val gatewayScope = captureGatewayDataScope() ?: return
     if (!operatorConnected) return
     try {
-      val res = requestGatewayData(gatewayScope, "agents.list", "{}")
+      // Agent identities inline avatar images as base64 data URLs, so this
+      // response can reach several MB (a few agents with photo avatars is
+      // enough). Allow well beyond the default request timeout so a large
+      // avatar payload over a slow link does not time out and blank the agent
+      // list. The proper long-term fix is capping avatar size gateway-side.
+      val res = requestGatewayData(gatewayScope, "agents.list", "{}", timeoutMs = 60_000)
       val root = json.parseToJsonElement(res).asObjectOrNull() ?: return
       val defaultAgentId = root["defaultId"].asStringOrNull()?.trim().orEmpty()
       val mainKey = normalizeMainKey(root["mainKey"].asStringOrNull())
