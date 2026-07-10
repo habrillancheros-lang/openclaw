@@ -315,6 +315,31 @@ describe("anthropic cli migration", () => {
     });
   });
 
+  it("writes migrated refs as own properties even when inherited keys shadow the converted ref", () => {
+    // A config loaded from a prototype-bearing map can expose a converted ref
+    // as an inherited property. The migration must write the converted entry as
+    // an own property, not treat the inherited key as an existing own entry.
+    const models = Object.create({
+      "anthropic/claude-opus-4-7": { inherited: true },
+    });
+    models["claude-cli/claude-opus-4-7"] = { alias: "Opus" };
+
+    const result = buildAnthropicCliMigrationResult({
+      agents: {
+        defaults: {
+          model: { primary: "claude-cli/claude-opus-4-7" },
+          models,
+        },
+      },
+    });
+
+    const migrated = result.configPatch?.agents?.defaults?.models?.["anthropic/claude-opus-4-7"];
+    expect(migrated).toEqual({ alias: "Opus", agentRuntime: { id: "claude-cli" } });
+    expect(
+      Object.hasOwn(result.configPatch?.agents?.defaults?.models, "anthropic/claude-opus-4-7"),
+    ).toBe(true);
+  });
+
   it("preserves explicit model runtime policy while filling missing Claude CLI policies", () => {
     const result = buildAnthropicCliMigrationResult({
       agents: {
