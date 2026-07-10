@@ -97,8 +97,10 @@ val hasAndroidReleaseSigning =
 
 val wantsAndroidReleaseBuild =
   gradle.startParameter.taskNames.any { taskName ->
-    taskName.contains("Release", ignoreCase = true) ||
-      Regex("""(^|:)(bundle|assemble)$""").containsMatchIn(taskName)
+    val appTask = !taskName.startsWith(":") || taskName.startsWith(":app:")
+    appTask &&
+      (taskName.contains("Release", ignoreCase = true) ||
+        taskName in setOf("assemble", "bundle", ":app:assemble", ":app:bundle"))
   }
 val missingAndroidBuildMetadata =
   explicitOpenClawBuildCommit == null || explicitOpenClawBuildTimestamp == null
@@ -295,6 +297,7 @@ ktlint {
 }
 
 dependencies {
+  implementation(project(":mobile-core"))
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)
