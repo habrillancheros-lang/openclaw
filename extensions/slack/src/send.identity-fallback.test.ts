@@ -504,6 +504,29 @@ describe("sendMessageSlack customize-scope fallback", () => {
     expect(detectSlackProgressChromeReaction("📧 Message: @alice")).toBeUndefined();
   });
 
+  it("posts ordinary direct-send backtick messages without typed progress intent", async () => {
+    const client = createSlackSendTestClient();
+    vi.mocked(client.chat.postMessage).mockResolvedValueOnce({ ts: "171234.567" });
+
+    const result = await sendMessageSlack("channel:C123", ":mag: `Codex OAuth API key`", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      threadTs: "171234.000",
+    });
+
+    expect(client.reactions.add).not.toHaveBeenCalled();
+    expect(client.chat.postMessage).toHaveBeenCalledTimes(1);
+    expect(readPostMessagePayload(client, 0)).toMatchObject({
+      channel: "C123",
+      text: ":mag: `Codex OAuth API key`",
+      thread_ts: "171234.000",
+    });
+    expect(result.messageId).toBe("171234.567");
+    expect(result.suppressed).toBeUndefined();
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(true);
+  });
+
   it("retries without identity when needed contains chat:write.customize", async () => {
     const client = createSlackSendTestClient();
     vi.mocked(client.chat.postMessage)

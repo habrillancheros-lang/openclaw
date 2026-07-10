@@ -279,11 +279,11 @@ export function detectSlackProgressChromeReaction(
     return undefined;
   }
 
-  const hasStandaloneBacktickCommand = /^`[^`\n]{1,240}`$/.test(body);
   if (!opts.progressChrome) {
-    return hasStandaloneBacktickCommand ? reaction : undefined;
+    return undefined;
   }
 
+  const hasStandaloneBacktickCommand = /^`[^`\n]{1,240}`$/.test(body);
   const progressLabelMatch =
     /^(write|read|edit|update|message|email|search|save|print|run|exec|bash|cmd|apply\s+patch|web\s+search)(?:$|\s*:\s*|\s+`|\s+)([\s\S]*)$/i.exec(
       body,
