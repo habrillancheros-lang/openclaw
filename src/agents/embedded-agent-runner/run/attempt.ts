@@ -79,7 +79,10 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import { getPluginToolMeta } from "../../../plugins/tools.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
-import { annotateInterSessionPromptText } from "../../../sessions/input-provenance.js";
+import {
+  annotateInterSessionPromptText,
+  isCompletionAnnounceInputProvenance,
+} from "../../../sessions/input-provenance.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../shared/transcript-only-openclaw-assistant.js";
 import { resolveSkillsPromptForRun } from "../../../skills/loading/workspace.js";
 import { resolveEmbeddedRunSkillEntries } from "../../../skills/runtime/embedded-run-entries.js";
@@ -1419,6 +1422,10 @@ export async function runEmbeddedAttempt(
                     params.replyOperation?.acceptedSteeredInboundAudio === true,
                 }
               : {}),
+            isFallbackRun: params.isFallback === true,
+            completionAnnounceTriggered: isCompletionAnnounceInputProvenance(
+              params.inputProvenance,
+            ),
             includeCoreTools: toolConstructionPlan.includeCoreTools,
             includeToolSearchControls: toolSearchControlsEnabledForRun,
             toolSearchCatalogExecutor: (toolParams) => {

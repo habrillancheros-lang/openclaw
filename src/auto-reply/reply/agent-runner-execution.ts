@@ -2253,6 +2253,7 @@ async function runAgentTurnWithFallbackInternal(
                 runId,
                 promptCacheKey: params.opts?.promptCacheKey,
                 allowTransientCooldownProbe: runOptions?.allowTransientCooldownProbe,
+                isFallback: runOptions?.isFallback,
                 model,
               });
             const agentHarnessPolicy = sessionRuntimeOverride

@@ -148,6 +148,10 @@ export function createOpenClawTools(
     currentInboundAudio?: boolean;
     /** Dynamic audio state for runs that can accept steered input after tool creation. */
     hasCurrentInboundAudio?: () => boolean;
+    /** True when this run executes a non-primary fallback model candidate. */
+    isFallbackRun?: boolean;
+    /** True when the current turn was triggered by an internal completion announcement. */
+    completionAnnounceTriggered?: boolean;
     /** Reply-to mode for auto-threading. */
     replyToMode?: "off" | "first" | "all" | "batched";
     /** Mutable ref to track if a reply was sent (for "first" mode). */
@@ -583,6 +587,8 @@ export function createOpenClawTools(
           createSessionsSpawnTool({
             agentSessionKey: options?.agentSessionKey,
             completionOwnerKey: options?.runSessionKey,
+            isFallbackRun: options?.isFallbackRun,
+            completionAnnounceTriggered: options?.completionAnnounceTriggered,
             agentChannel: options?.agentChannel,
             agentAccountId: options?.agentAccountId,
             agentTo: options?.agentTo,

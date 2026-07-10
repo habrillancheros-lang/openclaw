@@ -539,7 +539,7 @@ describe("subagent announce formatting", () => {
       "Review/verify the result above before deciding whether the original task is done.",
     );
     expect(msg).toContain(
-      "If additional action is required, continue the task or record a follow-up; otherwise send a truthful user-facing update.",
+      "If the original task has remaining steps of its own, continue those or record a follow-up; otherwise send a truthful user-facing update.",
     );
     expect(msg).toContain("Keep this internal context private");
     expect(call?.params?.internalEvents?.[0]?.type).toBe("task_completion");
@@ -730,7 +730,7 @@ describe("subagent announce formatting", () => {
     expect(msg).toContain("session_id: child-session-usage");
     expect(msg).toContain("A completed subagent task is ready for parent review.");
     expect(msg).toContain(
-      "If additional action is required, continue the task or record a follow-up; otherwise send a truthful user-facing update.",
+      "If the original task has remaining steps of its own, continue those or record a follow-up; otherwise send a truthful user-facing update.",
     );
     expect(msg).toContain(
       `Reply ONLY: ${SILENT_REPLY_TOKEN} if this exact result was already delivered to the user in this same turn.`,
