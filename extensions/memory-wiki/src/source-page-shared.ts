@@ -28,8 +28,12 @@ type WriteImportedSourcePageParams = {
 
 const IMPORTED_SOURCE_PAGE_PATH_MISMATCH_RETRIES = 2;
 
-function isPathMismatchError(error: unknown): error is FsSafeError {
-  return error instanceof FsSafeError && error.code === "path-mismatch";
+function isPathMismatchError(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return (
+    (error instanceof FsSafeError && error.code === "path-mismatch") ||
+    (cause instanceof FsSafeError && cause.code === "path-mismatch")
+  );
 }
 
 function isUnreadableImportedSourcePage(error: unknown): boolean {
@@ -83,6 +87,7 @@ async function statImportedSourcePage(vault: ImportedSourceVault, pagePath: stri
 async function writeImportedSourcePageOnce(
   vault: ImportedSourceVault,
   params: WriteImportedSourcePageParams,
+  onWriteAttempt: (result: WriteImportedSourcePageResult) => void,
 ): Promise<WriteImportedSourcePageResult> {
   const pageStat = await statImportedSourcePage(vault, params.pagePath);
   const created = !pageStat;
@@ -107,6 +112,7 @@ async function writeImportedSourcePageOnce(
   const nextRendered = existing ? preserveHumanNotesBlock(rendered, existing) : rendered;
   const result = { pagePath: params.pagePath, changed: existing !== nextRendered, created };
   if (result.changed) {
+    onWriteAttempt(result);
     await writeGuardedVaultPage({
       vault,
       pagePath: params.pagePath,
@@ -135,9 +141,13 @@ export async function writeImportedSourcePage(
   params: WriteImportedSourcePageParams,
 ): Promise<WriteImportedSourcePageResult> {
   const vault = await fsRoot(params.vaultRoot);
+  let attemptedChange: WriteImportedSourcePageResult | undefined;
   for (let attempt = 0; attempt <= IMPORTED_SOURCE_PAGE_PATH_MISMATCH_RETRIES; attempt += 1) {
     try {
-      return await writeImportedSourcePageOnce(vault, params);
+      const result = await writeImportedSourcePageOnce(vault, params, (writeResult) => {
+        attemptedChange ??= writeResult;
+      });
+      return attemptedChange ?? result;
     } catch (error) {
       if (isPathMismatchError(error) && attempt < IMPORTED_SOURCE_PAGE_PATH_MISMATCH_RETRIES) {
         continue;

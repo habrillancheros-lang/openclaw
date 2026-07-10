@@ -1,4 +1,7 @@
 // Memory Wiki tests cover source sync plugin behavior.
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { syncMemoryWikiImportedSources } from "./source-sync.js";
 
@@ -36,6 +39,7 @@ function createBridgeConfig(): Parameters<typeof syncMemoryWikiImportedSources>[
     vault: {
       path: "/tmp/memory-wiki-source-sync-test",
       renderMode: "native",
+      scope: "global",
     },
     obsidian: {
       enabled: false,
@@ -128,7 +132,7 @@ describe("syncMemoryWikiImportedSources", () => {
     const first = syncMemoryWikiImportedSources({ config, appConfig });
     const second = syncMemoryWikiImportedSources({ config, appConfig });
 
-    expect(syncBridgeMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(1));
     expect(refreshIndexesMock).not.toHaveBeenCalled();
 
     resolveBridge(bridgeResult);
@@ -144,7 +148,97 @@ describe("syncMemoryWikiImportedSources", () => {
     expect(secondResult).toEqual(firstResult);
   });
 
-  it("keeps concurrent bridge syncs separate when default workspaces differ", async () => {
+  it.runIf(process.platform !== "win32")(
+    "coalesces bridge syncs that address the same vault through a path alias",
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "memory-wiki-source-sync-alias-"));
+      const vaultPath = path.join(root, "vault");
+      const aliasPath = path.join(root, "vault-alias");
+      await fs.mkdir(vaultPath);
+      await fs.symlink(vaultPath, aliasPath);
+      try {
+        const config = createBridgeConfig();
+        const canonicalConfig = { ...config, vault: { ...config.vault, path: vaultPath } };
+        const aliasConfig = { ...config, vault: { ...config.vault, path: aliasPath } };
+        const appConfig = { agents: { list: [{ id: "main", default: true }] } } as Parameters<
+          typeof syncMemoryWikiImportedSources
+        >[0]["appConfig"];
+        let resolveBridge!: (value: typeof bridgeResult) => void;
+        syncBridgeMock
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              resolveBridge = resolve;
+            }),
+          )
+          .mockResolvedValueOnce({ ...bridgeResult, pagePaths: ["sources/duplicate.md"] });
+
+        const first = syncMemoryWikiImportedSources({ config: canonicalConfig, appConfig });
+        await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(1));
+        const second = syncMemoryWikiImportedSources({ config: aliasConfig, appConfig });
+        await new Promise((resolve) => {
+          setTimeout(resolve, 25);
+        });
+
+        expect(syncBridgeMock).toHaveBeenCalledTimes(1);
+        resolveBridge(bridgeResult);
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+
+        expect(secondResult).toEqual(firstResult);
+        expect(syncBridgeMock).toHaveBeenCalledTimes(1);
+        expect(refreshIndexesMock).toHaveBeenCalledTimes(1);
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("queues a trailing bridge sync when a request arrives during index refresh", async () => {
+    const config = createBridgeConfig();
+    const appConfig = { agents: { list: [{ id: "main", default: true }] } } as Parameters<
+      typeof syncMemoryWikiImportedSources
+    >[0]["appConfig"];
+    const firstBridgeResult = { ...bridgeResult, pagePaths: ["sources/old.md"] };
+    const secondBridgeResult = { ...bridgeResult, pagePaths: ["sources/new.md"] };
+    let resolveFirstRefresh!: (value: {
+      refreshed: boolean;
+      reason: string;
+      compile: { updatedFiles: string[] };
+    }) => void;
+    syncBridgeMock
+      .mockResolvedValueOnce(firstBridgeResult)
+      .mockResolvedValueOnce(secondBridgeResult);
+    refreshIndexesMock
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirstRefresh = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({
+        refreshed: true,
+        reason: "import-changed",
+        compile: { updatedFiles: ["index.md", "sources/index.md"] },
+      });
+
+    const first = syncMemoryWikiImportedSources({ config, appConfig });
+    await vi.waitFor(() => expect(refreshIndexesMock).toHaveBeenCalledTimes(1));
+    const second = syncMemoryWikiImportedSources({ config, appConfig });
+
+    expect(syncBridgeMock).toHaveBeenCalledTimes(1);
+    resolveFirstRefresh({
+      refreshed: true,
+      reason: "import-changed",
+      compile: { updatedFiles: ["index.md", "sources/index.md"] },
+    });
+    const firstResult = await first;
+    await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(2));
+    const secondResult = await second;
+
+    expect(firstResult.pagePaths).toEqual(["sources/old.md"]);
+    expect(secondResult.pagePaths).toEqual(["sources/new.md"]);
+    expect(refreshIndexesMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("serializes concurrent bridge syncs for the same vault when configs differ", async () => {
     const config = createBridgeConfig();
     const firstAppConfig = {
       agents: {
@@ -177,17 +271,55 @@ describe("syncMemoryWikiImportedSources", () => {
     const first = syncMemoryWikiImportedSources({ config, appConfig: firstAppConfig });
     const second = syncMemoryWikiImportedSources({ config, appConfig: secondAppConfig });
 
-    expect(syncBridgeMock).toHaveBeenCalledTimes(2);
-    expect(syncBridgeMock).toHaveBeenNthCalledWith(1, { config, appConfig: firstAppConfig });
-    expect(syncBridgeMock).toHaveBeenNthCalledWith(2, { config, appConfig: secondAppConfig });
+    await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(1));
+    expect(syncBridgeMock).toHaveBeenCalledWith({ config, appConfig: firstAppConfig });
 
     resolveFirstBridge(firstBridgeResult);
+    const firstResult = await first;
+    await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(2));
+    expect(syncBridgeMock).toHaveBeenNthCalledWith(2, { config, appConfig: secondAppConfig });
+
     resolveSecondBridge(secondBridgeResult);
-    const [firstResult, secondResult] = await Promise.all([first, second]);
+    const secondResult = await second;
 
     expect(refreshIndexesMock).toHaveBeenCalledTimes(2);
     expect(firstResult.pagePaths).toEqual(["sources/a.md"]);
     expect(secondResult.pagePaths).toEqual(["sources/b.md"]);
+  });
+
+  it("serializes bridge syncs when provider-visible app config differs", async () => {
+    const config = createBridgeConfig();
+    const firstAppConfig = {
+      agents: { list: [{ id: "main", default: true }] },
+      update: { channel: "stable" },
+    } as Parameters<typeof syncMemoryWikiImportedSources>[0]["appConfig"];
+    const secondAppConfig = {
+      agents: { list: [{ id: "main", default: true }] },
+      update: { channel: "beta" },
+    } as Parameters<typeof syncMemoryWikiImportedSources>[0]["appConfig"];
+    const firstBridgeResult = { ...bridgeResult, pagePaths: ["sources/stable.md"] };
+    const secondBridgeResult = { ...bridgeResult, pagePaths: ["sources/beta.md"] };
+    let resolveFirstBridge!: (value: typeof firstBridgeResult) => void;
+    syncBridgeMock
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirstBridge = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(secondBridgeResult);
+
+    const first = syncMemoryWikiImportedSources({ config, appConfig: firstAppConfig });
+    const second = syncMemoryWikiImportedSources({ config, appConfig: secondAppConfig });
+
+    await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(1));
+    resolveFirstBridge(firstBridgeResult);
+    const firstResult = await first;
+    await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(2));
+    const secondResult = await second;
+
+    expect(firstResult.pagePaths).toEqual(["sources/stable.md"]);
+    expect(secondResult.pagePaths).toEqual(["sources/beta.md"]);
+    expect(syncBridgeMock).toHaveBeenNthCalledWith(2, { config, appConfig: secondAppConfig });
   });
 
   it("routes unsafe-local mode through unsafe-local sync", async () => {

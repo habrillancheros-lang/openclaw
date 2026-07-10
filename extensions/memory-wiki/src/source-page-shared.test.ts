@@ -46,7 +46,7 @@ describe("writeImportedSourcePage", () => {
   });
 
   it.runIf(process.platform !== "win32")(
-    "retries when fs-safe reports a transient imported page path mismatch",
+    "retries after guarded writes exhaust transient imported page path mismatches",
     async () => {
       const sourcePath = path.join(suiteRoot, "source.txt");
       await fs.writeFile(sourcePath, "source body", "utf8");
@@ -57,7 +57,7 @@ describe("writeImportedSourcePage", () => {
       let pathMismatchCount = 0;
       __setFsSafeTestHooksForTest({
         afterOpen: () => {
-          if (pathMismatchCount === 0) {
+          if (pathMismatchCount < 3) {
             pathMismatchCount += 1;
             throw new FsSafeError("path-mismatch", "imported page path changed during write");
           }
@@ -77,7 +77,7 @@ describe("writeImportedSourcePage", () => {
         buildRendered: (raw, updatedAt) => `updatedAt: ${updatedAt}\n${raw}`,
       });
 
-      expect(pathMismatchCount).toBe(1);
+      expect(pathMismatchCount).toBe(3);
       expect(result).toEqual({ pagePath: "pages/source.md", changed: true, created: true });
       await expect(fs.readFile(path.join(suiteRoot, "pages/source.md"), "utf8")).resolves.toBe(
         "updatedAt: 2026-05-01T12:00:00.000Z\nsource body",
