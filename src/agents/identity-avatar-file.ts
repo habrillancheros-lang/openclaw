@@ -5,8 +5,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { readFileDescriptorBoundedSync } from "../infra/file-descriptor-read.js";
+import { logWarn } from "../logger.js";
 import { isRenderableAvatarImageDataUrl } from "../shared/avatar-limits.js";
 import {
+  AVATAR_INLINE_MAX_BYTES,
   AVATAR_MAX_BYTES,
   hasAvatarUriScheme,
   isAvatarDataUrl,
@@ -141,6 +143,9 @@ export function readOpenedLocalAgentAvatarDataUrl(
   }
 }
 
+/** Tracks file paths already warned about exceeding the inline cap. */
+const warnedInlineOversized = new Set<string>();
+
 /** Resolve one configured avatar source for agent-list projections. */
 export function resolveAgentAvatarUrlFromSource(
   cfg: OpenClawConfig,
@@ -161,5 +166,24 @@ export function resolveAgentAvatarUrlFromSource(
     return undefined;
   }
   const opened = openLocalAgentAvatarFile({ cfg, agentId, source: normalized });
-  return opened.ok ? readOpenedLocalAgentAvatarDataUrl(opened.file) : undefined;
+  if (!opened.ok) {
+    return undefined;
+  }
+  // Inline cap applies only to agent-list projections (listAgentsForGateway).
+  // Shared opener and reader stay at AVATAR_MAX_BYTES for dedicated delivery.
+  try {
+    const stat = fs.fstatSync(opened.file.fd);
+    if (stat.size > AVATAR_INLINE_MAX_BYTES) {
+      if (!warnedInlineOversized.has(opened.file.path)) {
+        warnedInlineOversized.add(opened.file.path);
+        logWarn(`gateway: local avatar file exceeds inline byte cap (${AVATAR_INLINE_MAX_BYTES})`);
+      }
+      fs.closeSync(opened.file.fd);
+      return undefined;
+    }
+  } catch {
+    fs.closeSync(opened.file.fd);
+    return undefined;
+  }
+  return readOpenedLocalAgentAvatarDataUrl(opened.file);
 }

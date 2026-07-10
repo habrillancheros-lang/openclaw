@@ -3,6 +3,12 @@
 /** Maximum avatar payload size accepted by local file and Gateway upload paths. */
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 
+/**
+ * Maximum size for inline base64 data URLs in gateway projections (agents.list etc.).
+ * Separate from AVATAR_MAX_BYTES so upload/acceptance policy stays independent.
+ */
+export const AVATAR_INLINE_MAX_BYTES = 256 * 1024;
+
 // SVG has the longest MIME prefix among supported local avatar formats.
 const MAX_AVATAR_DATA_URL_PREFIX_LENGTH = "data:image/svg+xml;base64,".length;
 
