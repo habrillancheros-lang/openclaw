@@ -5,7 +5,7 @@ import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 
-function readJsonSync<T>(filePath: string): T | undefined {
+function readJsonSync(filePath: string): unknown {
   try {
     return JSON.parse(fs.readFileSync(filePath, "utf-8")) as T;
   } catch {
@@ -41,7 +41,7 @@ function migrateWebPushSubscriptions(
   warnings: string[],
 ): void {
   const subscriptionsPath = path.join(stateDir, WEB_PUSH_SUBDIR, "web-push-subscriptions.json");
-  const legacy = readJsonSync<LegacyWebPushState>(subscriptionsPath);
+  const legacy = readJsonSync(subscriptionsPath) as LegacyWebPushState | undefined;
   if (!legacy) {
     return;
   }
@@ -87,7 +87,7 @@ function migrateWebPushSubscriptions(
 
 function migrateVapidKeys(stateDir: string, archived: string[], warnings: string[]): void {
   const vapidPath = path.join(stateDir, WEB_PUSH_SUBDIR, "vapid-keys.json");
-  const legacy = readJsonSync<LegacyVapidKeys>(vapidPath);
+  const legacy = readJsonSync(vapidPath) as LegacyVapidKeys | undefined;
   if (!legacy?.publicKey || !legacy?.privateKey) {
     return;
   }
