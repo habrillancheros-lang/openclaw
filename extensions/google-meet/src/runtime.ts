@@ -19,6 +19,8 @@ import {
   assertBlackHole2chAvailable,
   launchChromeMeet,
   launchChromeMeetOnNode,
+  leaveChromeMeet,
+  leaveChromeMeetOnNode,
   recoverCurrentMeetTab,
   recoverCurrentMeetTabOnNode,
 } from "./transports/chrome.js";
@@ -428,7 +430,8 @@ export class GoogleMeetRuntime {
         }
         // A reused browser tab can only host one live talk-back bridge safely.
         // End the previous owner before the tab is reused for another agent.
-        await this.leave(session.id);
+        // Keep the tab: the new session takes it over without re-admission.
+        await this.leave(session.id, { keepBrowserTab: true });
         noteSession(session, "Ended before the same Meet tab was reassigned to another agent.");
       }
     }
@@ -552,7 +555,7 @@ export class GoogleMeetRuntime {
             : prefixDtmfWait(rawDtmfSequence, this.params.config.voiceCall.dtmfDelayMs);
         const hasExplicitDelegatedAgent = Boolean(
           normalizeOptionalString(request.agentId) ||
-            normalizeOptionalString(this.params.config.realtime.agentId),
+          normalizeOptionalString(this.params.config.realtime.agentId),
         );
         const delegatedAgentId = hasExplicitDelegatedAgent ? agentId : undefined;
         const voiceCallResult = this.params.config.voiceCall.enabled
@@ -616,7 +619,10 @@ export class GoogleMeetRuntime {
     return { session, spoken };
   }
 
-  async leave(sessionId: string): Promise<{ found: boolean; session?: GoogleMeetSession }> {
+  async leave(
+    sessionId: string,
+    opts?: { keepBrowserTab?: boolean },
+  ): Promise<{ found: boolean; session?: GoogleMeetSession }> {
     const session = this.#sessions.get(sessionId);
     if (!session) {
       return { found: false };
@@ -633,9 +639,47 @@ export class GoogleMeetRuntime {
         session.updatedAt = nowIso();
       }
     }
+    if (!opts?.keepBrowserTab) {
+      await this.#leaveBrowserMeetTab(session);
+    }
     session.state = "ended";
     session.updatedAt = nowIso();
     return { found: true, session };
+  }
+
+  // Chrome transports have no stop hook that touches the meeting itself, so
+  // without this the browser participant stays in the call after `leave`
+  // reports success (#103386). Twilio ends the real call via its stop hook.
+  async #leaveBrowserMeetTab(session: GoogleMeetSession): Promise<void> {
+    if (!isBrowserTransport(session.transport)) {
+      return;
+    }
+    const sharedWithActiveSession = this.list().some(
+      (other) =>
+        other.id !== session.id &&
+        other.state === "active" &&
+        isBrowserTransport(other.transport) &&
+        isSameMeetUrlForReuse(other.url, session.url),
+    );
+    if (sharedWithActiveSession) {
+      noteSession(session, "Kept the shared Meet tab open because another active session uses it.");
+      return;
+    }
+    const result =
+      session.transport === "chrome-node"
+        ? await leaveChromeMeetOnNode({
+            runtime: this.params.runtime,
+            nodeId: session.chrome?.nodeId,
+            config: this.params.config,
+            url: session.url,
+          })
+        : await leaveChromeMeet({
+            config: this.params.config,
+            url: session.url,
+          });
+    for (const note of result.notes) {
+      noteSession(session, note);
+    }
   }
 
   async speak(
@@ -766,8 +810,7 @@ export class GoogleMeetRuntime {
       mode,
       message: request.message ?? "Say exactly: Google Meet speech test complete.",
     });
-    const startOutputBytes =
-      existingSession?.id === result.session.id ? existingOutputBytes : 0;
+    const startOutputBytes = existingSession?.id === result.session.id ? existingOutputBytes : 0;
     let health = result.session.chrome?.health;
     const shouldWaitForOutput =
       result.spoken === true &&

@@ -52,6 +52,7 @@ export const testing = {
     chromeTransportDeps.callGatewayFromCli = deps?.callGatewayFromCli ?? callGatewayFromCli;
   },
   meetStatusScriptForTest: meetStatusScript,
+  meetLeaveScriptForTest: meetLeaveScript,
   parseMeetBrowserStatusForTest: parseMeetBrowserStatus,
   resolveBrowserGatewayTimeoutMsForTest: resolveBrowserGatewayTimeoutMs,
 };
@@ -629,6 +630,140 @@ function meetStatusScript(params: {
     notes
   });
 }`;
+}
+
+function meetLeaveScript() {
+  return `() => {
+  const text = (node) => (node?.innerText || node?.textContent || "").trim();
+  const leave = [...document.querySelectorAll('button')].find((button) => {
+    const label = [
+      button.getAttribute("aria-label"),
+      button.getAttribute("data-tooltip"),
+      text(button),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return /leave call/i.test(label) && !button.disabled;
+  });
+  if (leave) leave.click();
+  return JSON.stringify({ clickedLeave: Boolean(leave) });
+}`;
+}
+
+function parseMeetLeaveResult(result: unknown): boolean {
+  const record = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
+  const raw = record.result;
+  if (typeof raw !== "string" || !raw.trim()) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { clickedLeave?: boolean };
+    return parsed.clickedLeave === true;
+  } catch {
+    return false;
+  }
+}
+
+// `leave` must remove the browser participant from the call, not just flip local
+// session state; otherwise the tab keeps sitting in the meeting after the CLI
+// reports "left" (#103386). Clicking Leave call is the graceful path; closing the
+// tab guarantees departure even when the button is not found.
+async function leaveMeetWithBrowserRequest(params: {
+  callBrowser: BrowserRequestCaller;
+  config: GoogleMeetConfig;
+  url: string;
+}): Promise<{ left: boolean; notes: string[] }> {
+  if (!params.config.chrome.launch) {
+    return {
+      left: false,
+      notes: ["Browser leave skipped because chrome.launch is disabled."],
+    };
+  }
+  const timeoutMs = Math.min(Math.max(1_000, params.config.chrome.joinTimeoutMs), 5_000);
+  try {
+    const tabs = asBrowserTabs(
+      await params.callBrowser({ method: "GET", path: "/tabs", timeoutMs }),
+    );
+    const tab = tabs.find((entry) => isSameMeetUrlForReuse(entry.url, params.url));
+    if (!tab?.targetId) {
+      return {
+        left: false,
+        notes: ["No Meet tab matched the session URL; nothing to leave in the browser."],
+      };
+    }
+    let clickedLeave = false;
+    try {
+      const evaluated = await params.callBrowser({
+        method: "POST",
+        path: "/act",
+        body: { kind: "evaluate", targetId: tab.targetId, fn: meetLeaveScript() },
+        timeoutMs,
+      });
+      clickedLeave = parseMeetLeaveResult(evaluated);
+    } catch {
+      // Closing the tab below still removes the participant when the click fails.
+    }
+    await params.callBrowser({
+      method: "DELETE",
+      path: `/tabs/${tab.targetId}`,
+      timeoutMs,
+    });
+    return {
+      left: true,
+      notes: [
+        clickedLeave
+          ? "Clicked Meet's Leave call button and closed the Meet tab."
+          : "Closed the Meet tab to leave the meeting (Leave call button was not found).",
+      ],
+    };
+  } catch (error) {
+    return {
+      left: false,
+      notes: [
+        `Browser control could not leave the Meet tab: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      ],
+    };
+  }
+}
+
+export async function leaveChromeMeet(params: {
+  config: GoogleMeetConfig;
+  url: string;
+}): Promise<{ left: boolean; notes: string[] }> {
+  return await leaveMeetWithBrowserRequest({
+    callBrowser: callLocalBrowserRequest,
+    config: params.config,
+    url: params.url,
+  });
+}
+
+export async function leaveChromeMeetOnNode(params: {
+  runtime: PluginRuntime;
+  nodeId?: string;
+  config: GoogleMeetConfig;
+  url: string;
+}): Promise<{ left: boolean; notes: string[] }> {
+  const nodeId =
+    params.nodeId ??
+    (await resolveChromeNode({
+      runtime: params.runtime,
+      requestedNode: params.config.chromeNode.node,
+    }));
+  return await leaveMeetWithBrowserRequest({
+    callBrowser: async (request) =>
+      await callBrowserProxyOnNode({
+        runtime: params.runtime,
+        nodeId,
+        method: request.method,
+        path: request.path,
+        body: request.body,
+        timeoutMs: request.timeoutMs,
+      }),
+    config: params.config,
+    url: params.url,
+  });
 }
 
 async function openMeetWithBrowserProxy(params: {
