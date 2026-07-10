@@ -184,6 +184,11 @@ export const fr: TranslationMap = {
     reason: "Raison {reason}",
   },
   worktrees: {
+    newWorktree: "New worktree",
+    owner: "Owner",
+    ownerManual: "Manual",
+    ownerSession: "Session",
+    ownerWorkboard: "Workboard",
     title: "Worktrees gérés",
     subtitle: "Checkouts de dépôt isolés appartenant à OpenClaw.",
     cleanNow: "Nettoyer maintenant",
@@ -221,6 +226,10 @@ export const fr: TranslationMap = {
     createFailed: "Couldn't create the session.",
   },
   sessionsView: {
+    deletePreservedWorktrees:
+      "{count} session worktree(s) with uncommitted or unpushed work were kept ({branches}). Manage them under Settings -> Worktrees.",
+    deletePreservedWorktreeConfirm:
+      "The session's worktree has uncommitted or unpushed work, so it was kept ({branch}). Delete the checkout anyway?",
     title: "Sessions",
     subtitle: "Clés de session actives et remplacements par session.",
     store: "Stockage : {path}",

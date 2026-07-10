@@ -183,6 +183,11 @@ export const tr: TranslationMap = {
     reason: "Neden {reason}",
   },
   worktrees: {
+    newWorktree: "New worktree",
+    owner: "Owner",
+    ownerManual: "Manual",
+    ownerSession: "Oturum",
+    ownerWorkboard: "Workboard",
     title: "Yönetilen Worktree'ler",
     subtitle: "OpenClaw tarafından sahip olunan yalıtılmış depo checkout'ları.",
     cleanNow: "Şimdi temizle",
@@ -220,6 +225,10 @@ export const tr: TranslationMap = {
     createFailed: "Couldn't create the session.",
   },
   sessionsView: {
+    deletePreservedWorktrees:
+      "{count} session worktree(s) with uncommitted or unpushed work were kept ({branches}). Manage them under Settings -> Worktrees.",
+    deletePreservedWorktreeConfirm:
+      "The session's worktree has uncommitted or unpushed work, so it was kept ({branch}). Delete the checkout anyway?",
     title: "Oturumlar",
     subtitle: "Etkin oturum anahtarları ve oturum bazlı geçersiz kılmalar.",
     store: "Depo: {path}",
