@@ -26,6 +26,7 @@ import {
   emitGatewayRestart,
   resolveGatewayRestartDeferralTimeoutMs,
   setGatewaySigusr1RestartPolicy,
+  type RestartAuditInfo,
 } from "../infra/restart.js";
 import { getTotalQueueSize } from "../process/command-queue.js";
 import {
@@ -34,7 +35,10 @@ import {
   type PreparedSecretsRuntimeSnapshot,
 } from "../secrets/runtime-state.js";
 import { getInspectableActiveTaskRestartBlockers } from "../tasks/task-registry.maintenance.js";
-import { formatActiveTaskRestartBlocker } from "../tasks/task-restart-blocker.js";
+import {
+  type ActiveTaskRestartBlocker,
+  formatActiveTaskRestartBlocker,
+} from "../tasks/task-restart-blocker.js";
 import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
 import type { ChannelKind } from "./config-reload-plan.js";
 import { startGatewayConfigReloader, type GatewayReloadPlan } from "./config-reload.js";
@@ -258,14 +262,58 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
     return details;
   };
-  const formatTaskBlockers = () => {
+  const formatDurableTaskRestartBlocker = (task: ActiveTaskRestartBlocker) => {
+    const details = [
+      `taskId=${task.taskId}`,
+      task.runId ? `runId=${task.runId}` : null,
+      `status=${task.status}`,
+      `runtime=${task.runtime}`,
+      task.label ? `label=${task.label}` : null,
+    ].filter((value): value is string => Boolean(value));
+    return details.join(" ");
+  };
+  const formatTaskBlockers = (opts: { includeTitle?: boolean } = {}) => {
     const blockers = getInspectableActiveTaskRestartBlockers();
     if (blockers.length === 0) {
       return null;
     }
-    const shown = blockers.slice(0, 8).map(formatActiveTaskRestartBlocker);
+    const formatter =
+      opts.includeTitle === false
+        ? formatDurableTaskRestartBlocker
+        : formatActiveTaskRestartBlocker;
+    const shown = blockers.slice(0, 8).map(formatter);
     const omitted = blockers.length - shown.length;
     return omitted > 0 ? `${shown.join("; ")}; +${omitted} more` : shown.join("; ");
+  };
+  const buildConfigRestartAudit = (
+    plan: GatewayReloadPlan,
+    active: ReturnType<typeof getActiveCounts>,
+  ) => {
+    const taskBlockers = formatTaskBlockers({ includeTitle: false });
+    const activeDetails = formatActiveDetails(active);
+    const audit: RestartAuditInfo = {
+      source: "config_reload",
+      changedPaths: plan.changedPaths,
+      context: {
+        restartReasons: plan.restartReasons,
+        hotReasons: plan.hotReasons,
+        reloadHooks: plan.reloadHooks,
+        reloadPlugins: plan.reloadPlugins,
+        restartChannels: [...plan.restartChannels],
+      },
+      preflight: {
+        active,
+        activeDetails,
+        ...(taskBlockers ? { taskBlockers } : {}),
+      },
+    };
+    return {
+      eventType: "scheduled" as const,
+      reason: "config reload restart",
+      source: "config_reload",
+      audit,
+      preflight: audit.preflight,
+    };
   };
   const collectActiveRestartSessionKeys = () => {
     return new Set<string>(listActiveEmbeddedRunSessionKeys());
@@ -648,6 +696,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
 
     const active = getActiveCounts();
+    const auditEvent = buildConfigRestartAudit(plan, active);
 
     if (active.totalActive > 0) {
       // Avoid spinning up duplicate polling loops from repeated config changes.
@@ -669,6 +718,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
 
       deferGatewayRestartUntilIdle({
         getPendingCount: () => getActiveCounts().totalActive,
+        auditEvent,
         maxWaitMs: resolveGatewayRestartDeferralTimeoutMs(
           nextConfig.gateway?.reload?.deferralTimeoutMs,
         ),
@@ -713,7 +763,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
     // No active operations or pending replies, restart immediately
     params.logReload.warn(`config change requires gateway restart (${reasons})`);
-    const emitted = emitGatewayRestart();
+    const emitted = emitGatewayRestart(undefined, undefined, auditEvent);
     if (!emitted) {
       params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
     }
