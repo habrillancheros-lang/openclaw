@@ -24,6 +24,18 @@ function resolveBunGlobalNodeModules(): string {
   );
 }
 
+function resolveDirectNodeModulesRoot(root: string): string | null {
+  const parent = path.dirname(root);
+  if (path.basename(parent) === "node_modules") {
+    return parent;
+  }
+
+  const grandparent = path.dirname(parent);
+  return path.basename(parent).startsWith("@") && path.basename(grandparent) === "node_modules"
+    ? grandparent
+    : null;
+}
+
 function resolvePnpmNodeModulesRoot(root: string): string | null {
   const resolved = path.resolve(root);
   const parts = resolved.split(path.sep);
@@ -35,17 +47,27 @@ function resolvePnpmNodeModulesRoot(root: string): string | null {
       : path.join(layoutRoot, "node_modules");
   }
 
-  const parent = path.dirname(resolved);
-  return path.basename(parent) === "node_modules" ? parent : null;
+  return resolveDirectNodeModulesRoot(resolved);
 }
 
 async function isBunOwnedPackageRoot(root: string): Promise<boolean> {
-  return path.resolve(path.dirname(root)) === path.resolve(resolveBunGlobalNodeModules());
+  const nodeModulesRoot = resolveDirectNodeModulesRoot(path.resolve(root));
+  return (
+    nodeModulesRoot !== null &&
+    path.resolve(nodeModulesRoot) === path.resolve(resolveBunGlobalNodeModules())
+  );
 }
 
 async function isPnpmOwnedPackageRoot(root: string): Promise<boolean> {
   const nodeModulesRoot = resolvePnpmNodeModulesRoot(root);
-  if (!nodeModulesRoot || !(await exists(path.join(nodeModulesRoot, ".modules.yaml")))) {
+  if (
+    !nodeModulesRoot ||
+    !(
+      (await exists(path.join(nodeModulesRoot, ".modules.yaml"))) ||
+      (await exists(path.join(nodeModulesRoot, ".pnpm"))) ||
+      (await exists(path.join(nodeModulesRoot, ".pnpm-workspace-state-v1.json")))
+    )
+  ) {
     return false;
   }
   return true;
@@ -53,7 +75,11 @@ async function isPnpmOwnedPackageRoot(root: string): Promise<boolean> {
 
 /** Detects the package manager that owns a package root from manifests, locks, and install layout. */
 export async function detectPackageManager(root: string): Promise<DetectedPackageManager | null> {
-  const pm = (await readPackageManagerSpec(root))?.split("@")[0]?.trim();
+  const realRoot = await fs.realpath(root).catch(() => root);
+  const packageManagerSpec =
+    (await readPackageManagerSpec(root)) ??
+    (path.resolve(realRoot) === path.resolve(root) ? null : await readPackageManagerSpec(realRoot));
+  const pm = packageManagerSpec?.split("@")[0]?.trim();
   const files = await fs.readdir(root).catch((): string[] => []);
   const hasNpmShrinkwrap = files.includes("npm-shrinkwrap.json");
   const hasPnpmLock = files.includes("pnpm-lock.yaml");
