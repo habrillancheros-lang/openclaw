@@ -4,7 +4,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveSlackAccount } from "./accounts.js";
+import { resolveSlackAccount, resolveSlackOperationToken } from "./accounts.js";
 import { createSlackWebClient } from "./client.js";
 import { normalizeAllowListLower } from "./monitor/allow-list.js";
 import type { OpenClawConfig } from "./runtime-api.js";
@@ -83,10 +83,7 @@ export async function resolveSlackConversationInfo(params: {
     return result;
   }
 
-  const token =
-    normalizeOptionalString(account.botToken) ??
-    normalizeOptionalString(account.config.userToken) ??
-    "";
+  const token = normalizeOptionalString(resolveSlackOperationToken(account, "read")) ?? "";
   if (!token) {
     const result = { type: isNativeImChannel ? "dm" : "unknown" } as const;
     if (!isNativeImChannel) {
