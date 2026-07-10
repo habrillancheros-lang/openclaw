@@ -2182,7 +2182,6 @@ export const sessionsHandlers: GatewayRequestHandlers = {
             storeKey: primaryKey,
             agentId: requestedAgentId,
             patch: p,
-<<<<<<< HEAD
             loadGatewayModelCatalog: loadPatchModelCatalog,
             pluginOwnerId: normalizeOptionalString(client?.internal?.pluginRuntimeOwnerId),
           });
