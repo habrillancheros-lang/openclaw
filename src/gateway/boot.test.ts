@@ -160,7 +160,20 @@ describe("runBootOnce", () => {
     });
   });
 
-  it("returns failed when BOOT.md cannot be read", async () => {
+  it("skips when BOOT.md exceeds the safe read size limit", async () => {
+    await withBootWorkspace({ bootContent: "" }, async (workspaceDir) => {
+      const bootPath = path.join(workspaceDir, "BOOT.md");
+      const oversized = Buffer.alloc(16 * 1024 * 1024 + 1, "x");
+      await fs.writeFile(bootPath, oversized);
+      await expect(runBootOnce({ cfg: {}, deps: makeDeps(), workspaceDir })).resolves.toEqual({
+        status: "skipped",
+        reason: "empty",
+      });
+      expect(agentCommand).not.toHaveBeenCalled();
+    });
+  });
+
+  it("returns failed when BOOT.md is not a regular file", async () => {
     await withBootWorkspace({ bootAsDirectory: true }, async (workspaceDir) => {
       const result = await runBootOnce({ cfg: {}, deps: makeDeps(), workspaceDir });
       expect(result.status).toBe("failed");
@@ -168,6 +181,27 @@ describe("runBootOnce", () => {
         expect(result.reason.length).toBeGreaterThan(0);
       }
       expect(agentCommand).not.toHaveBeenCalled();
+    });
+  });
+
+  it("runs agent command when BOOT.md is a symlink to a regular file", async () => {
+    if (process.platform === "win32") {
+      // Symlink support in unit tests is not guaranteed on Windows CI runners.
+      return;
+    }
+    await withBootWorkspace({ bootContent: "" }, async (workspaceDir) => {
+      const bootPath = path.join(workspaceDir, "BOOT.md");
+      const targetPath = path.join(workspaceDir, "REAL_BOOT.md");
+      await fs.writeFile(targetPath, "Say hello.", "utf-8");
+      await fs.rm(bootPath, { force: true });
+      await fs.symlink(targetPath, bootPath);
+      agentCommand.mockResolvedValue(undefined);
+      await expect(runBootOnce({ cfg: {}, deps: makeDeps(), workspaceDir })).resolves.toEqual({
+        status: "ran",
+      });
+      expect(agentCommand).toHaveBeenCalledTimes(1);
+      const call = requireAgentCall();
+      expect(call.message).toContain("Say hello.");
     });
   });
   it.each([
