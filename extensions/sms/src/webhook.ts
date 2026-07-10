@@ -1,7 +1,10 @@
 // Sms plugin module implements webhook behavior.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { createFixedWindowRateLimiter } from "openclaw/plugin-sdk/webhook-ingress";
+import {
+  createFixedWindowRateLimiter,
+  resolveRequestClientIp,
+} from "openclaw/plugin-sdk/webhook-ingress";
 import { dispatchSmsInboundEvent, type SmsChannelRuntime } from "./inbound.js";
 import {
   buildTwilioInboundMessage,
@@ -12,8 +15,18 @@ import {
 } from "./twilio.js";
 import type { ResolvedSmsAccount } from "./types.js";
 
-const rateLimiter = createFixedWindowRateLimiter({
-  maxRequests: 30,
+const PRE_VALIDATION_MAX_REQUESTS = 300;
+const SIGNED_CALLBACK_MAX_REQUESTS = 30;
+
+// Keep failed-auth request throttling separate from the stricter signed callback quota.
+// Invalid traffic is bounded before body/signature work without spending signed quota.
+const preValidationRateLimiter = createFixedWindowRateLimiter({
+  maxRequests: PRE_VALIDATION_MAX_REQUESTS,
+  windowMs: 60_000,
+  maxTrackedKeys: 5_000,
+});
+const signedRateLimiter = createFixedWindowRateLimiter({
+  maxRequests: SIGNED_CALLBACK_MAX_REQUESTS,
   windowMs: 60_000,
   maxTrackedKeys: 5_000,
 });
@@ -41,8 +54,20 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return value;
 }
 
-function rateLimitKey(req: IncomingMessage): string {
-  return req.socket?.remoteAddress ?? "unknown";
+function resolvedClientAddress(params: { cfg: OpenClawConfig; req: IncomingMessage }): string {
+  return (
+    resolveRequestClientIp(
+      params.req,
+      params.cfg.gateway?.trustedProxies,
+      params.cfg.gateway?.allowRealIpFallback === true,
+    ) ??
+    params.req.socket?.remoteAddress ??
+    "unknown"
+  );
+}
+
+function rateLimitKey(params: { account: ResolvedSmsAccount; clientAddress: string }): string {
+  return `${params.account.accountId}:${params.account.webhookPath}:${params.clientAddress}`;
 }
 
 function rememberWebhookMessage(params: {
@@ -69,6 +94,11 @@ export function resetSmsWebhookReplayCacheForTest(): void {
   replayCache.clear();
 }
 
+export function resetSmsWebhookRateLimiterForTest(): void {
+  preValidationRateLimiter.clear();
+  signedRateLimiter.clear();
+}
+
 export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
   return async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== "POST") {
@@ -76,9 +106,10 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
       return true;
     }
 
-    const key = rateLimitKey(req);
-    if (rateLimiter.isRateLimited(key)) {
-      params.log?.warn?.(`SMS webhook rate limit exceeded for ${key}`);
+    const clientAddress = resolvedClientAddress({ cfg: params.cfg, req });
+    const key = rateLimitKey({ account: params.account, clientAddress });
+    if (preValidationRateLimiter.isRateLimited(key)) {
+      params.log?.warn?.(`SMS webhook pre-validation rate limit exceeded for ${key}`);
       respondTwiml(res, 429, "Rate limit exceeded");
       return true;
     }
@@ -116,6 +147,11 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
     if (msg.accountSid && msg.accountSid !== params.account.accountSid) {
       params.log?.warn?.("SMS webhook rejected mismatched Twilio AccountSid");
       respondTwiml(res, 403, "Invalid account");
+      return true;
+    }
+    if (signedRateLimiter.isRateLimited(key)) {
+      params.log?.warn?.(`SMS webhook rate limit exceeded for ${key}`);
+      respondTwiml(res, 429, "Rate limit exceeded");
       return true;
     }
     if (
