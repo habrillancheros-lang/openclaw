@@ -69,6 +69,7 @@ import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
 import { createSkillWorkshopTool } from "./tools/skill-workshop-tool.js";
+import { createSleepTool } from "./tools/sleep-tool.js";
 import { createSubagentsTool } from "./tools/subagents-tool.js";
 import { createTaskSuggestionTools } from "./tools/task-suggestion-tools.js";
 import { createTranscriptsTool } from "./tools/transcripts-tool.js";
@@ -603,6 +604,35 @@ export function createOpenClawTools(
     createSessionsYieldTool({
       sessionId: options?.sessionId,
       onYield: options?.onYield,
+    }),
+    createSleepTool({
+      sessionId: options?.sessionId,
+      onYield: options?.onYield,
+      scheduleWake: options?.onYield
+        ? (seconds, message) => {
+            // Schedule a one-shot cron `at` job that fires an agentTurn wake
+            // targeting the current session. The wake message is injected as
+            // a prompt into the same session, resuming the agent with full
+            // context intact.
+            const at = new Date(Date.now() + seconds * 1000).toISOString();
+            return openClawToolsDeps.callGateway({
+              method: "POST",
+              path: "/cron",
+              body: {
+                action: "add",
+                job: {
+                  name: `sleep-${Date.now()}`,
+                  schedule: { kind: "at", at },
+                  payload: { kind: "agentTurn", message },
+                  sessionTarget: "current",
+                  sessionKey: options?.agentSessionKey,
+                  deleteAfterRun: true,
+                  enabled: true,
+                },
+              },
+            });
+          }
+        : undefined,
     }),
     createSubagentsTool({
       agentSessionKey: options?.agentSessionKey,
