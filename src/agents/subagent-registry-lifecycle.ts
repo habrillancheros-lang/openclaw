@@ -72,6 +72,8 @@ import { deleteSubagentSessionForCleanup } from "./subagent-session-cleanup.js";
 type CaptureSubagentCompletionReply =
   (typeof import("./subagent-announce.js"))["captureSubagentCompletionReply"];
 type RunSubagentAnnounceFlow = (typeof import("./subagent-announce.js"))["runSubagentAnnounceFlow"];
+type MaybeWakeRequesterAfterAllChildrenSettled =
+  (typeof import("./subagent-announce.js"))["maybeWakeRequesterAfterAllChildrenSettled"];
 type BrowserCleanupModule = Pick<
   typeof import("../browser-lifecycle-cleanup.js"),
   "cleanupBrowserSessionsForLifecycleEnd"
@@ -183,6 +185,7 @@ export function createSubagentRegistryLifecycleController(params: {
   captureSubagentCompletionReply: CaptureSubagentCompletionReply;
   cleanupBrowserSessionsForLifecycleEnd?: typeof cleanupBrowserSessionsForLifecycleEnd;
   runSubagentAnnounceFlow: RunSubagentAnnounceFlow;
+  maybeWakeRequesterAfterAllChildrenSettled: MaybeWakeRequesterAfterAllChildrenSettled;
   warn(message: string, meta?: Record<string, unknown>): void;
 }) {
   const scheduledResumeTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -667,6 +670,35 @@ export function createSubagentRegistryLifecycleController(params: {
     return true;
   };
 
+  // Fire-and-forget: once a child reaches a terminal settle, let the announce
+  // layer decide whether its requester's batch has fully drained and, if so,
+  // wake the registry-less top-level requester to synthesize. Failures are
+  // logged only — settle bookkeeping must never block on the wake.
+  const scheduleRequesterSettleWake = (
+    runId: string,
+    entry: SubagentRunRecord,
+    options?: { rowRetired?: boolean },
+  ) => {
+    const requesterSessionKey = entry.requesterSessionKey?.trim();
+    if (!requesterSessionKey) {
+      return;
+    }
+    void params
+      .maybeWakeRequesterAfterAllChildrenSettled({
+        requesterSessionKey,
+        requesterOrigin: entry.requesterOrigin,
+        settledEntry: entry,
+        settledRowRetired: options?.rowRetired === true,
+      })
+      .catch((error: unknown) => {
+        params.warn("requester settle wake failed", {
+          error: buildSafeLifecycleErrorMeta(error),
+          runId: maskRunId(runId),
+          requesterSessionKey: maskSessionKey(requesterSessionKey),
+        });
+      });
+  };
+
   const suspendPendingFinalDelivery = (args: {
     runId: string;
     entry: SubagentRunRecord;
@@ -699,6 +731,9 @@ export function createSubagentRegistryLifecycleController(params: {
     });
     logAnnounceGiveUp(args.entry, args.reason);
     params.persist();
+    // Suspension is terminal for automatic retries, so it settles this child
+    // for requester-drain purposes even though cleanup stays incomplete.
+    scheduleRequesterSettleWake(args.runId, args.entry);
   };
 
   const shouldSuspendPendingFinalDelivery = (entry: SubagentRunRecord) =>
@@ -722,6 +757,10 @@ export function createSubagentRegistryLifecycleController(params: {
       return;
     }
     const deliveryError = getDeliveryLastError(giveUpParams.entry) ?? giveUpParams.reason;
+    const settledEntrySnapshot =
+      giveUpParams.entry.cleanup === "delete"
+        ? captureSettledEntrySnapshot(giveUpParams.entry)
+        : undefined;
     clearPendingFinalDelivery(giveUpParams.entry);
     const failedDelivery = ensureDeliveryState(giveUpParams.entry);
     failedDelivery.status = "failed";
@@ -753,6 +792,7 @@ export function createSubagentRegistryLifecycleController(params: {
       entry: giveUpParams.entry,
       cleanup: giveUpParams.entry.cleanup,
       completedAt: Date.now(),
+      settledEntrySnapshot,
     });
     await emitCompletionEndedHookIfNeeded(giveUpParams.entry, completionReason, () =>
       isEndedHookOwnerCurrent(giveUpParams.runId, giveUpParams.entry),
@@ -862,6 +902,23 @@ export function createSubagentRegistryLifecycleController(params: {
     }
   };
 
+  // The delivered/give-up finalize paths clear the completion result text and
+  // frozen delivery payload before cleanup bookkeeping runs, and delete-mode
+  // bookkeeping then retires the registry row. The requester-settle wake reads
+  // child findings from the record it ledgers, so it needs a snapshot taken
+  // before that clearing — otherwise a delete-mode fan-out wakes its requester
+  // with "(no output)" instead of the children's results.
+  const captureSettledEntrySnapshot = (entry: SubagentRunRecord): SubagentRunRecord => ({
+    ...entry,
+    completion: entry.completion ? { ...entry.completion } : undefined,
+    delivery: entry.delivery
+      ? {
+          ...entry.delivery,
+          payload: entry.delivery.payload ? { ...entry.delivery.payload } : undefined,
+        }
+      : undefined,
+  });
+
   const completeCleanupBookkeeping = (cleanupParams: {
     runId: string;
     entry: SubagentRunRecord;
@@ -869,6 +926,13 @@ export function createSubagentRegistryLifecycleController(params: {
     completedAt: number;
     preserveTranscript?: boolean;
     provisionalKill?: boolean;
+    // Set by the suspended-delivery discard path: the settle wake already ran
+    // when the delivery was suspended, so a discard hours later must not
+    // re-evaluate the requester drain.
+    skipRequesterSettleWake?: boolean;
+    // Pre-clearing copy of the entry for the settle wake's findings; the live
+    // entry has lost its result text by the time this funnel runs.
+    settledEntrySnapshot?: SubagentRunRecord;
   }) => {
     if (!cleanupParams.preserveTranscript) {
       void removeInternalSessionEffectsTranscript(cleanupParams.entry.execution?.transcriptFile);
@@ -900,6 +964,13 @@ export function createSubagentRegistryLifecycleController(params: {
       params.runs.delete(cleanupParams.runId);
       params.persist();
       retryDeferredCompletedAnnounces(cleanupParams.runId);
+      if (!cleanupParams.skipRequesterSettleWake) {
+        scheduleRequesterSettleWake(
+          cleanupParams.runId,
+          cleanupParams.settledEntrySnapshot ?? cleanupParams.entry,
+          { rowRetired: true },
+        );
+      }
       return;
     }
     if (!cleanupParams.provisionalKill) {
@@ -920,6 +991,13 @@ export function createSubagentRegistryLifecycleController(params: {
       params.runs.delete(cleanupParams.runId);
       params.persist();
       retryDeferredCompletedAnnounces(cleanupParams.runId);
+      if (!cleanupParams.skipRequesterSettleWake) {
+        scheduleRequesterSettleWake(
+          cleanupParams.runId,
+          cleanupParams.settledEntrySnapshot ?? cleanupParams.entry,
+          { rowRetired: true },
+        );
+      }
       return;
     }
     if (!cleanupParams.provisionalKill) {
@@ -927,6 +1005,9 @@ export function createSubagentRegistryLifecycleController(params: {
     }
     params.persist();
     retryDeferredCompletedAnnounces(cleanupParams.runId);
+    if (!cleanupParams.skipRequesterSettleWake) {
+      scheduleRequesterSettleWake(cleanupParams.runId, cleanupParams.entry);
+    }
   };
 
   const retireRunModeBundleMcpRuntime = async (cleanupParams: {
@@ -970,6 +1051,10 @@ export function createSubagentRegistryLifecycleController(params: {
       await retireSupersededCleanupIfNeeded(runId, entry, cleanupGeneration);
       return;
     }
+    // Taken before any of this function's clearing so the delete-mode settle
+    // wake still sees the child's result text and frozen delivery payload.
+    const settledEntrySnapshot =
+      cleanup === "delete" ? captureSettledEntrySnapshot(entry) : undefined;
     if (entry.expectsCompletionMessage === false || options?.skipRequesterDelivery) {
       clearPendingFinalDelivery(entry);
       if (options?.skipRequesterDelivery) {
@@ -990,6 +1075,7 @@ export function createSubagentRegistryLifecycleController(params: {
         entry,
         cleanup,
         completedAt: Date.now(),
+        settledEntrySnapshot,
       });
       await emitCompletionEndedHookIfNeeded(entry, resolveCleanupCompletionReason(entry), () =>
         isEndedHookOwnerCurrent(runId, entry),
@@ -1049,6 +1135,7 @@ export function createSubagentRegistryLifecycleController(params: {
         entry,
         cleanup,
         completedAt: Date.now(),
+        settledEntrySnapshot,
       });
       // Hook loading is best-effort; durable delivery and cleanup must already
       // be terminal before plugin code can fail or stall.
@@ -1129,6 +1216,7 @@ export function createSubagentRegistryLifecycleController(params: {
         entry,
         cleanup,
         completedAt: now,
+        settledEntrySnapshot,
       });
       await emitCompletionEndedHookIfNeeded(entry, completionReason, () =>
         isEndedHookOwnerCurrent(runId, entry),

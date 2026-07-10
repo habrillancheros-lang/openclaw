@@ -199,6 +199,7 @@ function createLifecycleController({
       (await gatewayMocks.callGateway(opts)) as T,
     captureSubagentCompletionReply: vi.fn(async () => "final completion reply"),
     runSubagentAnnounceFlow: vi.fn(async () => true),
+    maybeWakeRequesterAfterAllChildrenSettled: vi.fn(async () => false),
     warn: vi.fn(),
   };
   Object.assign(params, overrides);
@@ -2990,6 +2991,243 @@ describe("subagent registry lifecycle hardening", () => {
     expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
     expect(runSubagentAnnounceFlow.mock.calls[0]?.[0]).toMatchObject({
       outcome: { status: "timeout" },
+    });
+  });
+});
+
+describe("requester settle wake trigger", () => {
+  beforeEach(() => {
+    helperMocks.safeRemoveAttachmentsDir.mockClear();
+    helperMocks.logAnnounceGiveUp.mockClear();
+    taskExecutorMocks.setDetachedTaskDeliveryStatusByRunId.mockClear();
+  });
+
+  it("fires the settle wake from keep-cleanup bookkeeping", () => {
+    const entry = createRunEntry({ endedAt: 4_000 });
+    const settleWake = vi.fn(async () => false);
+    const controller = createLifecycleController({
+      entry,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+
+    controller.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup: "keep",
+      completedAt: 5_000,
+    });
+
+    expect(settleWake).toHaveBeenCalledTimes(1);
+    expect(settleWake).toHaveBeenCalledWith({
+      requesterSessionKey: "agent:main:main",
+      requesterOrigin: undefined,
+      settledEntry: entry,
+      settledRowRetired: false,
+    });
+  });
+
+  it("fires the settle wake from delete-cleanup bookkeeping after the run is removed", () => {
+    const entry = createRunEntry({ endedAt: 4_000, cleanup: "delete" });
+    const runs = new Map([[entry.runId, entry]]);
+    const settleWake = vi.fn(async () => false);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+
+    controller.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup: "delete",
+      completedAt: 5_000,
+    });
+
+    expect(runs.has(entry.runId)).toBe(false);
+    expect(settleWake).toHaveBeenCalledTimes(1);
+    // The retired-row hint lets the wake ledger this row before its first
+    // await — the registry row is already gone at this point.
+    expect(settleWake).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requesterSessionKey: "agent:main:main",
+        settledEntry: entry,
+        settledRowRetired: true,
+      }),
+    );
+  });
+
+  it("preserves delete-mode child results for the settle wake after delivered cleanup clears them", async () => {
+    const entry = createRunEntry({
+      cleanup: "delete",
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: "delete-mode findings" },
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const settleWake = vi.fn(async () => false);
+    const runSubagentAnnounceFlow = vi.fn(async () => true);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+      runSubagentAnnounceFlow,
+    });
+
+    await controller.completeSubagentRun({
+      runId: entry.runId,
+      endedAt: 4_000,
+      outcome: { status: "ok" },
+      reason: SUBAGENT_ENDED_REASON_COMPLETE,
+      triggerCleanup: true,
+    });
+    await vi.waitFor(() => expect(settleWake).toHaveBeenCalledTimes(1));
+
+    // The real delivered-finalize path clears the live entry's result text
+    // right before delete-mode bookkeeping retires the row...
+    expect(entry.completion?.resultText).toBeUndefined();
+    expect(runs.has(entry.runId)).toBe(false);
+    // ...so the wake must receive a pre-clearing snapshot that still carries
+    // the child's output for the requester findings.
+    expect(settleWake).toHaveBeenCalledWith(
+      expect.objectContaining({
+        settledRowRetired: true,
+        settledEntry: expect.objectContaining({
+          runId: entry.runId,
+          completion: expect.objectContaining({ resultText: "delete-mode findings" }),
+        }),
+      }),
+    );
+  });
+
+  it("fires the settle wake with the retired-row hint when a reconciled killed row is retired", () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      endedReason: "subagent-killed",
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const settleWake = vi.fn(async () => false);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+
+    controller.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup: "keep",
+      completedAt: 5_000,
+    });
+
+    expect(runs.has(entry.runId)).toBe(false);
+    expect(settleWake).toHaveBeenCalledTimes(1);
+    expect(settleWake).toHaveBeenCalledWith(
+      expect.objectContaining({
+        settledEntry: entry,
+        settledRowRetired: true,
+      }),
+    );
+  });
+
+  it("skips the settle wake when the caller opts out (suspended-delivery discard)", () => {
+    const entry = createRunEntry({ endedAt: 4_000 });
+    const settleWake = vi.fn(async () => false);
+    const controller = createLifecycleController({
+      entry,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+
+    controller.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup: "keep",
+      completedAt: 5_000,
+      skipRequesterSettleWake: true,
+    });
+
+    expect(settleWake).not.toHaveBeenCalled();
+  });
+
+  it("fires the settle wake when an announce give-up suspends the delivery", async () => {
+    // Suspension leaves cleanup incomplete and nothing retries it, so it is
+    // the child's terminal settle for requester-drain purposes.
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      expectsCompletionMessage: true,
+      cleanup: "keep",
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      outcome: { status: "ok" },
+    });
+    const settleWake = vi.fn(async () => false);
+    const controller = createLifecycleController({
+      entry,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+
+    await controller.finalizeResumedAnnounceGiveUp({
+      runId: entry.runId,
+      entry,
+      reason: "retry-limit",
+    });
+
+    expect(entry.delivery?.status).toBe("suspended");
+    expect(entry.cleanupCompletedAt).toBeUndefined();
+    expect(settleWake).toHaveBeenCalledTimes(1);
+    expect(settleWake).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requesterSessionKey: "agent:main:main",
+        settledEntry: entry,
+      }),
+    );
+  });
+
+  it("fires the settle wake exactly once for a non-suspending announce give-up", async () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      expectsCompletionMessage: true,
+      cleanup: "keep",
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      outcome: { status: "timeout" },
+    });
+    const settleWake = vi.fn(async () => false);
+    const controller = createLifecycleController({
+      entry,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+
+    await controller.finalizeResumedAnnounceGiveUp({
+      runId: entry.runId,
+      entry,
+      reason: "retry-limit",
+    });
+
+    expect(entry.delivery?.status).toBe("failed");
+    expect(entry.cleanupCompletedAt).toBeTypeOf("number");
+    expect(settleWake).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps settle bookkeeping resilient to a rejecting wake", () => {
+    const entry = createRunEntry({ endedAt: 4_000 });
+    const warn = vi.fn();
+    const settleWake = vi.fn(async () => {
+      throw new Error("wake exploded");
+    });
+    const controller = createLifecycleController({
+      entry,
+      warn,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+
+    expect(() =>
+      controller.completeCleanupBookkeeping({
+        runId: entry.runId,
+        entry,
+        cleanup: "keep",
+        completedAt: 5_000,
+      }),
+    ).not.toThrow();
+
+    return vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledWith("requester settle wake failed", expect.anything());
     });
   });
 });
