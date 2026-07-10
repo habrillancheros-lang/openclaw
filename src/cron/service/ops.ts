@@ -576,7 +576,17 @@ function finalizeUpdatedJob(params: {
       nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
     } else {
       nextJob.state.nextRunAtMs = undefined;
-      nextJob.state.runningAtMs = undefined;
+      // Preserve the in-flight marker when disabling a running job (#102238).
+      // Clearing runningAtMs here lets a subsequent re-enable + scheduler tick
+      // bypass the persisted concurrency guard: re-enable recomputes
+      // nextRunAtMs to the past-due at time while runningAtMs is undefined,
+      // and the tick dispatches a second concurrent run.  The in-memory
+      // active-jobs registry (isCronJobActive) also catches this gap in
+      // isRunnableJob, but preserving runningAtMs makes the guard durable
+      // across process restarts.
+      if (typeof nextJob.state.runningAtMs !== "number") {
+        nextJob.state.runningAtMs = undefined;
+      }
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
