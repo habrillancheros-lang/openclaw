@@ -153,6 +153,50 @@ describe("server-context hot-reload profiles", () => {
     ).toBeNull();
   });
 
+  it.each(["constructor", "prototype"] as const)(
+    "treats removed %s profiles as absent during hot reload",
+    (profileName) => {
+      mockState.cfgProfiles = {
+        [profileName]: { cdpPort: 18801, color: "#0066CC" },
+      };
+      const cfg = getRuntimeConfig();
+      const resolved = resolveBrowserConfig(cfg.browser, cfg);
+      const profile = requireValue(
+        resolveProfile(resolved, profileName),
+        `${profileName} profile missing`,
+      );
+      const state: BrowserServerState = {
+        server: null,
+        port: 18791,
+        resolved,
+        profiles: new Map([
+          [
+            profileName,
+            {
+              profile,
+              running: { pid: 123 } as never,
+              lastTargetId: "tab-1",
+              reconcile: null,
+            },
+          ],
+        ]),
+      };
+
+      mockState.cfgProfiles = {};
+      mockState.cachedConfig = null;
+      refreshResolvedBrowserConfigFromDisk({
+        current: state,
+        refreshConfigFromDisk: true,
+        mode: "cached",
+      });
+
+      expect(resolveProfile(state.resolved, profileName)).toBeNull();
+      expect(state.profiles.get(profileName)?.reconcile?.reason).toBe(
+        "profile removed from config",
+      );
+    },
+  );
+
   it("forProfile refreshes existing profile config after getRuntimeConfig cache updates", () => {
     const cfg = getRuntimeConfig();
     const resolved = resolveBrowserConfig(cfg.browser, cfg);

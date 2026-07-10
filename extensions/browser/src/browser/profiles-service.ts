@@ -13,7 +13,7 @@ import { resolveUserPath } from "../utils.js";
 import { assertCdpEndpointAllowed, redactCdpUrl } from "./cdp.helpers.js";
 import { resolveOpenClawUserDataDir } from "./chrome.js";
 import { createBrowserProfileConfig, deleteBrowserProfileConfig } from "./config-mutations.js";
-import { parseHttpUrl, resolveProfile } from "./config.js";
+import { getOwnBrowserProfile, parseHttpUrl, resolveProfile } from "./config.js";
 import {
   BrowserConflictError,
   BrowserProfileNotFoundError,
@@ -75,13 +75,13 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
 
     const state = ctx.state();
     const resolvedProfiles = state.resolved.profiles;
-    if (name in resolvedProfiles) {
+    if (getOwnBrowserProfile(resolvedProfiles, name)) {
       throw new BrowserConflictError(`profile "${name}" already exists`);
     }
 
     const cfg = getRuntimeConfig();
     const rawProfiles = cfg.browser?.profiles ?? {};
-    if (name in rawProfiles) {
+    if (getOwnBrowserProfile(rawProfiles, name)) {
       throw new BrowserConflictError(`profile "${name}" already exists`);
     }
 
@@ -159,7 +159,7 @@ export function createBrowserProfilesService(ctx: BrowserRouteContext) {
         `cannot delete the default profile "${name}"; change browser.defaultProfile first`,
       );
     }
-    if (!(name in profiles)) {
+    if (!getOwnBrowserProfile(profiles, name)) {
       throw new BrowserProfileNotFoundError(`profile "${name}" not found`);
     }
 

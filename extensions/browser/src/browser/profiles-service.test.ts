@@ -54,10 +54,8 @@ vi.mock("./chrome.js", () => ({
   resolveOpenClawUserDataDir: vi.fn(() => "/tmp/openclaw-test/openclaw/user-data"),
 }));
 
-const [{ resolveBrowserConfig }, { createBrowserProfilesService }] = await Promise.all([
-  import("./config.js"),
-  import("./profiles-service.js"),
-]);
+const [{ resolveBrowserConfig, resolveProfile }, { createBrowserProfilesService }] =
+  await Promise.all([import("./config.js"), import("./profiles-service.js")]);
 
 function createCtx(resolved: BrowserServerState["resolved"]) {
   const state: BrowserServerState = {
@@ -116,6 +114,45 @@ describe("BrowserProfilesService", () => {
     expect(result.isRemote).toBe(false);
     expect(state.resolved.profiles.work?.cdpPort).toBe(18801);
     expect(writeConfigFile).toHaveBeenCalled();
+  });
+
+  it("round-trips prototype-like profile names as own entries", async () => {
+    for (const profileName of ["constructor", "prototype"] as const) {
+      writeConfigFile.mockClear();
+      const resolved = resolveBrowserConfig({});
+      const { ctx, state } = createCtx(resolved);
+      vi.mocked(getRuntimeConfig).mockReturnValue({ browser: { profiles: {} } });
+
+      const service = createBrowserProfilesService(ctx);
+      const result = await service.createProfile({ name: profileName });
+
+      expect(result.profile).toBe(profileName);
+      expect(Object.hasOwn(state.resolved.profiles, profileName)).toBe(true);
+      const createdProfiles = writtenBrowserConfig().profiles as Record<
+        string,
+        { cdpPort?: number; color: string }
+      >;
+      expect(Object.hasOwn(createdProfiles, profileName)).toBe(true);
+
+      writeConfigFile.mockClear();
+      vi.mocked(getRuntimeConfig).mockReturnValue({
+        browser: {
+          defaultProfile: "openclaw",
+          profiles: { [profileName]: createdProfiles[profileName] },
+        },
+      });
+      await service.deleteProfile(profileName);
+
+      const deletedProfiles = writtenBrowserConfig().profiles as Record<
+        string,
+        { cdpPort?: number; color: string }
+      >;
+      expect(Object.hasOwn(deletedProfiles, profileName)).toBe(false);
+      expect(Object.hasOwn(state.resolved.profiles, profileName)).toBe(false);
+      expect(resolveProfile(resolveBrowserConfig({ profiles: deletedProfiles }), profileName)).toBe(
+        null,
+      );
+    }
   });
 
   it("falls back to derived CDP range when resolved CDP range is missing", async () => {
