@@ -439,6 +439,49 @@ export function clearActivatedPluginRuntimeState(): void {
   clearMemoryPluginState();
 }
 
+type ActivatedPluginRuntimeStateSnapshot = {
+  agentHarnesses: ReturnType<typeof listRegisteredAgentHarnesses>;
+  commands: ReturnType<typeof listRegisteredPluginCommands>;
+  compactionProviders: ReturnType<typeof listRegisteredCompactionProviders>;
+  detachedTaskRuntimeRegistration: ReturnType<typeof getDetachedTaskLifecycleRuntimeRegistration>;
+  interactiveHandlers: ReturnType<typeof listPluginInteractiveHandlers>;
+  embeddingProviders: ReturnType<typeof listRegisteredEmbeddingProviders>;
+  memoryEmbeddingProviders: ReturnType<typeof listRegisteredMemoryEmbeddingProviders>;
+  memoryCapability: ReturnType<typeof getMemoryCapabilityRegistration>;
+  memoryCorpusSupplements: ReturnType<typeof listMemoryCorpusSupplements>;
+  memoryPromptSupplements: ReturnType<typeof listMemoryPromptSupplements>;
+};
+
+function captureActivatedPluginRuntimeState(): ActivatedPluginRuntimeStateSnapshot {
+  return {
+    agentHarnesses: listRegisteredAgentHarnesses(),
+    commands: listRegisteredPluginCommands(),
+    compactionProviders: listRegisteredCompactionProviders(),
+    detachedTaskRuntimeRegistration: getDetachedTaskLifecycleRuntimeRegistration(),
+    interactiveHandlers: listPluginInteractiveHandlers(),
+    embeddingProviders: listRegisteredEmbeddingProviders(),
+    memoryEmbeddingProviders: listRegisteredMemoryEmbeddingProviders(),
+    memoryCapability: getMemoryCapabilityRegistration(),
+    memoryCorpusSupplements: listMemoryCorpusSupplements(),
+    memoryPromptSupplements: listMemoryPromptSupplements(),
+  };
+}
+
+function restoreActivatedPluginRuntimeState(snapshot: ActivatedPluginRuntimeStateSnapshot): void {
+  restoreRegisteredAgentHarnesses(snapshot.agentHarnesses);
+  restorePluginCommands(snapshot.commands);
+  restoreRegisteredCompactionProviders(snapshot.compactionProviders);
+  restoreDetachedTaskLifecycleRuntimeRegistration(snapshot.detachedTaskRuntimeRegistration);
+  restorePluginInteractiveHandlers(snapshot.interactiveHandlers);
+  restoreRegisteredEmbeddingProviders(snapshot.embeddingProviders);
+  restoreRegisteredMemoryEmbeddingProviders(snapshot.memoryEmbeddingProviders);
+  restoreMemoryPluginState({
+    capability: snapshot.memoryCapability,
+    corpusSupplements: snapshot.memoryCorpusSupplements,
+    promptSupplements: snapshot.memoryPromptSupplements,
+  });
+}
+
 export function clearPluginRegistryLoadCache(): void {
   pluginLoaderCacheState.clearCachedRegistries();
   fullWorkspacePluginLoaderCacheState.clearCachedRegistries();
@@ -1898,6 +1941,10 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
     }
   }
   pluginLoaderCacheState.beginLoad(cacheKey);
+  const activatedRuntimeStateSnapshot = shouldActivate
+    ? captureActivatedPluginRuntimeState()
+    : null;
+  let activatedRuntimeStateReplaced = false;
   try {
     // Clear previously registered plugin state before reloading.
     // Skip for non-activating (snapshot) loads to avoid wiping commands from other plugins.
@@ -2975,8 +3022,14 @@ export function loadOpenClawPlugins(options: PluginLoadOptions = {}): PluginRegi
     }
     if (shouldActivate) {
       activatePluginRegistry(registry, cacheKey, runtimeSubagentMode, options.workspaceDir);
+      activatedRuntimeStateReplaced = true;
     }
     return registry;
+  } catch (err) {
+    if (activatedRuntimeStateSnapshot && !activatedRuntimeStateReplaced) {
+      restoreActivatedPluginRuntimeState(activatedRuntimeStateSnapshot);
+    }
+    throw err;
   } finally {
     pluginLoaderCacheState.finishLoad(cacheKey);
   }
