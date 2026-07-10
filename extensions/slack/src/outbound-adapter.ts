@@ -22,7 +22,6 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseSlackBlocksInput, SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import {
-  buildSlackInteractiveBlocks,
   buildSlackPresentationBlocks,
   canRenderSlackPresentation,
   resolveSlackBlockOffsets,
@@ -35,7 +34,7 @@ import {
 } from "./interactive-replies.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
 import { SLACK_PRESENTATION_CAPABILITIES, SLACK_SECTION_TEXT_MAX } from "./presentation.js";
-import { resolveSlackReplyText } from "./reply-blocks.js";
+import { mergeSlackReplyBlocks, resolveSlackReplyText } from "./reply-blocks.js";
 import type { SlackSendIdentity } from "./send.js";
 import { resolveSlackThreadTsValue } from "./thread-ts.js";
 
@@ -48,17 +47,6 @@ type SlackOutboundChannelData = Record<string, unknown> & {
 };
 
 const loadSlackSendRuntime = createLazyRuntimeModule(() => import("./send.runtime.js"));
-
-function resolveRenderedInteractiveBlocks(
-  interactive?: InteractiveReply,
-  previousBlocks?: readonly SlackBlock[],
-): SlackBlock[] | undefined {
-  if (!interactive) {
-    return undefined;
-  }
-  const blocks = buildSlackInteractiveBlocks(interactive, resolveSlackBlockOffsets(previousBlocks));
-  return blocks.length > 0 ? blocks : undefined;
-}
 
 function resolveSlackSendIdentity(identity?: OutboundIdentity): SlackSendIdentity | undefined {
   if (!identity) {
@@ -231,9 +219,11 @@ function resolveSlackBlocks(payload: {
           ),
         ]
       : []);
-  const previousBlocks = [...(nativeBlocks ?? []), ...renderedPresentation];
-  const renderedInteractive = resolveRenderedInteractiveBlocks(payload.interactive, previousBlocks);
-  const mergedBlocks = [...previousBlocks, ...(renderedInteractive ?? [])];
+  const mergedBlocks = mergeSlackReplyBlocks({
+    interactive: payload.interactive,
+    leadingBlocks: nativeBlocks,
+    presentationBlocks: renderedPresentation,
+  });
   if (mergedBlocks.length === 0) {
     return undefined;
   }
@@ -269,15 +259,12 @@ export const slackOutbound: ChannelOutboundAdapter = {
         ...payloadTextBlocks,
         ...buildSlackPresentationBlocks(presentation, resolveSlackBlockOffsets(nativeBlocks)),
       ];
-      const previousBlocks = [...(nativeBlocks ?? []), ...presentationBlocks];
-      const interactiveBlocks = resolveRenderedInteractiveBlocks(
-        payloadForBudget.interactive,
-        previousBlocks,
-      );
-      if (
-        presentationBlocks.length > 0 &&
-        previousBlocks.length + (interactiveBlocks?.length ?? 0) <= SLACK_MAX_BLOCKS
-      ) {
+      const mergedBlocks = mergeSlackReplyBlocks({
+        interactive: payloadForBudget.interactive,
+        leadingBlocks: nativeBlocks,
+        presentationBlocks,
+      });
+      if (presentationBlocks.length > 0 && mergedBlocks.length <= SLACK_MAX_BLOCKS) {
         return withSlackPresentationData(
           {
             ...payloadForBudget,
@@ -292,11 +279,11 @@ export const slackOutbound: ChannelOutboundAdapter = {
       }
     }
 
-    const baseInteractiveBlocks = resolveRenderedInteractiveBlocks(
-      payloadForBudget.interactive,
-      nativeBlocks,
-    );
-    if ((nativeBlocks?.length ?? 0) + (baseInteractiveBlocks?.length ?? 0) === 0) {
+    const baseBlocks = mergeSlackReplyBlocks({
+      interactive: payloadForBudget.interactive,
+      leadingBlocks: nativeBlocks,
+    });
+    if (baseBlocks.length === 0) {
       return null;
     }
     const fallback = buildSlackPresentationFallback(presentation);
@@ -311,15 +298,12 @@ export const slackOutbound: ChannelOutboundAdapter = {
         presentation,
       }),
     };
-    const fallbackPreviousBlocks = [...(nativeBlocks ?? []), ...fallbackBlocks];
-    const fallbackInteractiveBlocks = resolveRenderedInteractiveBlocks(
-      payloadForBudget.interactive,
-      fallbackPreviousBlocks,
-    );
-    if (
-      fallbackPreviousBlocks.length + (fallbackInteractiveBlocks?.length ?? 0) <=
-      SLACK_MAX_BLOCKS
-    ) {
+    const mergedFallbackBlocks = mergeSlackReplyBlocks({
+      interactive: payloadForBudget.interactive,
+      leadingBlocks: nativeBlocks,
+      presentationBlocks: fallbackBlocks,
+    });
+    if (mergedFallbackBlocks.length <= SLACK_MAX_BLOCKS) {
       return withSlackPresentationData(fallbackPayload, slackData, {
         presentationBlocks: fallbackBlocks,
       });

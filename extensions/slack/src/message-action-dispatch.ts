@@ -15,11 +15,8 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveDefaultSlackAccountId } from "./accounts.js";
-import {
-  buildSlackInteractiveBlocks,
-  buildSlackPresentationBlocks,
-  resolveSlackBlockOffsets,
-} from "./blocks-render.js";
+import { buildSlackPresentationBlocks } from "./blocks-render.js";
+import { mergeSlackReplyBlocks } from "./reply-blocks.js";
 
 type SlackActionInvoke = (
   action: Record<string, unknown>,
@@ -66,10 +63,7 @@ export async function handleSlackMessageAction(params: {
     const presentationBlocks = presentation
       ? buildSlackPresentationBlocks(presentation)
       : undefined;
-    const interactiveBlocks = interactive
-      ? buildSlackInteractiveBlocks(interactive, resolveSlackBlockOffsets(presentationBlocks))
-      : undefined;
-    const mergedBlocks = [...(presentationBlocks ?? []), ...(interactiveBlocks ?? [])];
+    const mergedBlocks = mergeSlackReplyBlocks({ interactive, presentationBlocks });
     const blocks = mergedBlocks.length > 0 ? mergedBlocks : undefined;
     const accessibleContent = resolveSlackPresentationText(content, presentation);
     if (!accessibleContent && !mediaUrl && !blocks) {

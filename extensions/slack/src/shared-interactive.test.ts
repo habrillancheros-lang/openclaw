@@ -6,7 +6,7 @@ import {
   resolveSlackBlockOffsets,
   type SlackBlock,
 } from "./blocks-render.js";
-import { resolveSlackReplyBlocks } from "./reply-blocks.js";
+import { mergeSlackReplyBlocks, resolveSlackReplyBlocks } from "./reply-blocks.js";
 
 describe("buildSlackInteractiveBlocks", () => {
   it("renders shared interactive blocks in authored order", () => {
@@ -535,6 +535,35 @@ describe("buildSlackPresentationBlocks", () => {
 });
 
 describe("resolveSlackReplyBlocks", () => {
+  it("matches reconstructed controls independently of object key order", () => {
+    const blocks = mergeSlackReplyBlocks({
+      presentationBlocks: [
+        {
+          block_id: "openclaw_reply_buttons_1",
+          elements: [
+            {
+              value: "approve",
+              text: { emoji: true, text: "Approve", type: "plain_text" },
+              type: "button",
+              action_id: "openclaw:reply_button:1:1",
+            },
+          ],
+          type: "actions",
+        },
+      ],
+      interactive: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [{ label: "Approve", value: "approve" }],
+          },
+        ],
+      },
+    });
+
+    expect(blocks).toHaveLength(1);
+  });
+
   it("offsets legacy interactive blocks after channel and presentation controls", () => {
     const blocks = resolveSlackReplyBlocks({
       channelData: {
@@ -577,5 +606,70 @@ describe("resolveSlackReplyBlocks", () => {
     expect(presentationButtonBlock?.elements?.[0]?.action_id).toBe("openclaw:reply_button:2:1");
     expect(blocks?.[2]?.block_id).toBe("openclaw_reply_buttons_3");
     expect(legacyButtonBlock?.elements?.[0]?.action_id).toBe("openclaw:reply_button:3:1");
+  });
+
+  it("removes only exact interactive mirrors of portable control rows", () => {
+    const blocks = resolveSlackReplyBlocks({
+      presentation: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [{ label: "Approve", value: "approve" }],
+          },
+          {
+            type: "buttons",
+            buttons: [{ label: "Approve", value: "approve" }],
+          },
+          {
+            type: "select",
+            placeholder: "Pick one",
+            options: [{ label: "Alpha", value: "alpha" }],
+          },
+        ],
+      },
+      interactive: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: [{ label: "Approve", value: "approve" }],
+          },
+          {
+            type: "buttons",
+            buttons: [{ label: "Approve", value: "approve" }],
+          },
+          {
+            type: "buttons",
+            buttons: [{ label: "Approve", value: "approve" }],
+          },
+          {
+            type: "buttons",
+            buttons: [{ label: "Approve", value: "approve", style: "danger" }],
+          },
+          {
+            type: "select",
+            placeholder: "Pick one",
+            options: [{ label: "Alpha", value: "alpha" }],
+          },
+          {
+            type: "select",
+            placeholder: "Pick another",
+            options: [{ label: "Alpha", value: "alpha" }],
+          },
+        ],
+      },
+    }) as Array<{
+      elements?: Array<{ placeholder?: { text?: string }; style?: string; value?: string }>;
+    }>;
+
+    expect(blocks).toHaveLength(6);
+    expect(blocks.slice(0, 2).map((block) => block.elements?.[0]?.value)).toEqual([
+      "approve",
+      "approve",
+    ]);
+    expect(blocks[2]?.elements?.[0]?.placeholder?.text).toBe("Pick one");
+    expect(blocks[3]?.elements?.[0]?.value).toBe("approve");
+    expect(blocks[3]?.elements?.[0]?.style).toBeUndefined();
+    expect(blocks[4]?.elements?.[0]?.style).toBe("danger");
+    expect(blocks[5]?.elements?.[0]?.placeholder?.text).toBe("Pick another");
   });
 });
