@@ -32,6 +32,7 @@ import type {
   GoogleMeetJoinRequest,
   GoogleMeetJoinResult,
   GoogleMeetSession,
+  GoogleMeetTranscriptLine,
 } from "./transports/types.js";
 import {
   createVoiceCallGateway,
@@ -50,6 +51,14 @@ type ChromeAudioBridgeResult = NonNullable<
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+// ponytail: fixed cap, no config; ~2000 lines covers multi-hour meetings.
+// Make it configurable only if a real deployment outgrows it.
+const GOOGLE_MEET_TRANSCRIPT_MAX_LINES = 2000;
+
+function transcriptLineKey(line: GoogleMeetTranscriptLine): string {
+  return `${line.at ?? ""}\n${line.speaker ?? ""}\n${line.text}`;
 }
 
 function buildTwilioVoiceCallSessionKey(meetingSessionId: string): string {
@@ -262,6 +271,13 @@ export class GoogleMeetRuntime {
   readonly #sessionStops = new Map<string, () => Promise<void>>();
   readonly #sessionSpeakers = new Map<string, (instructions?: string) => void>();
   readonly #sessionHealth = new Map<string, () => GoogleMeetChromeHealth>();
+  // Gateway-side caption transcript per session: the in-page buffer holds at
+  // most 50 lines, so lines are merged here on every health refresh and kept
+  // beyond the page window for post-meeting retrieval (#103387).
+  readonly #sessionTranscripts = new Map<
+    string,
+    { lines: GoogleMeetTranscriptLine[]; seen: Set<string>; droppedLines: number }
+  >();
   readonly #voiceCallGateway: VoiceCallGateway;
 
   constructor(
@@ -522,6 +538,7 @@ export class GoogleMeetRuntime {
           browserProfile: this.params.config.chrome.browserProfile,
           health: "browser" in result ? result.browser : undefined,
         };
+        this.#mergeSessionTranscript(session);
         this.#attachChromeAudioBridge(session, result.audioBridge);
         session.notes.push(
           result.audioBridge
@@ -552,7 +569,7 @@ export class GoogleMeetRuntime {
             : prefixDtmfWait(rawDtmfSequence, this.params.config.voiceCall.dtmfDelayMs);
         const hasExplicitDelegatedAgent = Boolean(
           normalizeOptionalString(request.agentId) ||
-            normalizeOptionalString(this.params.config.realtime.agentId),
+          normalizeOptionalString(this.params.config.realtime.agentId),
         );
         const delegatedAgentId = hasExplicitDelegatedAgent ? agentId : undefined;
         const voiceCallResult = this.params.config.voiceCall.enabled
@@ -766,8 +783,7 @@ export class GoogleMeetRuntime {
       mode,
       message: request.message ?? "Say exactly: Google Meet speech test complete.",
     });
-    const startOutputBytes =
-      existingSession?.id === result.session.id ? existingOutputBytes : 0;
+    const startOutputBytes = existingSession?.id === result.session.id ? existingOutputBytes : 0;
     let health = result.session.chrome?.health;
     const shouldWaitForOutput =
       result.spoken === true &&
@@ -941,6 +957,87 @@ export class GoogleMeetRuntime {
     this.#refreshSpeechReadiness(session);
   }
 
+  // Absorbs the page's transcript window into the durable per-session
+  // transcript, then strips it so status payloads stay lean. Dedupe keys use
+  // the page-recorded at/speaker/text, which are stable across polls.
+  #mergeSessionTranscript(session: GoogleMeetSession): void {
+    const health = session.chrome?.health;
+    const window = health?.transcriptWindow;
+    if (!health) {
+      return;
+    }
+    delete health.transcriptWindow;
+    if (!window?.length) {
+      return;
+    }
+    const state = this.#sessionTranscripts.get(session.id) ?? {
+      lines: [],
+      seen: new Set<string>(),
+      droppedLines: 0,
+    };
+    this.#sessionTranscripts.set(session.id, state);
+    for (const line of window) {
+      if (!line?.text) {
+        continue;
+      }
+      const key = transcriptLineKey(line);
+      if (state.seen.has(key)) {
+        continue;
+      }
+      state.seen.add(key);
+      state.lines.push({
+        ...(line.at ? { at: line.at } : {}),
+        ...(line.speaker ? { speaker: line.speaker } : {}),
+        text: line.text,
+      });
+    }
+    const excess = state.lines.length - GOOGLE_MEET_TRANSCRIPT_MAX_LINES;
+    if (excess > 0) {
+      state.lines.splice(0, excess);
+      state.droppedLines += excess;
+      // Keys for dropped lines stay in `seen`: evicting them would let a line
+      // still visible in a page window re-enter out of order. Memory stays
+      // small in practice - caption lines are short and unique per meeting.
+    }
+  }
+
+  /**
+   * Full accumulated caption transcript for a session. Indices are absolute
+   * line positions since join, so pollers can cursor with sinceIndex and never
+   * re-read lines: nextIndex from one call is sinceIndex for the next.
+   */
+  async transcript(
+    sessionId: string,
+    opts?: { sinceIndex?: number },
+  ): Promise<{
+    found: boolean;
+    sessionId?: string;
+    startIndex?: number;
+    nextIndex?: number;
+    droppedLines?: number;
+    lines?: GoogleMeetTranscriptLine[];
+  }> {
+    const session = this.#sessions.get(sessionId);
+    if (!session) {
+      return { found: false };
+    }
+    if (session.state === "active") {
+      await this.#refreshBrowserHealthForChromeSession(session, { force: true, readOnly: true });
+    }
+    const state = this.#sessionTranscripts.get(sessionId);
+    const droppedLines = state?.droppedLines ?? 0;
+    const lines = state?.lines ?? [];
+    const startIndex = Math.max(opts?.sinceIndex ?? 0, droppedLines);
+    return {
+      found: true,
+      sessionId,
+      startIndex,
+      nextIndex: droppedLines + lines.length,
+      droppedLines,
+      lines: lines.slice(startIndex - droppedLines),
+    };
+  }
+
   async #refreshBrowserHealthForChromeSession(
     session: GoogleMeetSession,
     options: { force?: boolean; readOnly?: boolean } = {},
@@ -978,6 +1075,7 @@ export class GoogleMeetRuntime {
           ...session.chrome.health,
           ...result.browser,
         };
+        this.#mergeSessionTranscript(session);
         session.updatedAt = nowIso();
       }
     } catch (error) {

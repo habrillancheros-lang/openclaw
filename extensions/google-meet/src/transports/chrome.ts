@@ -248,6 +248,7 @@ function parseMeetBrowserStatus(result: unknown): GoogleMeetChromeHealth | undef
     lastCaptionSpeaker?: string;
     lastCaptionText?: string;
     recentTranscript?: GoogleMeetChromeHealth["recentTranscript"];
+    transcriptWindow?: GoogleMeetChromeHealth["transcriptWindow"];
     audioOutputRouted?: boolean;
     audioOutputDeviceLabel?: string;
     audioOutputRouteError?: string;
@@ -275,6 +276,7 @@ function parseMeetBrowserStatus(result: unknown): GoogleMeetChromeHealth | undef
     lastCaptionSpeaker: parsed.lastCaptionSpeaker,
     lastCaptionText: parsed.lastCaptionText,
     recentTranscript: parsed.recentTranscript,
+    transcriptWindow: parsed.transcriptWindow,
     audioOutputRouted: parsed.audioOutputRouted,
     audioOutputDeviceLabel: parsed.audioOutputDeviceLabel,
     audioOutputRouteError: parsed.audioOutputRouteError,
@@ -503,6 +505,9 @@ function meetStatusScript(params: {
   let lastCaptionSpeaker;
   let lastCaptionText;
   let recentTranscript = [];
+  // Full in-page caption buffer (<=50 lines): merge input for the gateway-side
+  // session transcript so lines survive beyond the 5-line recent window (#103387).
+  let transcriptWindow = [];
   const captionSelector = '[role="region"][aria-label*="aption" i], [aria-live="polite"][role="region"], div[aria-live="polite"]';
   const captionState = (() => {
     if (!captureCaptions) return undefined;
@@ -580,6 +585,7 @@ function meetStatusScript(params: {
     lastCaptionSpeaker = last?.speaker;
     lastCaptionText = last?.text;
     recentTranscript = lines.slice(-5);
+    transcriptWindow = lines.slice();
   }
   const lobbyWaiting = !inCall && /asking to be let in|you.?ll join when someone lets you in|waiting to be let in|ask to join/i.test(pageText);
   const leaveReason = /you left the meeting|you.?ve left the meeting|removed from the meeting|you were removed|call ended|meeting ended/i.test(pageText)
@@ -618,6 +624,7 @@ function meetStatusScript(params: {
     lastCaptionSpeaker,
     lastCaptionText,
     recentTranscript,
+    transcriptWindow,
     audioOutputRouted,
     audioOutputDeviceLabel,
     audioOutputRouteError,
