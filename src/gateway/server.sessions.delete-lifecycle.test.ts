@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   readAcpSessionMeta,
   writeAcpSessionMetaForMigration,
@@ -13,6 +13,7 @@ import {
 import { getRegistryWorktree } from "../agents/worktrees/registry.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { loadSessionStore } from "../config/sessions/store.js";
+import * as sessionUtils from "../gateway/session-utils.js";
 import {
   beginSessionWorkAdmission,
   runExclusiveSessionLifecycleMutation,
@@ -672,6 +673,184 @@ test("sessions.delete limits plugin-runtime cleanup to sessions owned by that pl
   );
   expect(deleted.ok).toBe(true);
   expect(deleted.payload?.deleted).toBe(true);
+});
+
+test("sessions.patch limits plugin-runtime mutations to sessions owned by that plugin", async () => {
+  const { storePath } = await createSessionStoreDir();
+  await writeSessionStore({
+    entries: {
+      "agent:main:dreaming-narrative-owned": sessionStoreEntry("sess-owned", {
+        pluginOwnerId: "memory-core",
+      }),
+      "agent:main:dreaming-narrative-foreign": sessionStoreEntry("sess-foreign", {
+        pluginOwnerId: "other-plugin",
+      }),
+      "agent:main:dreaming-narrative-foreign-archived": sessionStoreEntry("sess-foreign-archived", {
+        pluginOwnerId: "other-plugin",
+        archivedAt: Date.now(),
+      }),
+    },
+  });
+
+  const pluginClient = {
+    connect: {
+      scopes: ["operator.admin"],
+    },
+    internal: {
+      pluginRuntimeOwnerId: "memory-core",
+    },
+  } as never;
+
+  const archiveForeign = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-foreign",
+      archived: true,
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(archiveForeign.ok).toBe(false);
+  expect(archiveForeign.error?.message).toContain("did not create it");
+
+  const unarchiveForeign = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-foreign-archived",
+      archived: false,
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(unarchiveForeign.ok).toBe(false);
+  expect(unarchiveForeign.error?.message).toContain("did not create it");
+
+  const patchOwned = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-owned",
+      label: "patched by owner",
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(patchOwned.ok).toBe(true);
+  expect(
+    loadSessionStore(storePath, { skipCache: true })["agent:main:dreaming-narrative-owned"]?.label,
+  ).toBe("patched by owner");
+});
+
+test("sessions.patch rejects plugin-runtime patches on legacy ownerless sessions", async () => {
+  await createSessionStoreDir();
+  await writeSessionStore({
+    entries: {
+      "agent:main:dreaming-narrative-ownerless": sessionStoreEntry("sess-ownerless"),
+    },
+  });
+
+  const pluginClient = {
+    connect: {
+      scopes: ["operator.admin"],
+    },
+    internal: {
+      pluginRuntimeOwnerId: "memory-core",
+    },
+  } as never;
+
+  const patchOwnerless = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-ownerless",
+      label: "patched by plugin",
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(patchOwnerless.ok).toBe(false);
+  expect(patchOwnerless.error?.message).toContain("did not create it");
+});
+
+test("sessions.patch rejects plugin-runtime patches when a foreign-owned row appears under the write lock", async () => {
+  await createSessionStoreDir();
+  await writeSessionStore({
+    entries: {
+      "agent:main:dreaming-narrative-concurrent": sessionStoreEntry("sess-concurrent", {
+        pluginOwnerId: "other-plugin",
+      }),
+    },
+  });
+
+  const pluginClient = {
+    connect: {
+      scopes: ["operator.admin"],
+    },
+    internal: {
+      pluginRuntimeOwnerId: "memory-core",
+    },
+  } as never;
+
+  // Simulate the race where the foreign-owned row is not visible to the
+  // pre-transaction load but is present when the write lock selects the row.
+  const loadSessionEntrySpy = vi
+    .spyOn(sessionUtils, "loadSessionEntry")
+    .mockImplementationOnce(() => ({
+      cfg: {} as never,
+      storePath: "",
+      store: {},
+      entry: undefined,
+      canonicalKey: "agent:main:dreaming-narrative-concurrent",
+      storeKeys: ["agent:main:dreaming-narrative-concurrent"],
+      legacyKey: undefined,
+    }));
+
+  const patchConcurrent = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-concurrent",
+      label: "patched by plugin",
+    },
+    {
+      client: pluginClient,
+    },
+  );
+
+  loadSessionEntrySpy.mockRestore();
+
+  expect(patchConcurrent.ok).toBe(false);
+  expect(patchConcurrent.error?.message).toContain("did not create it");
+});
+
+test("sessions.patch stamps pluginOwnerId when patch creates a new session", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const pluginClient = {
+    connect: {
+      scopes: ["operator.admin"],
+    },
+    internal: {
+      pluginRuntimeOwnerId: "memory-core",
+    },
+  } as never;
+
+  const patchCreate = await directSessionReq(
+    "sessions.patch",
+    {
+      key: "agent:main:dreaming-narrative-new",
+      label: "created by patch",
+    },
+    {
+      client: pluginClient,
+    },
+  );
+  expect(patchCreate.ok).toBe(true);
+  const created = loadSessionStore(storePath, { skipCache: true })[
+    "agent:main:dreaming-narrative-new"
+  ];
+  expect(created?.pluginOwnerId).toBe("memory-core");
+  expect(created?.label).toBe("created by patch");
 });
 
 test("sessions.delete scopes selected global deletes to the requested agent", async () => {
