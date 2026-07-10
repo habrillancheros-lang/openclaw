@@ -101,6 +101,7 @@ import { type BuildSystemPromptOptions, buildSystemPrompt } from "./system-promp
 import type { BashOperations } from "./tools/bash-operations.js";
 import { createLocalBashOperations } from "./tools/bash.js";
 import { createAllToolDefinitions } from "./tools/index.js";
+import { cleanupInboundMediaStaging } from "./tools/read.js";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.js";
 
 function unwrapCoreResult<T>(result: { ok: true; value: T } | { ok: false; error: Error }): T {
@@ -859,6 +860,8 @@ export class AgentSession {
     this.disconnectFromAgent();
     this.eventListeners = [];
     cleanupSessionResources(this.sessionId);
+    // Clean up inbound media staging directories (best-effort).
+    cleanupInboundMediaStaging().catch(() => {});
   }
 
   // =========================================================================
