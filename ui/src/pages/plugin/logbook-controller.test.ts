@@ -37,8 +37,8 @@ describe("Logbook controller", () => {
     const host = {};
     hosts.push(host);
     const state = getLogbookState(host);
-    const firstRequest = vi.fn(async (..._args: unknown[]) => ({}));
-    const secondRequest = vi.fn(async (..._args: unknown[]) => ({}));
+    const firstRequest = vi.fn(async () => ({}));
+    const secondRequest = vi.fn(async () => ({}));
 
     configureLogbookPolling(state, clientWithRequest(firstRequest), true);
     configureLogbookPolling(state, clientWithRequest(secondRequest), true);

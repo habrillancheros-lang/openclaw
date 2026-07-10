@@ -76,7 +76,7 @@ afterEach(() => {
 
 describe("SkillWorkshopPage lifecycle", () => {
   it("forces a fresh proposal load when the gateway source changes", async () => {
-    const firstRequest = vi.fn(async (..._args: unknown[]) => ({}));
+    const firstRequest = vi.fn(async () => ({}));
     const secondRequest = vi.fn(async () => ({
       schema: "openclaw.skill-workshop.proposals-manifest.v1",
       updatedAt: "2026-07-08T00:00:00.000Z",
@@ -151,7 +151,7 @@ describe("SkillWorkshopPage lifecycle", () => {
       create: vi.fn(async () => null),
     } as unknown as ApplicationContext["sessions"];
     const oldContext = createContext(
-      vi.fn(async (..._args: unknown[]) => ({})),
+      vi.fn(async () => ({})),
       { sessions: oldSessions },
     );
     const loadedState = createSkillWorkshopState();
@@ -191,7 +191,7 @@ describe("SkillWorkshopPage lifecycle", () => {
     const revision = page.handleRevisionRequest("revise it", proposal, "research");
     await vi.waitFor(() => expect(oldSessions.list).toHaveBeenCalledTimes(1));
 
-    const newContext = createContext(vi.fn(async (..._args: unknown[]) => ({})));
+    const newContext = createContext(vi.fn(async () => ({})));
     page.context = newContext;
     page.requestUpdate();
     await page.updateComplete;
