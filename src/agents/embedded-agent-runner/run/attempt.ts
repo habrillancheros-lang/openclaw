@@ -232,6 +232,7 @@ import {
   buildModelIdentityPromptLine,
 } from "../../system-prompt.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
+import { buildToolAccessPolicyCustomMessage } from "../../tool-access-policy.js";
 import {
   buildEmptyExplicitToolAllowlistError,
   collectExplicitToolAllowlistSources,
@@ -1365,6 +1366,7 @@ export async function runEmbeddedAttempt(
             senderUsername: params.senderUsername,
             senderE164: params.senderE164,
             senderIsOwner: params.senderIsOwner,
+            toolAccessPolicy: params.toolAccessPolicy,
             allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
             sessionKey: sandboxSessionKey,
             // When sandboxSessionKey differs from the real run session key (e.g. Telegram
@@ -4367,6 +4369,10 @@ export async function runEmbeddedAttempt(
           );
           if (filteredMessages.length < activeSession.messages.length) {
             activeSession.agent.state.messages = filteredMessages;
+          }
+          if (params.toolAccessPolicyPrompt) {
+            const policyMessage = buildToolAccessPolicyCustomMessage(params.toolAccessPolicy);
+            await activeSession.sendCustomMessage(policyMessage, { triggerTurn: false });
           }
           prePromptMessageCount = activeSession.messages.length;
           const contextTokenBudget = params.contextTokenBudget ?? DEFAULT_CONTEXT_TOKENS;

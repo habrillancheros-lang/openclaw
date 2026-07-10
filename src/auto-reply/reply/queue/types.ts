@@ -165,6 +165,7 @@ export type FollowupRun = {
     allowEmptyAssistantReplyAsSilent?: boolean;
     suppressNextUserMessagePersistence?: boolean;
     suppressTranscriptOnlyAssistantPersistence?: boolean;
+    forceToolAccessPolicySnapshot?: boolean;
   };
 };
 

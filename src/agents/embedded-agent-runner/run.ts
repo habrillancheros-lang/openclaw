@@ -147,6 +147,7 @@ import {
   type SessionSuspensionParams,
 } from "../session-suspension.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../timeout.js";
+import { buildToolAccessPolicySnapshot, resolveToolAccessPolicy } from "../tool-access-policy.js";
 import { resolveToolLoopDetectionConfig } from "../tool-loop-detection-config.js";
 import { deriveContextPromptTokens, normalizeUsage, type UsageLike } from "../usage.js";
 import { redactRunIdentifier, resolveRunWorkspaceDir } from "../workspace-run.js";
@@ -245,6 +246,11 @@ import {
 } from "./run/setup.js";
 import { mergeAttemptToolMediaPayloads } from "./run/tool-media-payloads.js";
 import type { EmbeddedRunFastModeParam } from "./run/types.js";
+import {
+  getEmbeddedSessionPromptState,
+  markToolAccessPolicySnapshotSent,
+  shouldEmitToolAccessPolicySnapshot,
+} from "./session-prompt-state.js";
 import {
   resolveLiveToolResultMaxChars,
   sessionLikelyHasOversizedToolResults,
@@ -2052,6 +2058,29 @@ async function runEmbeddedAgentInternal(
               fastMode: attemptFastMode,
             },
           });
+          const attemptFallbackActive =
+            modelId !== requestedModelId || Boolean(resolveRuntimeFallbackReason());
+          const toolAccessPolicy = resolveToolAccessPolicy({
+            senderIsOwner: params.senderIsOwner,
+            inboundEventKind: params.currentInboundEventKind,
+          });
+          const toolAccessPolicyRouteKey = JSON.stringify([agentHarness.id, provider, modelId]);
+          const toolAccessPolicyPromptState =
+            getEmbeddedSessionPromptState(activeSessionId).toolAccessPolicy;
+          const toolAccessPolicyPrompt = shouldEmitToolAccessPolicySnapshot(
+            toolAccessPolicyPromptState,
+            {
+              policyVersion: toolAccessPolicy.version,
+              routeKey: toolAccessPolicyRouteKey,
+              forceSnapshot:
+                params.forceToolAccessPolicySnapshot === true ||
+                params.trigger === "memory" ||
+                attemptFallbackActive ||
+                codexAppServerRecoveryRetries > 0,
+            },
+          )
+            ? buildToolAccessPolicySnapshot(toolAccessPolicy)
+            : undefined;
           if (!startupStagesEmitted) {
             startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.runtimePlan);
             startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.dispatch);
@@ -2177,7 +2206,7 @@ async function runEmbeddedAgentInternal(
             provider,
             modelId,
             requestedModelId,
-            fallbackActive: modelId !== requestedModelId || Boolean(resolveRuntimeFallbackReason()),
+            fallbackActive: attemptFallbackActive,
             fallbackReason: resolveRuntimeFallbackReason(),
             isFinalFallbackAttempt: params.isFinalFallbackAttempt,
             // Use the harness selected before model/auth setup for the actual
@@ -2192,6 +2221,8 @@ async function runEmbeddedAgentInternal(
                 }
               : {}),
             runtimePlan,
+            toolAccessPolicy,
+            toolAccessPolicyPrompt,
             model: applyAuthHeaderOverride(
               applyLocalNoAuthHeaderOverride(effectiveModel, apiKeyInfo),
               // When runtime auth exchange produced a different credential
@@ -2342,6 +2373,17 @@ async function runEmbeddedAgentInternal(
             lastAssistant: sessionLastAssistant,
             currentAttemptAssistant,
           } = attempt;
+          if (toolAccessPolicyPrompt && promptError == null) {
+            for (const sessionId of new Set([activeSessionId, sessionIdUsed])) {
+              markToolAccessPolicySnapshotSent(
+                getEmbeddedSessionPromptState(sessionId).toolAccessPolicy,
+                {
+                  policyVersion: toolAccessPolicy.version,
+                  routeKey: toolAccessPolicyRouteKey,
+                },
+              );
+            }
+          }
           const setTerminalLifecycleMeta: NonNullable<typeof attempt.setTerminalLifecycleMeta> = (
             meta,
           ) => {
@@ -2567,6 +2609,7 @@ async function runEmbeddedAgentInternal(
                     currentChannelId: params.currentChannelId,
                     currentThreadTs: params.currentThreadTs,
                     currentMessageId: params.currentMessageId,
+                    currentInboundEventKind: params.currentInboundEventKind,
                     authProfileId: lastProfileId,
                     workspaceDir: resolvedWorkspace,
                     agentDir,
@@ -2778,6 +2821,7 @@ async function runEmbeddedAgentInternal(
                     currentChannelId: params.currentChannelId,
                     currentThreadTs: params.currentThreadTs,
                     currentMessageId: params.currentMessageId,
+                    currentInboundEventKind: params.currentInboundEventKind,
                     authProfileId: lastProfileId,
                     workspaceDir: resolvedWorkspace,
                     agentDir,

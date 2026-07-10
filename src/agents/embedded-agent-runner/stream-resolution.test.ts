@@ -257,7 +257,10 @@ describe("resolveEmbeddedAgentStreamFn", () => {
     expect(currentStreamFn).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves an unmarked custom Codex Responses stream", async () => {
+  it.each([
+    { id: "gpt-5.5", name: "GPT-5.5" },
+    { id: "gpt-5.6-sol", name: "GPT-5.6 Sol" },
+  ])("preserves an unmarked custom $name Responses stream", async ({ id }) => {
     const currentStreamFn = vi.fn(async (_model, _context, options) => options);
     const innerStreamFn = vi.fn(async (_model, _context, options) => options);
     overrideBoundaryAwareStreamFnOnce(innerStreamFn as never);
@@ -268,12 +271,12 @@ describe("resolveEmbeddedAgentStreamFn", () => {
       model: {
         api: "openai-chatgpt-responses",
         provider: "openai",
-        id: "gpt-5.6-sol",
+        id,
       } as never,
       resolvedApiKey: "oauth-bearer-token",
     });
 
-    await streamFn({ provider: "openai", id: "gpt-5.6-sol" } as never, {} as never, {});
+    await streamFn({ provider: "openai", id } as never, {} as never, {});
     expect(currentStreamFn).not.toHaveBeenCalled();
     expect(innerStreamFn).toHaveBeenCalledTimes(1);
   });

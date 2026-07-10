@@ -44,6 +44,18 @@ const FOLLOWUP_RUN_CALLBACKS = resolveGlobalMap<string, (run: FollowupRun) => Pr
   FOLLOWUP_DRAIN_CALLBACKS_KEY,
 );
 
+function forceToolAccessPolicySnapshot(run: FollowupRun): FollowupRun {
+  // Queue dispatch is a fresh prompt projection boundary. Clone both layers so
+  // runtime refreshes cannot rewrite the shared enqueue-time source object.
+  return {
+    ...run,
+    run: {
+      ...run.run,
+      forceToolAccessPolicySnapshot: true,
+    },
+  };
+}
+
 export function rememberFollowupDrainCallback(
   key: string,
   runFollowup: (run: FollowupRun) => Promise<void>,
@@ -815,7 +827,7 @@ function resolveOverflowSummarySourceGroup(queue: {
 }
 
 export function createOverflowSummaryRetrySource(source: FollowupRun): FollowupRun {
-  return {
+  return forceToolAccessPolicySnapshot({
     prompt: source.prompt,
     queueAbortSignal: source.queueAbortSignal,
     transcriptPrompt: source.transcriptPrompt,
@@ -837,7 +849,7 @@ export function createOverflowSummaryRetrySource(source: FollowupRun): FollowupR
       ? { currentInboundEventKind: "room_event" }
       : {}),
     run: source.run,
-  };
+  });
 }
 
 function resolveOverflowSummaryInboundEventKind(sources: FollowupRun[]): "room_event" | undefined {
@@ -1062,6 +1074,9 @@ export function scheduleFollowupDrain(
     return;
   }
   const effectiveRunFollowup = FOLLOWUP_RUN_CALLBACKS.get(key) ?? runFollowup;
+  const runQueuedFollowup = async (run: FollowupRun) => {
+    await effectiveRunFollowup(forceToolAccessPolicySnapshot(run));
+  };
   // Cache callback only when a drain actually starts. Avoid keeping stale
   // callbacks around from finalize calls where no queue work is pending.
   rememberFollowupDrainCallback(key, effectiveRunFollowup);
@@ -1070,12 +1085,12 @@ export function scheduleFollowupDrain(
     try {
       const collectState = { forceIndividualCollect: false };
       while (queue.items.length > 0 || queue.droppedCount > 0) {
-        await dropAbortedFollowups(queue.items, effectiveRunFollowup);
+        await dropAbortedFollowups(queue.items, runQueuedFollowup);
         if (queue.items.length === 0 && queue.droppedCount === 0) {
           break;
         }
         await waitForQueueDebounce(queue);
-        await dropAbortedFollowups(queue.items, effectiveRunFollowup);
+        await dropAbortedFollowups(queue.items, runQueuedFollowup);
         if (queue.items.length === 0 && queue.droppedCount === 0) {
           break;
         }
@@ -1083,7 +1098,7 @@ export function scheduleFollowupDrain(
           queue.droppedCount > 0 &&
           (await drainOverflowSummaryGroup({
             queue,
-            runFollowup: effectiveRunFollowup,
+            runFollowup: runQueuedFollowup,
           }))
         ) {
           continue;
@@ -1106,7 +1121,7 @@ export function scheduleFollowupDrain(
             collectState,
             isCrossChannel,
             items: queue.items,
-            run: effectiveRunFollowup,
+            run: runQueuedFollowup,
           });
           if (collectDrainResult === "empty") {
             break;
@@ -1168,7 +1183,7 @@ export function scheduleFollowupDrain(
               }
             };
             const drainGroup = async () => {
-              await effectiveRunFollowup({
+              await runQueuedFollowup({
                 prompt,
                 transcriptPrompt,
                 ...(userTurnTranscriptRecorder ? { userTurnTranscriptRecorder } : {}),
@@ -1219,7 +1234,7 @@ export function scheduleFollowupDrain(
           continue;
         }
 
-        if (!(await drainNextQueueItem(queue.items, effectiveRunFollowup))) {
+        if (!(await drainNextQueueItem(queue.items, runQueuedFollowup))) {
           break;
         }
       }

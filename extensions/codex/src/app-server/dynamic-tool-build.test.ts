@@ -34,7 +34,7 @@ import {
 } from "./dynamic-tool-profile.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
-import { createCodexTestModel } from "./test-support.js";
+import { CODEX_TEST_TOOL_ACCESS_POLICY, createCodexTestModel } from "./test-support.js";
 
 let tempDir: string;
 
@@ -53,6 +53,7 @@ function createParams(sessionFile: string, workspaceDir: string): EmbeddedRunAtt
     provider: "codex",
     modelId: "gpt-5.4-codex",
     model: createCodexTestModel("codex"),
+    toolAccessPolicy: CODEX_TEST_TOOL_ACCESS_POLICY,
     contextTokenBudget: 150_000,
     contextWindowInfo: {
       tokens: 150_000,
@@ -291,6 +292,32 @@ describe("Codex app-server dynamic tool build", () => {
     await buildDynamicToolsForTest(params, workspaceDir);
 
     expect(receivedClientCaps).toEqual(["tool-events", "inline-widgets"]);
+  });
+
+  it("forwards the runtime tool access policy into coding tool assembly", async () => {
+    const workspaceDir = path.join(tempDir, "workspace");
+    const params = createParams(path.join(tempDir, "session.jsonl"), workspaceDir);
+    const toolAccessPolicy = {
+      version: "restricted-test-policy",
+      allowedToolNames: [],
+      deniedToolNames: ["computer", "cron", "gateway", "nodes"],
+      eventKind: "room_event",
+      senderClass: "owner",
+      reason: "ambient_room_event",
+    } as const satisfies EmbeddedRunAttemptParams["toolAccessPolicy"];
+    params.disableTools = false;
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    params.toolAccessPolicy = toolAccessPolicy;
+    const factory = vi.fn(() => [createRuntimeDynamicTool("message")]);
+    setOpenClawCodingToolsFactoryForTests(factory as never);
+
+    await buildDynamicToolsForTest(params, workspaceDir);
+
+    expect(factory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolAccessPolicy,
+      }),
+    );
   });
 
   it("reports hosted search denied when effective tool policy removes web_search", async () => {

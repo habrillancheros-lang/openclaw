@@ -58,6 +58,7 @@ import { resolveGlobalLane, resolveSessionLane } from "./lanes.js";
 import { log } from "./logger.js";
 import { readAgentModelContextTokens } from "./model-context-tokens.js";
 import { resolveModelAsync } from "./model.js";
+import { markEmbeddedSessionToolAccessPolicySnapshotRequired } from "./session-prompt-state.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
 import { normalizeContextTokenBudget } from "./utils.js";
 
@@ -67,6 +68,17 @@ function shouldFallbackAfterHarnessCompaction(
   result: EmbeddedAgentCompactResult | undefined,
 ): boolean {
   return isRecoverableNativeHarnessBindingFailure(result);
+}
+
+function markSuccessfulHarnessCompactionSnapshots(
+  sessionId: string,
+  result: EmbeddedAgentCompactResult | undefined,
+): void {
+  if (!result?.ok || !result.compacted) {
+    return;
+  }
+  const successor = resolveCompactionSuccessorTranscript(result);
+  markEmbeddedSessionToolAccessPolicySnapshotRequired([sessionId, successor.sessionId]);
 }
 
 const DEFERRED_CONTEXT_ENGINE_COMPACTION_SCHEDULE_FAILURE_REASON =
@@ -317,6 +329,7 @@ export async function compactEmbeddedAgentSession(
       : undefined;
   if (harnessResult) {
     if (!shouldFallbackAfterHarnessCompaction(harnessResult)) {
+      markSuccessfulHarnessCompactionSnapshots(params.sessionId, harnessResult);
       await contextEngine.dispose?.();
       return harnessResult;
     }
@@ -471,6 +484,10 @@ export async function compactEmbeddedAgentSession(
               });
             }
           }
+          markEmbeddedSessionToolAccessPolicySnapshotRequired([
+            params.sessionId,
+            postCompactionSessionId,
+          ]);
           if (params.config && params.sessionKey && checkpointSnapshot) {
             try {
               const transcriptState =
@@ -572,6 +589,10 @@ export async function compactEmbeddedAgentSession(
               },
               { nativeCompactionRequest: "after_context_engine" },
             );
+            markSuccessfulHarnessCompactionSnapshots(
+              postCompactionSessionId,
+              secondaryNativeHarnessCompaction,
+            );
             if (secondaryNativeHarnessCompaction && !secondaryNativeHarnessCompaction.ok) {
               log.warn(
                 "secondary native harness compaction failed after context-engine compaction",
@@ -663,6 +684,7 @@ function buildCompactionContextEngineRuntimeContext(params: {
       currentChannelId: params.params.currentChannelId,
       currentThreadTs: params.params.currentThreadTs,
       currentMessageId: params.params.currentMessageId,
+      currentInboundEventKind: params.params.currentInboundEventKind,
       authProfileId: params.params.authProfileId,
       workspaceDir: params.params.workspaceDir,
       cwd: params.params.cwd,

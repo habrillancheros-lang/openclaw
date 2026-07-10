@@ -158,6 +158,8 @@ export type RunEmbeddedAgentParams = {
   /** User-visible prompt body to submit and persist; runtime context travels separately. */
   transcriptPrompt?: string;
   currentInboundEventKind?: InboundEventKind;
+  /** Force a complete trusted tool-access policy snapshot for this reconstructed run. */
+  forceToolAccessPolicySnapshot?: boolean;
   currentInboundContext?: CurrentInboundPromptContext;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];

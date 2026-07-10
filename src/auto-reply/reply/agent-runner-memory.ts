@@ -988,6 +988,7 @@ export async function runPreflightCompactionIfNeeded(params: {
       contextTokenBudget: contextWindowTokens,
       currentTokenCount: tokenCountForCompaction ?? freshPersistedTokens,
       sourceReplyDeliveryMode: params.followupRun.run.sourceReplyDeliveryMode,
+      currentInboundEventKind: params.followupRun.currentInboundEventKind,
       promptSourceReplyDeliveryMode: params.followupRun.run.promptSourceReplyDeliveryMode,
       ownerNumbers: params.followupRun.run.ownerNumbers,
       abortSignal: params.replyOperation.abortSignal,

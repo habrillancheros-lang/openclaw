@@ -630,6 +630,17 @@ describe("runCodexAppServerSideQuestion", () => {
     expect(new Set(runIds).size).toBe(2);
   });
 
+  it("builds side-question tools with explicit user-request policy context", async () => {
+    await runCodexAppServerSideQuestion(sideParams({ senderIsOwner: false }));
+
+    expect(createOpenClawCodingToolsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inboundEventKind: "user_request",
+        senderIsOwner: false,
+      }),
+    );
+  });
+
   it("replays app-scoped reviewer policy into side-thread forks", async () => {
     const client = createFakeClient();
     getSharedCodexAppServerClientMock.mockResolvedValue(client);

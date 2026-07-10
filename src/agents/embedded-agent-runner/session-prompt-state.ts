@@ -9,9 +9,16 @@ export type ToolResultPromptProjectionState = {
   sourceTextByKey: Map<string, string[]>;
 };
 
+export type ToolAccessPolicyPromptState = {
+  lastPolicyVersion?: string;
+  lastRouteKey?: string;
+  forceSnapshot: boolean;
+};
+
 export type EmbeddedSessionPromptState = {
   toolResults: ToolResultPromptProjectionState;
   sentUserTurnIds: Set<string>;
+  toolAccessPolicy: ToolAccessPolicyPromptState;
 };
 
 const MAX_SESSION_PROMPT_STATES = 64;
@@ -30,6 +37,7 @@ function createSessionPromptState(): EmbeddedSessionPromptState {
       sourceTextByKey: new Map<string, string[]>(),
     },
     sentUserTurnIds: new Set<string>(),
+    toolAccessPolicy: { forceSnapshot: true },
   };
 }
 
@@ -69,6 +77,43 @@ export function clearEmbeddedSessionPromptStates(sessionIds: Iterable<string | u
     if (normalized) {
       sessionPromptStates.delete(normalized);
     }
+  }
+}
+
+export function shouldEmitToolAccessPolicySnapshot(
+  state: ToolAccessPolicyPromptState,
+  params: {
+    policyVersion: string;
+    routeKey: string;
+    forceSnapshot?: boolean;
+  },
+): boolean {
+  return (
+    params.forceSnapshot === true ||
+    state.forceSnapshot ||
+    state.lastPolicyVersion !== params.policyVersion ||
+    state.lastRouteKey !== params.routeKey
+  );
+}
+
+export function markToolAccessPolicySnapshotSent(
+  state: ToolAccessPolicyPromptState,
+  params: { policyVersion: string; routeKey: string },
+): void {
+  state.lastPolicyVersion = params.policyVersion;
+  state.lastRouteKey = params.routeKey;
+  state.forceSnapshot = false;
+}
+
+export function markEmbeddedSessionToolAccessPolicySnapshotRequired(
+  sessionIds: Iterable<string | undefined>,
+): void {
+  for (const sessionId of sessionIds) {
+    const normalized = sessionId?.trim();
+    if (!normalized) {
+      continue;
+    }
+    getEmbeddedSessionPromptState(normalized).toolAccessPolicy.forceSnapshot = true;
   }
 }
 

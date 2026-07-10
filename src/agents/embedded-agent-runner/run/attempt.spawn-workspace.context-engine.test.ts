@@ -20,6 +20,11 @@ import {
 import type { SubagentRunRecord } from "../../subagent-registry.types.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import {
+  buildToolAccessPolicySnapshot,
+  resolveToolAccessPolicy,
+  TOOL_ACCESS_POLICY_CUSTOM_TYPE,
+} from "../../tool-access-policy.js";
+import {
   type AttemptContextEngine,
   buildLoopPromptCacheInfo,
   assembleAttemptContextEngine,
@@ -962,6 +967,50 @@ describe("runEmbeddedAttempt context engine sessionKey forwarding", () => {
       expect(String(value)).not.toContain("OPENCLAW_INTERNAL_CONTEXT");
       expect(String(value)).not.toContain("secret runtime context");
     }
+  });
+
+  it("persists a trusted tool-access snapshot before the active user prompt", async () => {
+    const seen: { prompt?: string; messages?: unknown[] } = {};
+    const toolAccessPolicy = resolveToolAccessPolicy({
+      senderIsOwner: true,
+      inboundEventKind: "room_event",
+    });
+
+    await createContextEngineAttemptRunner({
+      contextEngine: createContextEngineBootstrapAndAssemble(),
+      sessionKey,
+      tempPaths,
+      attemptOverrides: {
+        prompt: "current room event",
+        transcriptPrompt: "current room event",
+        currentInboundEventKind: "room_event",
+        toolAccessPolicy,
+        toolAccessPolicyPrompt: buildToolAccessPolicySnapshot(toolAccessPolicy),
+      },
+      sessionPrompt: async (session, prompt) => {
+        seen.prompt = prompt;
+        seen.messages = [...session.messages];
+        session.messages = [
+          ...session.messages,
+          { role: "assistant", content: "done", timestamp: 2 },
+        ];
+      },
+    });
+
+    expect(seen.prompt).toBe("current room event");
+    const messages = requireRecords(seen.messages, "seen messages");
+    const policyIndex = messages.findIndex(
+      (message) => message.customType === TOOL_ACCESS_POLICY_CUSTOM_TYPE,
+    );
+    expect(policyIndex).toBeGreaterThanOrEqual(0);
+    expect(messages[policyIndex]).toEqual(
+      expect.objectContaining({
+        role: "custom",
+        display: false,
+        content: expect.stringContaining(`Policy version: ${toolAccessPolicy.version}`),
+      }),
+    );
+    expect(JSON.stringify(messages)).not.toContain("current room event");
   });
 
   it("filters heartbeat response-tool transcript artifacts before normal prompt snapshots", async () => {

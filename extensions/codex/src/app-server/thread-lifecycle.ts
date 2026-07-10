@@ -1607,6 +1607,7 @@ function buildTurnScopedCollaborationInstructions(
     options.memoryCollaborationInstructions,
     options.skillsCollaborationInstructions,
     buildVisibleReplyInstruction(params, options.dynamicTools),
+    params.toolAccessPolicyPrompt,
   );
   if (params.trigger === "cron") {
     return joinPresentSections(buildCronCollaborationInstructions(), contextInstructions);

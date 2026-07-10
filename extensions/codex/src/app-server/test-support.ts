@@ -4,10 +4,20 @@
  */
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
+import type { EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { vi } from "vitest";
 import { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerClientFactory, CodexAppServerClientOptions } from "./shared-client.js";
+
+export const CODEX_TEST_TOOL_ACCESS_POLICY = {
+  version: "test-policy",
+  allowedToolNames: ["computer", "cron", "gateway", "nodes"],
+  deniedToolNames: [],
+  eventKind: "user_request",
+  senderClass: "owner",
+  reason: "authorized_owner",
+} as const satisfies EmbeddedRunAttemptParams["toolAccessPolicy"];
 
 /** Positional naked-client injection contract confined to tests. */
 export type CodexTestAppServerClientFactory = (

@@ -203,6 +203,7 @@ describe("handleCompactCommand", () => {
     expect(call.authProfileId).toBe("github-copilot:work");
     expect(call.sourceReplyDeliveryMode).toBe("message_tool_only");
     expect(call.promptSourceReplyDeliveryMode).toBe("automatic");
+    expect(call.currentInboundEventKind).toBe("user_request");
     expect(vi.mocked(abortEmbeddedAgentRun)).not.toHaveBeenCalled();
     expect(vi.mocked(waitForEmbeddedAgentRunEnd)).not.toHaveBeenCalled();
   });

@@ -117,6 +117,7 @@ type CompactEmbeddedAgentSessionParams = {
   agentId?: string;
   authProfileId?: string;
   contextTokenBudget?: number;
+  currentInboundEventKind?: string;
   sessionKey?: string;
   sandboxSessionKey?: string;
   currentTokenCount?: number;
@@ -1202,13 +1203,16 @@ describe("runMemoryFlushIfNeeded", () => {
 
     await runPreflightCompactionIfNeeded({
       cfg: { agents: { defaults: { compaction: { memoryFlush: {} } } } },
-      followupRun: createTestFollowupRun({
-        sessionId: "session",
-        sessionFile,
-        sessionKey: "agent:main:main",
-        cwd: "/tmp/task-repo",
-        runtimePolicySessionKey: "agent:main:telegram:default:direct:12345",
-      }),
+      followupRun: {
+        ...createTestFollowupRun({
+          sessionId: "session",
+          sessionFile,
+          sessionKey: "agent:main:main",
+          cwd: "/tmp/task-repo",
+          runtimePolicySessionKey: "agent:main:telegram:default:direct:12345",
+        }),
+        currentInboundEventKind: "room_event",
+      },
       defaultModel: "anthropic/claude-opus-4-6",
       agentCfgContextTokens: 100,
       sessionEntry,
@@ -1225,6 +1229,7 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(compactCall.sessionKey).toBe("agent:main:main");
     expect(compactCall.cwd).toBe("/tmp/task-repo");
     expect(compactCall.sandboxSessionKey).toBe("agent:main:telegram:default:direct:12345");
+    expect(compactCall.currentInboundEventKind).toBe("room_event");
   });
 
   it.each([

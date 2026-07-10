@@ -25,7 +25,6 @@ import { resolveMergedSafeBinProfileFixtures } from "../infra/exec-safe-bin-runt
 import { logWarn } from "../logger.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import { getPluginToolMeta } from "../plugins/tools.js";
-import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import type { SkillSnapshot, SkillUsagePath } from "../skills/types.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
@@ -79,6 +78,11 @@ import type { SandboxContext } from "./sandbox.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./sandbox/constants.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createCodingTools, createReadTool } from "./sessions/index.js";
+import {
+  resolveToolAccessPolicy,
+  type ToolAccessPolicy,
+  wrapToolWithToolAccessPolicy,
+} from "./tool-access-policy.js";
 import {
   EXEC_TOOL_DISPLAY_SUMMARY,
   PROCESS_TOOL_DISPLAY_SUMMARY,
@@ -535,6 +539,8 @@ export function createOpenClawCodingTools(options?: {
   crestodianTool?: import("./tools/crestodian-tool.js").CrestodianToolOptions;
   /** Trusted sender identity bit for command/channel-action auth and owner-gated plugin tools. */
   senderIsOwner?: boolean;
+  /** Authoritative protected-tool policy resolved once for the current turn. */
+  toolAccessPolicy?: ToolAccessPolicy;
   /** Auth profiles already loaded for this run; used for prompt-time tool availability. */
   authProfileStore?: AuthProfileStore;
   /** Callback invoked when sessions_yield tool is called. */
@@ -894,18 +900,14 @@ export function createOpenClawCodingTools(options?: {
           workspaceOnly: applyPatchWorkspaceOnly,
         });
   options?.recordToolPrepStage?.("shell-tools");
-  const useRoomEventSafeOwnerOnlyToolInventory = options?.inboundEventKind === "room_event";
-  const ownerOnlyCoreToolDenylist =
-    options?.senderIsOwner === false || useRoomEventSafeOwnerOnlyToolInventory
-      ? [...GATEWAY_OWNER_ONLY_CORE_TOOLS]
-      : [];
-  const ownerOnlyCoreToolPolicy =
-    ownerOnlyCoreToolDenylist.length > 0 ? { deny: ownerOnlyCoreToolDenylist } : undefined;
+  const toolAccessPolicy =
+    options?.toolAccessPolicy ??
+    resolveToolAccessPolicy({
+      senderIsOwner: options?.senderIsOwner,
+      inboundEventKind: options?.inboundEventKind,
+    });
   const pluginToolAllowlist = capabilityProfile.policy.explicitToolAllowlist;
-  const pluginToolDenylist = [
-    ...capabilityProfile.policy.explicitToolDenylist,
-    ...ownerOnlyCoreToolDenylist,
-  ];
+  const pluginToolDenylist = [...capabilityProfile.policy.explicitToolDenylist];
   const inheritedToolDenylist = [...pluginToolDenylist];
   // Passed by reference to sessions_spawn and populated after the final policy
   // pass so child sessions inherit the actual parent tool surface.
@@ -1122,10 +1124,8 @@ export function createOpenClawCodingTools(options?: {
     localModelLeanPreserveToolNames,
   });
   options?.recordToolPrepStage?.("model-provider-policy");
-  // Sender identity is primarily command/action auth, with one Gateway parity exception:
-  // explicit non-owner callers never receive owner-only control-plane core tools.
-  // Ambient room events use the same safe inventory so owner/non-owner room-event
-  // turns do not churn prompt-cache prefixes.
+  // Sender/event authorization is enforced at execution time so the model-visible
+  // tool catalogue remains stable across turn-policy changes.
   const subagentFiltered = applyToolPolicyPipeline({
     tools: toolsForModelProvider,
     toolMeta: (tool) => getPluginToolMeta(tool),
@@ -1150,11 +1150,6 @@ export function createOpenClawCodingTools(options?: {
       {
         policy: sandboxToolPolicyWithToolSearchControls,
         label: "sandbox tools.allow",
-        unavailableCoreToolReason,
-      },
-      {
-        policy: ownerOnlyCoreToolPolicy,
-        label: "gateway sender owner-only tools",
         unavailableCoreToolReason,
       },
       {
@@ -1226,9 +1221,13 @@ export function createOpenClawCodingTools(options?: {
       : wrapToolWithBeforeToolCallHook(tool, hookContext, hookOptions),
   );
   options?.recordToolPrepStage?.("tool-hooks");
+  const withToolAccessPolicy = withHooks.map((tool) =>
+    wrapToolWithToolAccessPolicy(tool, toolAccessPolicy),
+  );
+  options?.recordToolPrepStage?.("tool-access-policy");
   const withAbort = options?.abortSignal
-    ? withHooks.map((tool) => wrapToolWithAbortSignal(tool, options.abortSignal))
-    : withHooks;
+    ? withToolAccessPolicy.map((tool) => wrapToolWithAbortSignal(tool, options.abortSignal))
+    : withToolAccessPolicy;
   options?.recordToolPrepStage?.("abort-wrappers");
   const withDeferredFollowupDescriptions = applyDeferredFollowupToolDescriptions(withAbort, {
     agentId,

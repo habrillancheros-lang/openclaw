@@ -4,6 +4,7 @@
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
 import type { ReasoningLevel, ThinkLevel } from "../../auto-reply/thinking.js";
 import type { ChatType } from "../../channels/chat-type.js";
+import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
@@ -33,6 +34,7 @@ type EmbeddedCompactionRuntimeContext = {
   currentChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string | number;
+  currentInboundEventKind?: InboundEventKind;
   authProfileId?: string;
   agentHarnessId?: string;
   workspaceDir: string;
@@ -251,6 +253,7 @@ export function buildEmbeddedCompactionRuntimeContext(params: {
   currentChannelId?: string | null;
   currentThreadTs?: string | null;
   currentMessageId?: string | number | null;
+  currentInboundEventKind?: InboundEventKind;
   authProfileId?: string | null;
   workspaceDir: string;
   cwd?: string | null;
@@ -296,6 +299,7 @@ export function buildEmbeddedCompactionRuntimeContext(params: {
     currentChannelId: params.currentChannelId ?? undefined,
     currentThreadTs: params.currentThreadTs ?? undefined,
     currentMessageId: params.currentMessageId ?? undefined,
+    currentInboundEventKind: params.currentInboundEventKind,
     authProfileId: resolved.authProfileId,
     agentHarnessId,
     workspaceDir: params.workspaceDir,

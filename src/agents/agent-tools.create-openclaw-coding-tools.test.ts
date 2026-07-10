@@ -637,23 +637,51 @@ describe("createOpenClawCodingTools", () => {
     expect(latestCreateOpenClawToolsOptions().cwd).toBe("/task/repo");
   });
 
-  it("uses the non-owner owner-only core tool inventory for room events", () => {
+  it("keeps protected tool schemas stable across sender and room-event policy changes", async () => {
     const ownerDirectTools = createOpenClawCodingTools({ config: testConfig, senderIsOwner: true });
     const ownerRoomEventTools = createOpenClawCodingTools({
       config: testConfig,
       senderIsOwner: true,
       inboundEventKind: "room_event",
     });
-    const nonOwnerTools = createOpenClawCodingTools({ config: testConfig, senderIsOwner: false });
+    const nonOwnerRoomEventTools = createOpenClawCodingTools({
+      config: testConfig,
+      senderIsOwner: false,
+      inboundEventKind: "room_event",
+    });
+    const ownerDirectAgainTools = createOpenClawCodingTools({
+      config: testConfig,
+      senderIsOwner: true,
+    });
+
+    const schemaDigest = (tools: OpenClawCodingTool[]) =>
+      JSON.stringify(
+        tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+        })),
+      );
+
+    expect(schemaDigest(ownerRoomEventTools)).toBe(schemaDigest(ownerDirectTools));
+    expect(schemaDigest(nonOwnerRoomEventTools)).toBe(schemaDigest(ownerDirectTools));
+    expect(schemaDigest(ownerDirectAgainTools)).toBe(schemaDigest(ownerDirectTools));
 
     for (const name of ["cron", "gateway", "nodes"]) {
       expect(toolNameList(ownerDirectTools)).toContain(name);
-      expect(toolNameList(ownerRoomEventTools)).not.toContain(name);
-      expect(toolNameList(nonOwnerTools)).not.toContain(name);
+      expect(toolNameList(ownerRoomEventTools)).toContain(name);
+      expect(toolNameList(nonOwnerRoomEventTools)).toContain(name);
     }
 
-    expect(latestCreateOpenClawToolsOptions().pluginToolDenylist ?? []).toEqual(
-      expect.arrayContaining(["cron", "gateway", "nodes"]),
+    const deniedGateway = requireTool(nonOwnerRoomEventTools, "gateway");
+    const result = await requireToolExecute(deniedGateway)("call-denied", {
+      action: "config.get",
+    });
+    expect(result.details).toEqual(
+      expect.objectContaining({
+        status: "blocked",
+        deniedReason: "tool-access-policy",
+      }),
     );
   });
 

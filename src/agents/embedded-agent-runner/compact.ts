@@ -185,6 +185,7 @@ import {
   resolveSandboxSkillRuntimeInputs,
 } from "./sandbox-skills.js";
 import { prewarmSessionFile, trackSessionManagerAccess } from "./session-manager-cache.js";
+import { markEmbeddedSessionToolAccessPolicySnapshotRequired } from "./session-prompt-state.js";
 import {
   resolveEmbeddedAgentBaseStreamFn,
   resolveEmbeddedAgentStreamFn,
@@ -1592,6 +1593,7 @@ async function compactEmbeddedAgentSessionDirectOnce(
           const activeSessionId = transcriptRotation.sessionId ?? params.sessionId;
           const activeSessionFile = transcriptRotation.sessionFile ?? params.sessionFile;
           const activePostLeafId = transcriptRotation.leafId ?? postCompactionLeafId;
+          markEmbeddedSessionToolAccessPolicySnapshotRequired([params.sessionId, activeSessionId]);
           if (transcriptRotation.rotated) {
             log.info(
               `[compaction] rotated active transcript after compaction ` +
