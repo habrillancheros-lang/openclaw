@@ -1,11 +1,20 @@
 // Qqbot tests cover mention plugin behavior.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   detectWasMentioned,
   hasAnyMention,
   resolveImplicitMention,
   stripMentionText,
 } from "./mention.js";
+
+vi.mock("../utils/log.js", () => ({
+  debugWarn: vi.fn(),
+}));
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+});
 
 describe("engine/group/mention", () => {
   describe("detectWasMentioned", () => {
@@ -54,6 +63,17 @@ describe("engine/group/mention", () => {
           mentionPatterns: ["(a+)+$", "@bot"],
         }),
       ).toBe(true);
+    });
+
+    it("emits a debugWarn for each rejected pattern so operators can diagnose misconfiguration", async () => {
+      const { debugWarn } = await import("../utils/log.js");
+      detectWasMentioned({
+        content: "hi",
+        mentionPatterns: ["(a+)+$", "[invalid", "@safe"],
+      });
+      expect(debugWarn).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(debugWarn).mock.calls[0]![0]).toMatch(/\(a\+\)\+\$/);
+      expect(vi.mocked(debugWarn).mock.calls[1]![0]).toMatch(/\[invalid/);
     });
 
     it("matches case-insensitively", () => {
