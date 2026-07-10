@@ -27,6 +27,11 @@ type LspSession = {
   requestId: number;
   pendingRequests: Map<number, PendingLspRequest>;
   buffer: Buffer;
+  // Remaining body bytes from a rejected oversized Content-Length frame.
+  // Drained from incoming data chunks before normal parsing resumes so the
+  // session buffer stays bounded even when the oversized body arrives across
+  // multiple stream chunks.
+  oversizeDrainRemaining: number;
   initialized: boolean;
   capabilities: LspServerCapabilities;
   disposed: boolean;
@@ -100,6 +105,7 @@ function createLspSession(serverName: string, child: ChildProcess): LspSession {
     requestId: 0,
     pendingRequests: new Map(),
     buffer: Buffer.alloc(0),
+    oversizeDrainRemaining: 0,
     initialized: false,
     capabilities: {},
     disposed: false,
@@ -167,7 +173,10 @@ function encodeLspMessage(body: unknown): string {
   return `Content-Length: ${Buffer.byteLength(json, "utf-8")}\r\n\r\n${json}`;
 }
 
-function parseLspMessages(buffer: Buffer): { messages: unknown[]; remaining: Buffer } {
+export function parseLspMessages(
+  buffer: Buffer,
+  oversizeDrainRemaining?: { value: number },
+): { messages: unknown[]; remaining: Buffer } {
   const messages: unknown[] = [];
   let remaining = buffer;
   const headerSeparator = Buffer.from("\r\n\r\n", "ascii");
@@ -194,7 +203,23 @@ function parseLspMessages(buffer: Buffer): { messages: unknown[]; remaining: Buf
       contentLength < 0 ||
       contentLength > MAX_LSP_MESSAGE_BYTES
     ) {
-      remaining = remaining.subarray(headerEnd + headerSeparator.length);
+      // Drain the declared body to maintain stream alignment. Without this,
+      // body bytes following a rejected oversized header accumulate in the
+      // session buffer indefinitely, leaving the memory-exhaustion path open.
+      const bodyStart = headerEnd + headerSeparator.length;
+      const totalFrameEnd = bodyStart + contentLength;
+      if (remaining.length >= totalFrameEnd) {
+        // Full oversized frame available — drain it entirely.
+        remaining = remaining.subarray(totalFrameEnd);
+      } else {
+        // Partial oversized frame whose body hasn't fully arrived yet.
+        // Signal the remaining body bytes to skip to the caller so it can
+        // drain them from subsequent stream chunks as they arrive.
+        if (oversizeDrainRemaining) {
+          oversizeDrainRemaining.value = totalFrameEnd - remaining.length;
+        }
+        remaining = Buffer.alloc(0);
+      }
       continue;
     }
     const bodyStart = headerEnd + headerSeparator.length;
@@ -237,11 +262,24 @@ function sendRequest(session: LspSession, method: string, params?: unknown): Pro
 }
 
 function handleIncomingData(session: LspSession, chunk: Buffer | string) {
-  session.buffer = Buffer.concat([
-    session.buffer,
-    typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk,
-  ]);
-  const { messages, remaining } = parseLspMessages(session.buffer);
+  let raw = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+
+  // Drain remaining bytes from a previously rejected oversized frame before
+  // appending to the parse buffer. This keeps the session buffer bounded
+  // when the oversized body arrives across multiple stream chunks.
+  if (session.oversizeDrainRemaining > 0) {
+    if (raw.length <= session.oversizeDrainRemaining) {
+      session.oversizeDrainRemaining -= raw.length;
+      return;
+    }
+    raw = raw.subarray(session.oversizeDrainRemaining);
+    session.oversizeDrainRemaining = 0;
+  }
+
+  session.buffer = Buffer.concat([session.buffer, raw]);
+  const oversizeDrain: { value: number } = { value: 0 };
+  const { messages, remaining } = parseLspMessages(session.buffer, oversizeDrain);
+  session.oversizeDrainRemaining = oversizeDrain.value;
   session.buffer = remaining.length === 0 ? Buffer.alloc(0) : Buffer.from(remaining);
 
   for (const msg of messages) {

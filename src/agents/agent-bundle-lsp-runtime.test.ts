@@ -274,4 +274,43 @@ describe("bundle LSP runtime", () => {
     await runtime.dispose();
     expect(killProcessTreeMock).not.toHaveBeenCalled();
   });
+
+  describe("oversized Content-Length handling", () => {
+    it("detects oversized Content-Length and discards partial frame buffer", async () => {
+      const { parseLspMessages } = await import("./agent-bundle-lsp-runtime.js");
+      // Content-Length just over the 10 MB limit — only the header with no
+      // body bytes. The parser must discard the buffer and set the drain
+      // counter for remaining body bytes.
+      const oversizeCl = 10 * 1024 * 1024 + 1;
+      const buffer = Buffer.from(`Content-Length: ${oversizeCl}\r\n\r\n`);
+      const oversizeDrain = { value: 0 };
+
+      const { remaining } = parseLspMessages(buffer, oversizeDrain);
+
+      expect(oversizeDrain.value).toBeGreaterThan(0);
+      expect(remaining.length).toBe(0);
+    });
+
+    it("drains a full oversized Content-Length frame and keeps parser aligned", async () => {
+      const { parseLspMessages } = await import("./agent-bundle-lsp-runtime.js");
+      // Full oversized frame (header + complete body) followed by a valid
+      // second frame. The parser must drain the entire oversized frame
+      // and still parse the subsequent valid message correctly.
+      const oversizeCl = 10 * 1024 * 1024 + 1;
+      const header = `Content-Length: ${oversizeCl}\r\n\r\n`;
+      const body = "x".repeat(oversizeCl);
+      const validMsgRaw = { jsonrpc: "2.0", id: 1, result: {} };
+      const validBody = JSON.stringify(validMsgRaw);
+      const validFrame = `Content-Length: ${Buffer.byteLength(validBody)}\r\n\r\n${validBody}`;
+      const buffer = Buffer.from(header + body + validFrame);
+      const oversizeDrain = { value: 0 };
+
+      const { messages, remaining } = parseLspMessages(buffer, oversizeDrain);
+
+      expect(oversizeDrain.value).toBe(0);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toEqual(validMsgRaw);
+      expect(remaining.length).toBe(0);
+    });
+  });
 });
