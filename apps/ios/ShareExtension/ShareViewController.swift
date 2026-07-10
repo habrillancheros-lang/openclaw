@@ -15,6 +15,7 @@ final class ShareViewController: UIViewController {
     private struct ExtractedShareContent {
         var payload: SharedContentPayload
         var attachments: [ShareAttachment]
+        var attachmentError: String?
     }
 
     private let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ShareExtension")
@@ -25,6 +26,7 @@ final class ShareViewController: UIViewController {
     private var didPrepareDraft = false
     private var isSending = false
     private var pendingAttachments: [ShareAttachment] = []
+    private var attachmentError: String?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -91,6 +93,7 @@ final class ShareViewController: UIViewController {
         let extracted = await self.extractSharedContent()
         let payload = extracted.payload
         self.pendingAttachments = extracted.attachments
+        self.attachmentError = extracted.attachmentError
         self.logger.info("share payload trace=\(traceId, privacy: .public)")
         self.logger.info(
             "share payload title=\(payload.title?.count ?? 0) text=\(payload.text?.count ?? 0)")
@@ -99,10 +102,13 @@ final class ShareViewController: UIViewController {
         let message = self.composeDraft(from: payload)
         await MainActor.run {
             self.draftTextView.text = message
-            self.sendButton.isEnabled = true
+            self.sendButton.isEnabled = extracted.attachmentError == nil
             self.draftTextView.becomeFirstResponder()
         }
-        if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let attachmentError = extracted.attachmentError {
+            ShareGatewayRelaySettings.saveLastEvent("Share blocked: \(attachmentError)")
+            self.showStatus(attachmentError)
+        } else if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ShareGatewayRelaySettings.saveLastEvent("Share ready: waiting for message input.")
             self.showStatus(NSLocalizedString(
                 "Add a message, then tap Send.",
@@ -125,6 +131,10 @@ final class ShareViewController: UIViewController {
     }
 
     private func sendCurrentDraft() async {
+        if let attachmentError = self.attachmentError {
+            self.showStatus(attachmentError)
+            return
+        }
         let message = await MainActor.run { self.draftTextView.text ?? "" }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -384,7 +394,8 @@ final class ShareViewController: UIViewController {
         guard let items = self.extensionContext?.inputItems as? [NSExtensionItem] else {
             return ExtractedShareContent(
                 payload: SharedContentPayload(title: nil, url: nil, text: nil),
-                attachments: [])
+                attachments: [],
+                attachmentError: nil)
         }
 
         var title: String?
@@ -395,6 +406,7 @@ final class ShareViewController: UIViewController {
         var fileCount = 0
         var unknownCount = 0
         var attachments: [ShareAttachment] = []
+        var attachmentError: String?
         let maxImageAttachments = 3
 
         for item in items {
@@ -413,10 +425,14 @@ final class ShareViewController: UIViewController {
 
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                     imageCount += 1
-                    if attachments.count < maxImageAttachments,
-                       let attachment = await self.loadImageAttachment(from: provider, index: attachments.count)
-                    {
-                        attachments.append(attachment)
+                    if attachments.count < maxImageAttachments, attachmentError == nil {
+                        do {
+                            attachments.append(try await self.loadImageAttachment(
+                                from: provider,
+                                index: attachments.count))
+                        } catch {
+                            attachmentError = error.localizedDescription
+                        }
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
                     videoCount += 1
@@ -435,21 +451,19 @@ final class ShareViewController: UIViewController {
 
         return ExtractedShareContent(
             payload: SharedContentPayload(title: title, url: sharedURL, text: sharedText),
-            attachments: attachments)
+            attachments: attachments,
+            attachmentError: attachmentError)
     }
 
-    private func loadImageAttachment(from provider: NSItemProvider, index: Int) async -> ShareAttachment? {
+    private func loadImageAttachment(from provider: NSItemProvider, index: Int) async throws -> ShareAttachment {
         let imageUTI = self.preferredImageTypeIdentifier(from: provider) ?? UTType.image.identifier
         guard let rawData = await self.loadDataValue(from: provider, typeIdentifier: imageUTI) else {
-            return nil
+            throw ShareImageProcessor.ProcessError.invalidImage
         }
 
-        let maxBytes = 5_000_000
-        guard let image = UIImage(data: rawData),
-              let data = self.normalizedJPEGData(from: image, maxBytes: maxBytes)
-        else {
-            return nil
-        }
+        let data = try await Task.detached(priority: .userInitiated) {
+            try ShareImageProcessor.processForUpload(data: rawData)
+        }.value
 
         return ShareAttachment(
             type: "image",
@@ -465,19 +479,6 @@ final class ShareViewController: UIViewController {
                 return identifier
             }
         }
-        return nil
-    }
-
-    private func normalizedJPEGData(from image: UIImage, maxBytes: Int) -> Data? {
-        var quality: CGFloat = 0.9
-        while quality >= 0.4 {
-            if let data = image.jpegData(compressionQuality: quality), data.count <= maxBytes {
-                return data
-            }
-            quality -= 0.1
-        }
-        guard let fallback = image.jpegData(compressionQuality: 0.35) else { return nil }
-        if fallback.count <= maxBytes { return fallback }
         return nil
     }
 
