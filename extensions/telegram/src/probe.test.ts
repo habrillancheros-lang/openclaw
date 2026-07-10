@@ -1,6 +1,6 @@
 // Telegram tests cover probe plugin behavior.
 import { withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { probeTelegram, resetTelegramProbeFetcherCacheForTests } from "./probe.js";
 
 const resolveTelegramTransport = vi.hoisted(() => vi.fn());
@@ -415,5 +415,68 @@ describe("probeTelegram retry logic", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("probeTelegram transport cache eviction", () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    resetTelegramProbeFetcherCacheForTests();
+  });
+
+  afterEach(() => {
+    resetTelegramProbeFetcherCacheForTests();
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+    if (originalFetch) {
+      global.fetch = originalFetch;
+    } else {
+      delete (globalThis as { fetch?: typeof fetch }).fetch;
+    }
+  });
+
+  it("does not leak unhandled rejections when evicted transport close rejects", async () => {
+    process.env.VITEST = "";
+    process.env.NODE_ENV = "production";
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        ok: true,
+        result: { id: 1, is_bot: true, first_name: "Bot", username: "bot" },
+      }),
+    });
+    global.fetch = withFetchPreconnect(fetchMock);
+
+    resolveTelegramTransport.mockReset();
+    makeProxyFetch.mockReset();
+    makeProxyFetch.mockImplementation(() => fetchMock as unknown as typeof fetch);
+
+    const rejectedClose = vi.fn().mockRejectedValue(new Error("close failed"));
+    const closingTransports: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+    resolveTelegramTransport.mockImplementation(() => {
+      const transport = { fetch: fetchMock, close: vi.fn() };
+      closingTransports.push(transport);
+      return transport;
+    });
+
+    // Re-import probe.ts after changing env so shouldUseProbeTransportCache sees cache-enabled env.
+    const { probeTelegram: probeTelegramFresh } = await import("./probe.js");
+
+    // Create the first transport that will later be evicted.
+    await probeTelegramFresh("token-0", 5000);
+    expect(closingTransports.length).toBeGreaterThan(0);
+
+    // Replace the oldest transport's close with a rejecting one so eviction
+    // triggers the original bug (unhandled rejection).
+    closingTransports[0].close = rejectedClose;
+
+    // Fill the cache beyond its limit so the oldest entry is evicted.
+    for (let i = 1; i < 66; i++) {
+      await probeTelegramFresh(`token-${i}`, 5000);
+    }
+
+    expect(rejectedClose).toHaveBeenCalled();
   });
 });

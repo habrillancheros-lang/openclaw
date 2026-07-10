@@ -1,6 +1,8 @@
-// iMessage tests cover the RPC client child-process stream error handling.
+// iMessage tests cover the RPC client lifecycle and child-process stream error handling.
+import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IMessageRpcClient } from "./client.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
 
@@ -18,7 +20,7 @@ type MockChild = EventEmitter & {
   stderr: EventEmitter;
   stdin: EventEmitter & {
     write: (line: string, cb?: (err?: Error | null) => void) => boolean;
-    end: () => void;
+    end: ReturnType<typeof vi.fn>;
   };
   killed: boolean;
   kill: ReturnType<typeof vi.fn>;
@@ -35,7 +37,7 @@ function createMockChild(): MockChild {
     cb?.(null);
     return true;
   };
-  stdin.end = () => {};
+  stdin.end = vi.fn();
   child.stdin = stdin;
   child.killed = false;
   child.kill = vi.fn(() => {
@@ -44,6 +46,67 @@ function createMockChild(): MockChild {
   });
   return child;
 }
+
+describe("IMessageRpcClient.stop", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function startClientWithMockChild() {
+    const child = createMockChild();
+    spawnMock.mockReturnValue(
+      child as unknown as childProcess.ChildProcessWithoutNullStreams,
+    );
+    const client = new IMessageRpcClient();
+    // Bypass the test-env guard so we can exercise the lifecycle with a mock child.
+    const originalVitest = process.env.VITEST;
+    const originalNodeEnv = process.env.NODE_ENV;
+    process.env.VITEST = "";
+    process.env.NODE_ENV = "production";
+    try {
+      await client.start();
+    } finally {
+      process.env.VITEST = originalVitest;
+      process.env.NODE_ENV = originalNodeEnv;
+    }
+    return { client, child };
+  }
+
+  it("clears the SIGTERM fallback timer when the child has already exited", async () => {
+    const { client, child } = await startClientWithMockChild();
+    const stopPromise = client.stop();
+
+    // Simulate the child exiting immediately.
+    child.emit("close", 0, null);
+
+    await stopPromise;
+
+    expect(child.stdin.end).toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+
+    // The 500ms fallback timer must be cleared as soon as stop settles, not
+    // left running until it fires.
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Advance time to confirm no timer fires after settlement.
+    vi.advanceTimersByTime(600);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("sends SIGTERM when the child has not exited within 500ms", async () => {
+    const { client, child } = await startClientWithMockChild();
+    const stopPromise = client.stop();
+    vi.advanceTimersByTime(500);
+    await stopPromise;
+
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+});
 
 describe("IMessageRpcClient child stream error handling", () => {
   let child: MockChild;
@@ -65,8 +128,8 @@ describe("IMessageRpcClient child stream error handling", () => {
   it.each(["stdout", "stderr", "stdin"] as const)(
     "catches a %s stream error and rejects in-flight requests instead of crashing",
     async (streamName) => {
-      const { IMessageRpcClient } = await import("./client.js");
-      const client = new IMessageRpcClient({ cliPath: "imsg" });
+      const { IMessageRpcClient: Client } = await import("./client.js");
+      const client = new Client({ cliPath: "imsg" });
       await client.start();
 
       const pending = client.request("ping", {}, { timeoutMs: 0 });
@@ -87,14 +150,14 @@ describe("IMessageRpcClient child stream error handling", () => {
   );
 
   it("settles the client after a real child stdout stream failure", async () => {
-    const childProcess =
+    const childProcessMod =
       await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    const realChild = childProcess.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    const realChild = childProcessMod.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     spawnMock.mockReturnValueOnce(realChild);
-    const { IMessageRpcClient } = await import("./client.js");
-    const client = new IMessageRpcClient({ cliPath: "imsg" });
+    const { IMessageRpcClient: Client } = await import("./client.js");
+    const client = new Client({ cliPath: "imsg" });
     await client.start();
 
     try {

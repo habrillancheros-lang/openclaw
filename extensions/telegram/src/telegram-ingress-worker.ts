@@ -107,6 +107,8 @@ export const createTelegramIngressWorker: TelegramIngressWorkerFactory = (option
     }
   });
 
+  let stopped = false;
+
   return {
     onMessage(listener) {
       listeners.add(listener);
@@ -124,11 +126,19 @@ export const createTelegramIngressWorker: TelegramIngressWorkerFactory = (option
       }
     },
     async stop() {
-      Reflect.apply(Reflect.get(worker, "postMessage") as (value: unknown) => void, worker, [
-        { type: "stop" } satisfies TelegramIngressWorkerCommand,
-      ]);
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      try {
+        Reflect.apply(Reflect.get(worker, "postMessage") as (value: unknown) => void, worker, [
+          { type: "stop" } satisfies TelegramIngressWorkerCommand,
+        ]);
+      } catch {
+        // Worker may already be terminated.
+      }
       const timeout = setTimeout(() => {
-        void worker.terminate();
+        worker.terminate().catch(() => undefined);
       }, 15_000);
       timeout.unref?.();
       try {

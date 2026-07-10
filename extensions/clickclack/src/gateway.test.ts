@@ -292,4 +292,32 @@ describe("ClickClack gateway", () => {
       running: false,
     });
   });
+
+  it("exits immediately when aborted during reconnect backoff", async () => {
+    const socket = new FakeSocket();
+    mocks.client.websocket.mockReturnValue(socket);
+    const abort = new AbortController();
+    const ctx = createGatewayContext(abort.signal);
+    const clickclack = ctx.cfg.channels?.clickclack;
+    if (!clickclack) {
+      throw new Error("ClickClack channel config missing");
+    }
+    clickclack.reconnectMs = 60_000;
+
+    const startTime = Date.now();
+    const run = startClickClackGatewayAccount(ctx);
+
+    await vi.waitFor(() => expect(mocks.client.websocket).toHaveBeenCalledTimes(1));
+
+    // Force the websocket cycle to end and enter the reconnect delay.
+    socket.emit("error", new Error("gateway dropped"));
+
+    // Abort while the reconnect backoff is pending; the monitor should exit
+    // promptly instead of waiting the full 60s.
+    abort.abort();
+    await run;
+
+    expect(Date.now() - startTime).toBeLessThan(5_000);
+    expect(mocks.client.websocket).toHaveBeenCalledTimes(1);
+  });
 });

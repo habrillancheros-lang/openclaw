@@ -981,19 +981,32 @@ export async function startTelegramWebhook(opts: {
       clearInterval(drainTimer);
     }
     server.close();
-    await bot.stop();
-    // The webhook owns this transport because it resolved and injected it into
-    // createTelegramBot; close once so abort/startup-failure paths cannot leak sockets.
-    await closeTransportOnce();
-    status.noteWebhookStop();
-    if (diagnosticsEnabled) {
-      stopDiagnosticHeartbeat();
+    try {
+      await bot.stop();
+    } finally {
+      // The webhook owns this transport because it resolved and injected it into
+      // createTelegramBot; close once so abort/startup-failure paths cannot leak sockets.
+      await closeTransportOnce();
+      status.noteWebhookStop();
+      if (diagnosticsEnabled) {
+        stopDiagnosticHeartbeat();
+      }
     }
   };
   if (opts.abortSignal?.aborted) {
-    void shutdown();
+    shutdown().catch((err: unknown) => {
+      runtime.error?.(`webhook shutdown failed: ${formatErrorMessage(err)}`);
+    });
   } else if (opts.abortSignal) {
-    opts.abortSignal.addEventListener("abort", () => void shutdown(), { once: true });
+    opts.abortSignal.addEventListener(
+      "abort",
+      () => {
+        shutdown().catch((err: unknown) => {
+          runtime.error?.(`webhook shutdown failed: ${formatErrorMessage(err)}`);
+        });
+      },
+      { once: true },
+    );
   }
 
   const advertiseWebhook = async (): Promise<void> => {

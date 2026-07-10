@@ -575,6 +575,33 @@ describe("startTelegramWebhook", () => {
     );
   });
 
+  it("does not leak unhandled rejections when shutdown throws", async () => {
+    const runtimeError = vi.fn();
+    stopSpy.mockRejectedValueOnce(new Error("bot stop failed"));
+
+    const abort = new AbortController();
+    const started = await startTelegramWebhook({
+      token: TELEGRAM_TOKEN,
+      port: 0,
+      abortSignal: abort.signal,
+      spoolDir: requireWebhookSpoolDir(),
+      secret: TELEGRAM_SECRET,
+      path: TELEGRAM_WEBHOOK_PATH,
+      runtime: { log: vi.fn(), error: runtimeError, exit: vi.fn() },
+    });
+
+    // Aborting triggers shutdown; the rejection must be caught internally and
+    // logged via runtime.error rather than becoming an unhandled rejection.
+    abort.abort();
+    await sleep(50);
+
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(runtimeError).toHaveBeenCalled();
+    expectMockMessageContains(runtimeError, "webhook shutdown failed");
+
+    await started.stop();
+  });
+
   it("keeps local listener alive and retries when setWebhook has a recoverable startup failure", async () => {
     const runtimeLog = vi.fn();
     const runtimeError = vi.fn();
