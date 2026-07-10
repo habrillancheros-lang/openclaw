@@ -1544,7 +1544,8 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
     }
     try {
       await nativeProgressStreamStartPromise;
-    } catch {
+    } catch (err) {
+      logVerbose(`slack-stream: native progress stream start failed: ${formatSlackError(err)}`);
       streamFailed = true;
       return false;
     }
