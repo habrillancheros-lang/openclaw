@@ -413,6 +413,7 @@ describe("reply run registry", () => {
     expect(operation.abortSignal.aborted).toBe(false);
     expect(operation.abortByUser()).toBe(false);
     expect(operation.abortForRestart()).toBe(false);
+    expect(operation.abortForStuckRecovery()).toBe(false);
     expect(operation.result).toMatchObject({ kind: "failed", code: "run_failed" });
     expect(operation.phase).toBe("failed");
     expect(cancel).not.toHaveBeenCalled();
@@ -550,6 +551,41 @@ describe("reply run registry", () => {
       if (next.status === "owned") {
         next.operation.complete();
       }
+    } finally {
+      await vi.runOnlyPendingTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
+  it("force-releases a running stuck-recovery abort when the owner never returns", async () => {
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const operation = createReplyOperation({
+        sessionKey: "agent:main:hung-stuck-recovery",
+        sessionId: "session-hung-stuck-recovery",
+        resetTriggered: false,
+      });
+      operation.attachBackend({
+        kind: "embedded",
+        cancel,
+        isStreaming: () => true,
+      });
+      operation.setPhase("running");
+
+      expect(operation.abortForStuckRecovery()).toBe(true);
+      expect(operation.result).toEqual({
+        kind: "aborted",
+        code: "aborted_for_stuck_recovery",
+      });
+      expect(cancel).toHaveBeenCalledWith("stuck_recovery");
+
+      await vi.advanceTimersByTimeAsync(REPLY_RUN_TERMINAL_SETTLE_TIMEOUT_MS - 1);
+      expect(replyRunRegistry.get("agent:main:hung-stuck-recovery")).toBe(operation);
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(replyRunRegistry.get("agent:main:hung-stuck-recovery")).toBeUndefined();
     } finally {
       await vi.runOnlyPendingTimersAsync();
       vi.useRealTimers();
@@ -746,6 +782,30 @@ describe("reply run registry", () => {
 
     operation.complete();
     expect(replyRunRegistry.isActive("agent:main:restart-finalizing")).toBe(false);
+  });
+
+  it("rejects stuck recovery aborts while the attached backend is finalizing", () => {
+    const cancel = vi.fn();
+    const operation = createReplyOperation({
+      sessionKey: "agent:main:stuck-recovery-finalizing",
+      sessionId: "session-stuck-recovery-finalizing",
+      resetTriggered: false,
+    });
+    operation.attachBackend({
+      kind: "embedded",
+      cancel,
+      isStreaming: () => false,
+      isAbortable: () => false,
+    });
+    operation.setPhase("running");
+
+    expect(operation.abortForStuckRecovery()).toBe(false);
+    expect(replyRunRegistry.isActive("agent:main:stuck-recovery-finalizing")).toBe(true);
+    expect(operation.result).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+
+    operation.complete();
+    expect(replyRunRegistry.isActive("agent:main:stuck-recovery-finalizing")).toBe(false);
   });
 
   it("keeps abort frozen after the backend detaches for reply delivery", () => {
