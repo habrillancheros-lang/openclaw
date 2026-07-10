@@ -166,13 +166,12 @@ async function submitGeminiBatch(params: {
       if (batchRes.ok) {
         return readProviderJsonResponse<GeminiBatchStatus>(batchRes, "gemini.batch-create");
       }
-      const text = await batchRes.text();
       if (batchRes.status === 404) {
         throw new Error(
           "gemini batch create failed: 404 (asyncBatchEmbedContent not available for this model/baseUrl). Disable remote.batch.enabled or switch providers.",
         );
       }
-      throw new Error(`gemini batch create failed: ${batchRes.status} ${text}`);
+      throw await createProviderHttpError(batchRes, "gemini.batch-create");
     },
   });
 }
