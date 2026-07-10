@@ -3,7 +3,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { getRecentSessionContent, sanitizeSessionMemoryTranscriptText } from "./transcript.js";
+import {
+  getRecentSessionContent,
+  sanitizeSessionMemoryTranscriptText,
+  SESSION_TRANSCRIPT_MAX_BYTES,
+} from "./transcript.js";
 
 const tempRoots: string[] = [];
 
@@ -79,5 +83,32 @@ describe("session-memory transcript extraction", () => {
     await expect(getRecentSessionContent(transcriptPath)).resolves.toBe(
       "assistant: Answer [REMOVED_SPECIAL_TOKEN]",
     );
+  });
+
+  it("preserves recent messages from the tail of an oversized transcript", async () => {
+    // One huge message pushes the file over the 16 MiB cap; the small messages
+    // after it must still be reachable via a bounded tail read.
+    const huge = message("user", "x".repeat(17 * 1024 * 1024));
+    const recent = [
+      message("user", "recent user message"),
+      message("assistant", "recent assistant message"),
+    ].join("\n");
+    const transcriptPath = await writeTranscript(`${huge}\n${recent}\n`);
+
+    const memoryContent = await getRecentSessionContent(transcriptPath);
+
+    expect(memoryContent).toContain("user: recent user message");
+    expect(memoryContent).toContain("assistant: recent assistant message");
+    expect(memoryContent).not.toContain("x".repeat(100));
+    expect(memoryContent?.length).toBeLessThan(SESSION_TRANSCRIPT_MAX_BYTES);
+  });
+
+  it("returns null when a single line exceeds the byte cap", async () => {
+    // A lone oversized JSONL row must not be materialized. The bounded tail
+    // read drops it when no newline appears inside the cap window.
+    const huge = message("user", "x".repeat(17 * 1024 * 1024));
+    const transcriptPath = await writeTranscript(`${huge}\n`);
+
+    await expect(getRecentSessionContent(transcriptPath)).resolves.toBeNull();
   });
 });

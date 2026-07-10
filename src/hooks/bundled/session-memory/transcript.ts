@@ -1,9 +1,15 @@
 // Session memory transcript helpers persist compact session transcript excerpts.
+import { constants as fsConstants, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { streamSessionTranscriptLinesReverse } from "../../../config/sessions/transcript-stream.js";
 import { sanitizeModelSpecialTokens } from "../../../security/external-content.js";
 import { hasInterSessionUserProvenance } from "../../../sessions/input-provenance.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../shared/transcript-only-openclaw-assistant.js";
+
+// Session transcripts are JSONL files; a generous cap prevents a runaway file
+// from OOMing the memory-extraction path while covering normal session sizes.
+export const SESSION_TRANSCRIPT_MAX_BYTES = 16 * 1024 * 1024;
 
 const SESSION_MEMORY_TOOL_DIRECTIVE_PREFIX = String.raw`(?:(?:\|DSML\|)|(?:\uFF5CDSML\uFF5C))?`;
 const SESSION_MEMORY_TOOL_DIRECTIVE_KIND = String.raw`(?:tool_calls?|function_calls?|tool_use_error)`;
@@ -56,12 +62,74 @@ function extractTextMessageContent(content: unknown): string | undefined {
   return undefined;
 }
 
+async function readBoundedTranscriptContent(sessionFilePath: string): Promise<string | null> {
+  let stat: Stats;
+  try {
+    stat = await fs.stat(sessionFilePath);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile() || stat.size <= 0) {
+    return null;
+  }
+
+  // For files that fit under the cap, stream newest-first so we can stop early
+  // once we have retained enough trailing context.
+  if (stat.size <= SESSION_TRANSCRIPT_MAX_BYTES) {
+    const lines: string[] = [];
+    let bytesRead = 0;
+    for await (const line of streamSessionTranscriptLinesReverse(sessionFilePath)) {
+      const lineBytes = Buffer.byteLength(line, "utf-8") + 1;
+      if (bytesRead + lineBytes > SESSION_TRANSCRIPT_MAX_BYTES) {
+        break;
+      }
+      lines.push(line);
+      bytesRead += lineBytes;
+    }
+    if (lines.length === 0) {
+      return null;
+    }
+    return lines.toReversed().join("\n");
+  }
+
+  // For oversized files, read only the trailing cap bytes. This avoids
+  // materializing a single over-cap JSONL row: if the last newline falls
+  // outside the tail window, the final line is itself larger than the cap and
+  // we drop it instead of buffering the whole record.
+  const start = stat.size - SESSION_TRANSCRIPT_MAX_BYTES;
+  const flags =
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" && process.platform !== "win32"
+      ? fsConstants.O_NOFOLLOW
+      : 0);
+  const fd = await fs.open(sessionFilePath, flags);
+  try {
+    const tailBuffer = Buffer.alloc(SESSION_TRANSCRIPT_MAX_BYTES);
+    const { bytesRead } = await fd.read(tailBuffer, 0, SESSION_TRANSCRIPT_MAX_BYTES, start);
+    const tail = tailBuffer.toString("utf-8", 0, bytesRead);
+    const firstNewline = tail.indexOf("\n");
+    if (firstNewline === -1) {
+      return null;
+    }
+    const content = tail.slice(firstNewline + 1).trim();
+    if (!content) {
+      return null;
+    }
+    return content;
+  } finally {
+    await fd.close();
+  }
+}
+
 export async function getRecentSessionContent(
   sessionFilePath: string,
   messageCount = 15,
 ): Promise<string | null> {
   try {
-    const content = await fs.readFile(sessionFilePath, "utf-8");
+    const content = await readBoundedTranscriptContent(sessionFilePath);
+    if (content === null) {
+      return null;
+    }
     const lines = content.trim().split("\n");
 
     const allMessages: string[] = [];
