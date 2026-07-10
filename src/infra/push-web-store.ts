@@ -1,3 +1,4 @@
+import fs from "node:fs";
 // SQLite row mapping for the web push subscription and VAPID key stores.
 // The domain module (push-web.ts) mutates subscription state under an
 // async lock; persistence replaces table contents in one transaction.
@@ -6,7 +7,6 @@
 // Legacy JSON files (push/web-push-subscriptions.json, push/vapid-keys.json)
 // are imported once on first read and archived with a .migrated suffix.
 import path from "node:path";
-import fs from "node:fs";
 import { resolveStateDir } from "../config/paths.js";
 import type {
   DB as OpenClawStateKyselyDatabase,
@@ -53,17 +53,32 @@ function legacyVapidKeysPath(stateDir: string): string {
 }
 
 function archiveLegacyFileSync(filePath: string): void {
+  // Rename to .migrated. If rename fails (e.g. cross-device, permissions),
+  // fall back to copy-then-unlink. If both fail, the file stays in place
+  // and the write-once sentinel file prevents re-import on next load.
   try {
     fs.renameSync(filePath, `${filePath}.migrated`);
+    return;
+  } catch (renameErr: unknown) {
+    if ((renameErr as NodeJS.ErrnoException).code === "EXDEV") {
+      try {
+        fs.copyFileSync(filePath, `${filePath}.migrated`);
+        fs.unlinkSync(filePath);
+        return;
+      } catch {
+        // Both rename and copy failed — fall through to sentinel.
+      }
+    }
+  }
+  // Write a sentinel file so the next load skips the legacy file.
+  try {
+    fs.writeFileSync(`${filePath}.import-failed`, "1");
   } catch {
-    // Best-effort—file may already be gone or not writable.
+    // Best-effort; worst case the import runs again and archives again.
   }
 }
 
-function toSubscriptionRow(
-  endpointHash: string,
-  sub: WebPushSubscription,
-): WebPushSubscriptions {
+function toSubscriptionRow(endpointHash: string, sub: WebPushSubscription): WebPushSubscriptions {
   return {
     endpoint_hash: endpointHash,
     subscription_id: sub.subscriptionId,
@@ -116,6 +131,18 @@ function tryReadJson(filePath: string): unknown {
 function migrateLegacyWebPushSubscriptions(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();
   const legacyPath = legacyWebPushStatePath(stateDir);
+  const sentinelPath = `${legacyPath}.import-failed`;
+
+  // If a sentinel file from a previous failed archive exists, the legacy
+  // file has already been imported. Skip to avoid double-import.
+  try {
+    if (fs.existsSync(sentinelPath)) {
+      return;
+    }
+  } catch {
+    // Best-effort existence check.
+  }
+
   const legacy = tryReadJson(legacyPath) as
     | { subscriptionsByEndpointHash: Record<string, WebPushSubscription> }
     | undefined;
@@ -132,10 +159,7 @@ function migrateLegacyWebPushSubscriptions(baseDir?: string): void {
     for (const [hash, sub] of entries) {
       const existing = executeSqliteQuerySync(
         db,
-        kysely
-          .selectFrom("web_push_subscriptions")
-          .selectAll()
-          .where("endpoint_hash", "=", hash),
+        kysely.selectFrom("web_push_subscriptions").selectAll().where("endpoint_hash", "=", hash),
       ).rows;
       if (existing.length === 0) {
         executeSqliteQuerySync(
@@ -152,6 +176,16 @@ function migrateLegacyWebPushSubscriptions(baseDir?: string): void {
 function migrateLegacyVapidKeys(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();
   const legacyPath = legacyVapidKeysPath(stateDir);
+  const sentinelPath = `${legacyPath}.import-failed`;
+
+  try {
+    if (fs.existsSync(sentinelPath)) {
+      return;
+    }
+  } catch {
+    // Best-effort existence check.
+  }
+
   const legacy = tryReadJson(legacyPath) as VapidKeyPair | undefined;
   if (!legacy?.publicKey || !legacy?.privateKey) {
     return;
@@ -196,15 +230,12 @@ export function loadWebPushSubscriptionState(baseDir?: string): WebPushStoreStat
   return { subscriptionsByEndpointHash };
 }
 
-export function persistWebPushSubscriptionState(
-  state: WebPushStoreState,
-  baseDir?: string,
-): void {
+export function persistWebPushSubscriptionState(state: WebPushStoreState, baseDir?: string): void {
   runOpenClawStateWriteTransaction(({ db }) => {
     const kysely = getNodeSqliteKysely<OpenClawStateKyselyDatabase>(db);
     executeSqliteQuerySync(db, kysely.deleteFrom("web_push_subscriptions"));
-    const rows = Object.entries(state.subscriptionsByEndpointHash).map(
-      ([hash, sub]) => toSubscriptionRow(hash, sub),
+    const rows = Object.entries(state.subscriptionsByEndpointHash).map(([hash, sub]) =>
+      toSubscriptionRow(hash, sub),
     );
     if (rows.length > 0) {
       executeSqliteQuerySync(db, kysely.insertInto("web_push_subscriptions").values(rows));
