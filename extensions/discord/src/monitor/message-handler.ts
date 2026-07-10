@@ -154,14 +154,14 @@ export function createDiscordMessageHandler(
     cfg: params.cfg,
     channel: "discord",
     buildKey: (entry) => {
-      const message = entry.data.message;
-      const authorId = entry.data.author?.id;
+      const message = entry.data?.message;
+      const authorId = entry.data?.author?.id;
       if (!message || !authorId) {
         return null;
       }
       const channelId = resolveDiscordMessageChannelId({
         message,
-        eventChannelId: entry.data.channel_id,
+        eventChannelId: entry.data?.channel_id,
       });
       if (!channelId) {
         return null;
@@ -169,7 +169,7 @@ export function createDiscordMessageHandler(
       return `discord:${params.accountId}:${channelId}:${authorId}`;
     },
     shouldDebounce: (entry) => {
-      const message = entry.data.message;
+      const message = entry.data?.message;
       if (!message) {
         return false;
       }
@@ -226,11 +226,15 @@ export function createDiscordMessageHandler(
           return;
         }
         const combinedBaseText = entries
-          .map((entry) =>
-            resolveDiscordMessageText(entry.data.message, { includeForwarded: false }),
-          )
+          .map((entry) => {
+            const msg = entry.data?.message;
+            return msg ? resolveDiscordMessageText(msg, { includeForwarded: false }) : null;
+          })
           .filter(Boolean)
           .join("\n");
+        if (!last.data?.message) {
+          return;
+        }
         const syntheticMessage = Object.create(Object.getPrototypeOf(last.data.message), {
           ...Object.getOwnPropertyDescriptors(last.data.message),
           content: { value: combinedBaseText, enumerable: true, configurable: true },
@@ -309,6 +313,13 @@ export function createDiscordMessageHandler(
   const handler: DiscordMessageHandlerWithLifecycle = async (data, client, options) => {
     try {
       if (options?.abortSignal?.aborted) {
+        return;
+      }
+      // Malformed MESSAGE_CREATE guard: skip dispatches missing essential message data.
+      // The gateway mapper always produces message data for MESSAGE_CREATE events, so
+      // a missing message.id means the raw dispatch was malformed. Without this guard,
+      // malformed entries would still reach the debouncer and crash shouldDebounce.
+      if (!data.message?.id) {
         return;
       }
       // Filter bot-own messages before they enter the debounce queue.
