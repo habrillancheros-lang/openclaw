@@ -395,6 +395,77 @@ describe("ManagedWorktreeService", () => {
     expect(getRegistryWorktree(env, inactive.id)?.removedAt).toBeDefined();
   });
 
+  it("does not force-remove a session worktree that becomes active during idle removal", async () => {
+    const created = await service.create({
+      repoRoot: repo,
+      name: "resumed-session",
+      ownerKind: "session",
+      ownerId: "agent:main:resumed",
+    });
+    now += IDLE_GC_MS + 1;
+    let checks = 0;
+    const isOwnerActive = vi.fn((_ownerKind: string, _ownerId: string) => {
+      checks += 1;
+      return checks > 1;
+    });
+
+    const result = await service.gc({ isOwnerActive });
+
+    expect(result.removed).toEqual([]);
+    expect(isOwnerActive).toHaveBeenCalledTimes(2);
+    expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
+    expect(await fs.stat(created.path)).toBeTruthy();
+  });
+
+  it("waits for a session worktree lease before removing it", async () => {
+    const created = await service.create({
+      repoRoot: repo,
+      name: "leased-session",
+      ownerKind: "session",
+      ownerId: "agent:main:leased",
+    });
+    let removal: Promise<Awaited<ReturnType<typeof service.remove>>> | undefined;
+
+    const childPath = path.join(created.path, "nested");
+    await fs.mkdir(childPath);
+    const release = await service.acquireLeaseByPath(childPath);
+    expect(release).toBeDefined();
+    try {
+      removal = service.remove({ id: created.id, reason: "idle-gc" });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
+      expect(await fs.stat(created.path)).toBeTruthy();
+    } finally {
+      await release?.();
+    }
+
+    expect((await removal)?.removed).toBe(true);
+    await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("blocks another service from removing a leased session worktree", async () => {
+    const created = await service.create({
+      repoRoot: repo,
+      name: "cross-process-session",
+      ownerKind: "session",
+      ownerId: "agent:main:cross-process",
+    });
+    const otherService = new ManagedWorktreeService({ env, now: () => now });
+    const release = await service.acquireLeaseByPath(created.path);
+    expect(release).toBeDefined();
+
+    await expect(otherService.remove({ id: created.id, reason: "manual-delete" })).rejects.toThrow(
+      `worktree is locked by live OpenClaw pid ${process.pid}`,
+    );
+
+    await release?.();
+    expect((await otherService.remove({ id: created.id, reason: "manual-delete" })).removed).toBe(
+      true,
+    );
+  });
+
   it("protects foreign locks during idle garbage collection", async () => {
     const created = await service.create({
       repoRoot: repo,
