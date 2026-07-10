@@ -242,7 +242,12 @@ export async function runDoctorConfigPreflight(
       }
     }
     if (stateMigrations && stateMigrationsAllowed) {
-      const { autoMigrateLegacyStateDir } = stateMigrations;
+      const { autoMigrateLegacyStateDir, repairNestedOpenClawHomeStateDir } = stateMigrations;
+      if (options.recoverCorruptTargetStore === true) {
+        noteStartupStateMigrationResult(
+          await repairNestedOpenClawHomeStateDir({ env: process.env }),
+        );
+      }
       const stateDirResult = await autoMigrateLegacyStateDir({ env: process.env });
       noteStartupStateMigrationResult(stateDirResult);
     }
