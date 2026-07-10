@@ -1,4 +1,4 @@
-// Workboard type declarations define plugin contracts.
+// Workboard contract declarations define the plugin's shared data model.
 export const WORKBOARD_STATUSES = [
   "triage",
   "backlog",
