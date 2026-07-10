@@ -46,6 +46,21 @@ vi.mock("../../commands/status.js", () => ({
   getStatusSummary: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
+const { buildRuntimeConfigHealthMock } = vi.hoisted(() => ({
+  buildRuntimeConfigHealthMock: vi.fn<
+    (opts?: {
+      includeFingerprints?: boolean;
+    }) => Promise<import("../../commands/health.types.js").RuntimeConfigHealthSummary | undefined>
+  >(async () => undefined),
+}));
+
+// Only the drift recompute is stubbed; everything else in commands/health.js
+// stays real so cache-merge tests keep exercising the production merge logic.
+vi.mock("../../commands/health.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/health.js")>()),
+  buildRuntimeConfigHealth: buildRuntimeConfigHealthMock,
+}));
+
 function countMatching<T>(items: readonly T[], predicate: (item: T) => boolean): number {
   let count = 0;
   for (const item of items) {
@@ -4608,6 +4623,7 @@ describe("gateway healthHandlers.health cache freshness", () => {
     registerLegacyContextEngine();
     clearContextEnginesForOwner(contextEngineTestOwner);
     clearContextEngineRuntimeQuarantine();
+    buildRuntimeConfigHealthMock.mockClear();
   });
 
   afterEach(() => {
@@ -5120,6 +5136,146 @@ describe("gateway healthHandlers.health cache freshness", () => {
       includeSensitive: false,
     });
     expect(respond).toHaveBeenCalledWith(true, fresh, undefined);
+  });
+
+  it("recomputes runtime-config drift on cache hits so read-scoped callers see fresh drift", async () => {
+    // Regression for the ClawSweeper P1 finding on #89526: `openclaw health`
+    // connects least-privilege at `operator.read`, so its responses come from
+    // the non-sensitive cache. The cached snapshot may predate disk-config
+    // drift; the merge path must recompute the drift summary (like delivery
+    // queues) instead of echoing a stale "ok" for up to a refresh interval.
+    const cached = {
+      ok: true,
+      ts: Date.now(),
+      durationMs: 1,
+      channels: {},
+      channelOrder: [],
+      channelLabels: {},
+      heartbeatSeconds: 0,
+      defaultAgentId: "main",
+      agents: [],
+      sessions: { path: "/tmp/sessions.json", count: 0, recent: [] },
+      runtimeConfig: { state: "ok" as const },
+    };
+    buildRuntimeConfigHealthMock.mockResolvedValueOnce({
+      state: "drift",
+      driftPaths: ["gateway.auth"],
+      liveDefaultModel: "openai/gpt-5.5",
+      diskDefaultModel: "openai/gpt-5.5",
+      message:
+        "Live gateway runtime config differs from disk for model/provider/auth paths; restart is required or pending.",
+    });
+    const respond = vi.fn();
+    const refreshHealthSnapshot = vi.fn().mockResolvedValue(cached);
+
+    await healthHandlers.health({
+      req: {} as never,
+      params: {} as never,
+      respond: respond as never,
+      context: {
+        getHealthCache: () => cached,
+        refreshHealthSnapshot,
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        logHealth: { error: vi.fn() },
+      } as never,
+      client: { connect: { role: "operator", scopes: ["operator.read"] } } as never,
+      isWebchatConnect: () => false,
+    });
+
+    expect(buildRuntimeConfigHealthMock).toHaveBeenCalledWith({ includeFingerprints: false });
+    const payload = mockCallArg(respond, 0, 1) as {
+      runtimeConfig?: { state?: string; driftPaths?: string[]; liveSourceFingerprint?: string };
+    };
+    expect(payload?.runtimeConfig?.state).toBe("drift");
+    expect(payload?.runtimeConfig?.driftPaths).toEqual(["gateway.auth"]);
+    expect(payload?.runtimeConfig?.liveSourceFingerprint).toBeUndefined();
+    expect(mockCallArg(respond, 0, 3)).toEqual({ cached: true });
+  });
+
+  it("threads the admin scope into the cache-hit drift recompute so fingerprints stay admin-only", async () => {
+    const cached = {
+      ok: true,
+      ts: Date.now(),
+      durationMs: 1,
+      channels: {},
+      channelOrder: [],
+      channelLabels: {},
+      heartbeatSeconds: 0,
+      defaultAgentId: "main",
+      agents: [],
+      sessions: { path: "/tmp/sessions.json", count: 0, recent: [] },
+    };
+    buildRuntimeConfigHealthMock.mockResolvedValueOnce({
+      state: "drift",
+      driftPaths: ["auth.profiles"],
+      liveSourceFingerprint: "live-fp",
+      diskSourceFingerprint: "disk-fp",
+    });
+    const respond = vi.fn();
+    const refreshHealthSnapshot = vi.fn().mockResolvedValue(cached);
+
+    await healthHandlers.health({
+      req: {} as never,
+      params: {} as never,
+      respond: respond as never,
+      context: {
+        getHealthCache: () => cached,
+        refreshHealthSnapshot,
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        logHealth: { error: vi.fn() },
+      } as never,
+      client: { connect: { role: "operator", scopes: ["operator.admin"] } } as never,
+      isWebchatConnect: () => false,
+    });
+
+    expect(buildRuntimeConfigHealthMock).toHaveBeenCalledWith({ includeFingerprints: true });
+    const payload = mockCallArg(respond, 0, 1) as {
+      runtimeConfig?: { state?: string; liveSourceFingerprint?: string };
+    };
+    expect(payload?.runtimeConfig?.state).toBe("drift");
+    expect(payload?.runtimeConfig?.liveSourceFingerprint).toBe("live-fp");
+    expect(mockCallArg(respond, 0, 3)).toEqual({ cached: true });
+    // Background refresh still runs so the shared cache catches up.
+    expect(refreshHealthSnapshot).toHaveBeenCalledWith({
+      probe: false,
+      includeSensitive: true,
+    });
+  });
+
+  it("drops a stale cached runtime-config summary when the recompute returns none", async () => {
+    const cached = {
+      ok: true,
+      ts: Date.now(),
+      durationMs: 1,
+      channels: {},
+      channelOrder: [],
+      channelLabels: {},
+      heartbeatSeconds: 0,
+      defaultAgentId: "main",
+      agents: [],
+      sessions: { path: "/tmp/sessions.json", count: 0, recent: [] },
+      runtimeConfig: { state: "drift" as const, driftPaths: ["models"] },
+    };
+    const respond = vi.fn();
+    const refreshHealthSnapshot = vi.fn().mockResolvedValue(cached);
+
+    await healthHandlers.health({
+      req: {} as never,
+      params: {} as never,
+      respond: respond as never,
+      context: {
+        getHealthCache: () => cached,
+        refreshHealthSnapshot,
+        getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+        logHealth: { error: vi.fn() },
+      } as never,
+      client: { connect: { role: "operator", scopes: ["operator.read"] } } as never,
+      isWebchatConnect: () => false,
+    });
+
+    const payload = mockCallArg(respond, 0, 1) as { runtimeConfig?: unknown };
+    expect(payload?.runtimeConfig).toBeUndefined();
+    expect(mockCallArg(respond, 0, 3)).toEqual({ cached: true });
   });
 });
 
