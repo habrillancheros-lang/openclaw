@@ -1150,6 +1150,224 @@ export async function evaluateViaPlaywright(opts: {
   }
 }
 
+type BrowserWaitPredicateResult =
+  | { kind: "ready" }
+  | { kind: "navigation" }
+  | { kind: "error"; message: string };
+
+type BrowserWaitPredicateState = {
+  predicate: () => unknown;
+  pending: boolean;
+  result?: BrowserWaitPredicateResult;
+};
+
+function executeWaitPredicateInDocument(args: {
+  bound: { document: Document; state?: BrowserWaitPredicateState };
+  fnSource: string;
+}): BrowserWaitPredicateResult | false {
+  if (args.bound.document !== document) {
+    return { kind: "navigation" };
+  }
+  const errorResult = (error: unknown): BrowserWaitPredicateResult => ({
+    kind: "error",
+    message: error instanceof Error ? error.message : String(error),
+  });
+  // The generic bound handle scopes scheduler state to this document and wait.
+  let state = args.bound.state;
+  if (!state) {
+    let predicate: unknown;
+    try {
+      // Browser wait input is intentionally executable in the bound document.
+      predicate = globalThis.eval(`"use strict";\n(${args.fnSource})`);
+    } catch (error) {
+      return errorResult(error);
+    }
+    if (typeof predicate !== "function") {
+      return errorResult(new Error("wait source did not produce a function"));
+    }
+    state = { predicate: predicate as () => unknown, pending: false };
+    args.bound.state = state;
+  }
+
+  if (state.result) {
+    return state.result;
+  }
+  if (state.pending) {
+    return false;
+  }
+
+  let value: unknown;
+  try {
+    const predicate = state.predicate;
+    value = predicate();
+  } catch (error) {
+    return errorResult(error);
+  }
+  if (value && typeof (value as { then?: unknown }).then === "function") {
+    state.pending = true;
+    const pendingValue = value as PromiseLike<unknown>;
+    void (async () => {
+      try {
+        if (await pendingValue) {
+          state.result = { kind: "ready" };
+        }
+      } catch (error) {
+        state.result = errorResult(error);
+      } finally {
+        state.pending = false;
+      }
+    })();
+    return false;
+  }
+  if (!value) {
+    return false;
+  }
+  return { kind: "ready" };
+}
+
+// Playwright 1.61.1 rejects a generic cross-document JSHandle with this exact non-retriable error.
+// Keep the pinned dependency contract narrow so infrastructure failures are never retried.
+const PLAYWRIGHT_DOCUMENT_REPLACED_ERROR =
+  "JSHandles can be evaluated only in the context they were created!";
+
+function isPlaywrightDocumentReplacedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : "";
+  return (
+    message === PLAYWRIGHT_DOCUMENT_REPLACED_ERROR ||
+    message === `page.waitForFunction: ${PLAYWRIGHT_DOCUMENT_REPLACED_ERROR}`
+  );
+}
+
+async function waitForFunctionAcrossAllowedNavigations(opts: {
+  cdpUrl: string;
+  targetId?: string;
+  page: Page;
+  fn: string;
+  timeoutMs: number;
+  ssrfPolicy: SsrFPolicy;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const fnSource = normalizeBrowserEvaluateFunctionSource(opts.fn);
+  const deadline = Date.now() + opts.timeoutMs;
+  const reconcileRemoteDialog = () =>
+    reconcileRemoteDialogAfterActionSettled(opts.page, opts.signal);
+  opts.signal?.throwIfAborted();
+  const { abortPromise, cleanup } = createAbortPromiseWithListener(opts.signal, (reason) => {
+    if (isBrowserObservedDialogBlockedError(reason)) {
+      return;
+    }
+    void forceDisconnectPlaywrightForTarget({
+      cdpUrl: opts.cdpUrl,
+      targetId: opts.targetId,
+      ssrfPolicy: opts.ssrfPolicy,
+      reason: "wait predicate aborted",
+    }).catch(() => {});
+  });
+  let watchdogId: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = new Promise<never>((_, reject) => {
+    watchdogId = setTimeout(() => {
+      void forceDisconnectPlaywrightForTarget({
+        cdpUrl: opts.cdpUrl,
+        targetId: opts.targetId,
+        ssrfPolicy: opts.ssrfPolicy,
+        reason: "wait predicate timed out",
+      }).catch(() => {});
+      reject(new Error("Timed out waiting for condition"));
+    }, opts.timeoutMs + 500);
+  });
+  const run = async <T>(promise: Promise<T>) =>
+    await awaitActionWithAbort(
+      Promise.race([promise, watchdog]),
+      abortPromise,
+      reconcileRemoteDialog,
+    );
+  const assertCurrentPageAllowed = async () => {
+    await assertPageNavigationCompletedSafely({
+      cdpUrl: opts.cdpUrl,
+      page: opts.page,
+      response: null,
+      ssrfPolicy: opts.ssrfPolicy,
+      targetId: opts.targetId,
+    });
+  };
+  try {
+    while (Date.now() < deadline) {
+      await run(assertCurrentPageAllowed());
+      // A generic object stays a non-adoptable JSHandle; navigation invalidates it.
+      const documentHandle = await (async () => {
+        const navPage = opts.page as unknown as NavigationObservablePage;
+        let mainFrameNavigated = false;
+        const onFrameNavigated = (frame: Frame) => {
+          if (isMainFrameNavigation(navPage, frame)) {
+            mainFrameNavigated = true;
+          }
+        };
+        navPage.on?.("framenavigated", onFrameNavigated);
+        try {
+          return await run(opts.page.evaluateHandle(() => ({ document })));
+        } catch (error) {
+          // Playwright can lose the execution context while an allowed navigation
+          // commits. Retry only when its own main-frame event proves that race.
+          if (mainFrameNavigated) {
+            return null;
+          }
+          throw error;
+        } finally {
+          navPage.off?.("framenavigated", onFrameNavigated);
+        }
+      })();
+      if (!documentHandle) {
+        continue;
+      }
+      try {
+        await run(assertCurrentPageAllowed());
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          break;
+        }
+        const waitHandle = opts.page.waitForFunction(
+          executeWaitPredicateInDocument,
+          { bound: documentHandle, fnSource },
+          { timeout: remainingMs },
+        );
+        const evaluation = waitHandle.then(async (handle) => {
+          try {
+            return (await handle.jsonValue()) as BrowserWaitPredicateResult;
+          } finally {
+            void handle.dispose().catch(() => {});
+          }
+        });
+        let result: BrowserWaitPredicateResult;
+        try {
+          result = await run(evaluation);
+        } catch (error) {
+          if (isPlaywrightDocumentReplacedError(error)) {
+            continue;
+          }
+          throw error;
+        } finally {
+          void evaluation.catch(() => {});
+        }
+        if (result.kind === "ready") {
+          return;
+        }
+        if (result.kind === "error") {
+          throw new Error(result.message);
+        }
+        continue;
+      } finally {
+        void documentHandle.dispose().catch(() => {});
+      }
+    }
+  } finally {
+    cleanup();
+    if (watchdogId) {
+      clearTimeout(watchdogId);
+    }
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
 /** Scrolls a role ref or selector into view. */
 export async function scrollIntoViewViaPlaywright(opts: {
   cdpUrl: string;
@@ -1194,65 +1412,85 @@ export async function waitForViaPlaywright(opts: {
   loadState?: "load" | "domcontentloaded" | "networkidle";
   fn?: string;
   timeoutMs?: number;
+  ssrfPolicy?: SsrFPolicy;
   signal?: AbortSignal;
 }): Promise<void> {
   const page = await getPageForTargetId(opts);
   ensurePageState(page);
+  const previousUrl = opts.ssrfPolicy ? page.url() : "";
   const timeout = resolveActWaitTimeoutMs(opts.timeoutMs);
-  const { abortPromise, cleanup } = createAbortPromise(opts.signal);
+  let abortState: ReturnType<typeof createAbortPromise> | undefined;
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);
   const waitForStep = async <T>(stepPromise: Promise<T>) => {
-    await awaitActionWithAbort(stepPromise, abortPromise, reconcileRemoteDialog);
+    abortState ??= createAbortPromise(opts.signal);
+    await awaitActionWithAbort(stepPromise, abortState.abortPromise, reconcileRemoteDialog);
   };
 
-  try {
-    if (typeof opts.timeMs === "number" && Number.isFinite(opts.timeMs)) {
-      await waitForStep(
-        page.waitForTimeout(
-          resolveBoundedDelayMs(opts.timeMs, "wait timeMs", ACT_MAX_WAIT_TIME_MS),
-        ),
-      );
-    }
-    if (opts.text) {
-      await waitForStep(
-        page.getByText(opts.text).first().waitFor({
-          state: "visible",
-          timeout,
-        }),
-      );
-    }
-    if (opts.textGone) {
-      await waitForStep(
-        page.getByText(opts.textGone).first().waitFor({
-          state: "hidden",
-          timeout,
-        }),
-      );
-    }
-    if (opts.selector) {
-      const selector = normalizeOptionalString(opts.selector) ?? "";
-      if (selector) {
-        await waitForStep(page.locator(selector).first().waitFor({ state: "visible", timeout }));
+  await assertInteractionNavigationCompletedSafely({
+    action: async () => {
+      if (typeof opts.timeMs === "number" && Number.isFinite(opts.timeMs)) {
+        await waitForStep(
+          page.waitForTimeout(
+            resolveBoundedDelayMs(opts.timeMs, "wait timeMs", ACT_MAX_WAIT_TIME_MS),
+          ),
+        );
       }
-    }
-    if (opts.url) {
-      const url = normalizeOptionalString(opts.url) ?? "";
-      if (url) {
-        await waitForStep(page.waitForURL(url, { timeout }));
+      if (opts.text) {
+        await waitForStep(
+          page.getByText(opts.text).first().waitFor({
+            state: "visible",
+            timeout,
+          }),
+        );
       }
-    }
-    if (opts.loadState) {
-      await waitForStep(page.waitForLoadState(opts.loadState, { timeout }));
-    }
-    if (opts.fn) {
-      const fn = normalizeOptionalString(opts.fn) ?? "";
-      if (fn) {
-        await waitForStep(page.waitForFunction(fn, { timeout }));
+      if (opts.textGone) {
+        await waitForStep(
+          page.getByText(opts.textGone).first().waitFor({
+            state: "hidden",
+            timeout,
+          }),
+        );
       }
-    }
-  } finally {
-    cleanup();
-  }
+      if (opts.selector) {
+        const selector = normalizeOptionalString(opts.selector) ?? "";
+        if (selector) {
+          await waitForStep(page.locator(selector).first().waitFor({ state: "visible", timeout }));
+        }
+      }
+      if (opts.url) {
+        const url = normalizeOptionalString(opts.url) ?? "";
+        if (url) {
+          await waitForStep(page.waitForURL(url, { timeout }));
+        }
+      }
+      if (opts.loadState) {
+        await waitForStep(page.waitForLoadState(opts.loadState, { timeout }));
+      }
+      if (opts.fn) {
+        const fn = normalizeOptionalString(opts.fn) ?? "";
+        if (fn) {
+          if (opts.ssrfPolicy) {
+            await waitForFunctionAcrossAllowedNavigations({
+              cdpUrl: opts.cdpUrl,
+              targetId: opts.targetId,
+              page,
+              fn,
+              timeoutMs: timeout,
+              ssrfPolicy: opts.ssrfPolicy,
+              signal: opts.signal,
+            });
+          } else {
+            await waitForStep(page.waitForFunction(fn, undefined, { timeout }));
+          }
+        }
+      }
+    },
+    cdpUrl: opts.cdpUrl,
+    page,
+    previousUrl,
+    ssrfPolicy: opts.ssrfPolicy,
+    targetId: opts.targetId,
+  }).finally(() => abortState?.cleanup());
 }
 
 /** Captures a screenshot from the target page or element. */
@@ -1656,6 +1894,7 @@ async function executeSingleAction(
         loadState: action.loadState,
         fn: action.fn,
         timeoutMs: action.timeoutMs,
+        ssrfPolicy,
         signal,
       });
       break;

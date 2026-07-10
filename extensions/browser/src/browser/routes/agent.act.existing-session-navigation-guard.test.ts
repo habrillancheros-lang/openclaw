@@ -6,15 +6,40 @@ import {
 } from "./existing-session.test-support.js";
 import { createBrowserRouteApp, createBrowserRouteResponse } from "./test-helpers.js";
 
+const chromeMcpTargetMocks = vi.hoisted(() => ({
+  captureDocument: vi.fn(async () => ({
+    binding: { uid: "document-root" },
+    url: "https://example.com",
+  })),
+  evaluateDocument: vi.fn(
+    async (_binding: unknown, _fn: string, _options: unknown): Promise<unknown> => ({
+      kind: "result",
+      ready: true,
+    }),
+  ),
+  listTabs: vi.fn(async () => [{ targetId: "7", url: "https://example.com" }]),
+  probeUrl: vi.fn(async () => "https://example.com"),
+}));
+
 const chromeMcpMocks = vi.hoisted(() => ({
   clickChromeMcpCoords: vi.fn(async () => {}),
   clickChromeMcpElement: vi.fn(async () => {}),
   dragChromeMcpElement: vi.fn(async () => {}),
-  evaluateChromeMcpScript: vi.fn(async (_params: unknown) => "https://example.com"),
+  evaluateChromeMcpScript: vi.fn(
+    async (_params: unknown): Promise<unknown> => "https://example.com",
+  ),
   fillChromeMcpElement: vi.fn(async () => {}),
   fillChromeMcpForm: vi.fn(async () => {}),
   hoverChromeMcpElement: vi.fn(async () => {}),
+  isChromeMcpDocumentToolError: vi.fn(
+    (error: unknown) =>
+      error instanceof Error && "documentToolError" in error && error.documentToolError === true,
+  ),
   pressChromeMcpKey: vi.fn(async () => {}),
+  withChromeMcpTargetSession: vi.fn(
+    async (_params: unknown, task: (target: typeof chromeMcpTargetMocks) => Promise<unknown>) =>
+      await task(chromeMcpTargetMocks),
+  ),
 }));
 
 const navigationGuardMocks = vi.hoisted(() => ({
@@ -34,8 +59,10 @@ vi.mock("../chrome-mcp.js", () => ({
   fillChromeMcpElement: chromeMcpMocks.fillChromeMcpElement,
   fillChromeMcpForm: chromeMcpMocks.fillChromeMcpForm,
   hoverChromeMcpElement: chromeMcpMocks.hoverChromeMcpElement,
+  isChromeMcpDocumentToolError: chromeMcpMocks.isChromeMcpDocumentToolError,
   pressChromeMcpKey: chromeMcpMocks.pressChromeMcpKey,
   resizeChromeMcpPage: vi.fn(async () => {}),
+  withChromeMcpTargetSession: chromeMcpMocks.withChromeMcpTargetSession,
 }));
 
 vi.mock("../navigation-guard.js", () => navigationGuardMocks);
@@ -43,6 +70,10 @@ vi.mock("../navigation-guard.js", () => navigationGuardMocks);
 vi.mock("./agent.shared.js", () => createExistingSessionAgentSharedModule());
 
 const DEFAULT_SSRF_POLICY = { allowPrivateNetwork: false } as const;
+
+function documentToolError(message: string): Error & { documentToolError: true } {
+  return Object.assign(new Error(message), { documentToolError: true as const });
+}
 
 const { registerBrowserAgentActRoutes } = await import("./agent.act.js");
 const routeState = existingSessionRouteState;
@@ -71,12 +102,27 @@ describe("existing-session interaction navigation guard", () => {
     for (const fn of Object.values(chromeMcpMocks)) {
       fn.mockClear();
     }
+    for (const fn of Object.values(chromeMcpTargetMocks)) {
+      fn.mockReset();
+    }
     for (const fn of Object.values(navigationGuardMocks)) {
       fn.mockClear();
     }
     navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementation(
       async (_opts?: { url: string; ssrfPolicy?: unknown }) => {},
     );
+    chromeMcpTargetMocks.captureDocument.mockResolvedValue({
+      binding: { uid: "document-root" },
+      url: "https://example.com",
+    });
+    chromeMcpTargetMocks.evaluateDocument.mockResolvedValue({
+      kind: "result",
+      ready: true,
+    });
+    chromeMcpTargetMocks.listTabs.mockResolvedValue([
+      { targetId: "7", url: "https://example.com" },
+    ]);
+    chromeMcpTargetMocks.probeUrl.mockResolvedValue("https://example.com");
     chromeMcpMocks.evaluateChromeMcpScript.mockResolvedValue("https://example.com");
     routeState.tab.url = "https://example.com";
     routeState.profileCtx.listTabs.mockReset();
@@ -99,7 +145,7 @@ describe("existing-session interaction navigation guard", () => {
     const handler = getActPostHandler(ssrfPolicy);
     const response = createBrowserRouteResponse();
     const pending = handler?.({ params: {}, query: {}, body }, response.res);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(2_000);
     await pending;
     return response;
   }
@@ -114,7 +160,7 @@ describe("existing-session interaction navigation guard", () => {
     const pending = handler?.({ params: {}, query: {}, body }, response.res) ?? Promise.resolve();
     void pending.catch(() => {});
     const completion = (async () => {
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(2_000);
       await pending;
     })();
 
@@ -215,6 +261,167 @@ describe("existing-session interaction navigation guard", () => {
       "http://169.254.169.254/latest/meta-data/",
       "http://169.254.169.254/latest/meta-data/",
     ]);
+  });
+
+  it("checks navigation before retrying a wait predicate", async () => {
+    const blockedUrl = "http://169.254.169.254/latest/meta-data/";
+    let currentUrl = "https://example.com/start";
+    let predicateCalls = 0;
+    chromeMcpTargetMocks.probeUrl.mockImplementation(async () => currentUrl);
+    chromeMcpTargetMocks.captureDocument.mockResolvedValue({
+      binding: { uid: "document-1" },
+      url: currentUrl,
+    });
+    chromeMcpTargetMocks.evaluateDocument
+      .mockImplementationOnce(async () => {
+        predicateCalls += 1;
+        currentUrl = blockedUrl;
+        return { kind: "result", ready: false };
+      })
+      .mockRejectedValueOnce(documentToolError("document uid is stale"));
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementation(
+      async (opts?: { url: string }) => {
+        if (opts?.url === blockedUrl) {
+          throw new Error("blocked wait navigation");
+        }
+      },
+    );
+
+    await expectActionToThrow(
+      {
+        kind: "wait",
+        fn: "() => { window.location.href = 'http://169.254.169.254/latest/meta-data/'; return false; }",
+      },
+      "blocked wait navigation",
+    );
+
+    expect(predicateCalls).toBe(1);
+    expect(chromeMcpTargetMocks.captureDocument).toHaveBeenCalledOnce();
+  });
+
+  it("policy-checks the post-snapshot URL before evaluating", async () => {
+    const blockedUrl = "http://169.254.169.254/latest/meta-data/";
+    chromeMcpTargetMocks.captureDocument.mockResolvedValue({
+      binding: { uid: "document-1" },
+      url: blockedUrl,
+    });
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementation(
+      async (opts?: { url: string }) => {
+        if (opts?.url === blockedUrl) {
+          throw new Error("blocked wait navigation");
+        }
+      },
+    );
+
+    await expectActionToThrow({ kind: "wait", fn: "() => true" }, "blocked wait navigation");
+
+    expect(chromeMcpTargetMocks.captureDocument).toHaveBeenCalledOnce();
+    expect(chromeMcpTargetMocks.evaluateDocument).not.toHaveBeenCalled();
+  });
+
+  it("rebinds and rechecks policy after a same-url document replacement", async () => {
+    chromeMcpTargetMocks.captureDocument
+      .mockResolvedValueOnce({ binding: { uid: "document-1" }, url: "https://example.com/start" })
+      .mockResolvedValueOnce({ binding: { uid: "document-2" }, url: "https://example.com/start" });
+    chromeMcpTargetMocks.evaluateDocument
+      .mockRejectedValueOnce(documentToolError("document uid is stale"))
+      .mockResolvedValueOnce({ kind: "result", ready: true });
+
+    const response = await runAction({
+      kind: "wait",
+      fn: "() => true",
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(chromeMcpTargetMocks.captureDocument).toHaveBeenCalledTimes(2);
+    expect(chromeMcpTargetMocks.evaluateDocument).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps post-wait navigation verification outside the predicate deadline", async () => {
+    chromeMcpTargetMocks.evaluateDocument.mockImplementationOnce(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 240);
+      });
+      return { kind: "result", ready: true };
+    });
+
+    const response = await runAction({
+      kind: "wait",
+      fn: "() => true",
+      timeoutMs: 250,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(chromeMcpTargetMocks.probeUrl).toHaveBeenCalled();
+  });
+
+  it("preserves infrastructure and predicate errors", async () => {
+    chromeMcpTargetMocks.evaluateDocument.mockRejectedValueOnce(
+      new Error("Chrome MCP unavailable"),
+    );
+
+    await expectActionToThrow({ kind: "wait", fn: "() => true" }, "Chrome MCP unavailable");
+    expect(chromeMcpTargetMocks.captureDocument).toHaveBeenCalledOnce();
+    expect(chromeMcpTargetMocks.evaluateDocument).toHaveBeenCalledOnce();
+
+    chromeMcpTargetMocks.evaluateDocument.mockResolvedValueOnce({
+      kind: "error",
+      message: "predicate failed",
+    });
+
+    await expectActionToThrow(
+      { kind: "wait", fn: "() => { throw new Error('predicate failed'); }" },
+      "predicate failed",
+    );
+  });
+
+  it("reports a blocked navigation before a predicate infrastructure failure", async () => {
+    const blockedUrl = "http://169.254.169.254/latest/meta-data/";
+    chromeMcpTargetMocks.probeUrl.mockResolvedValueOnce("https://example.com/start");
+    chromeMcpTargetMocks.evaluateDocument.mockImplementationOnce(async () => {
+      chromeMcpTargetMocks.probeUrl.mockResolvedValue(blockedUrl);
+      throw new Error("Chrome MCP timed out");
+    });
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementation(
+      async (opts?: { url: string }) => {
+        if (opts?.url === blockedUrl) {
+          throw new Error("blocked wait navigation");
+        }
+      },
+    );
+
+    await expectActionToThrow(
+      { kind: "wait", fn: "async () => await new Promise(() => {})" },
+      "blocked wait navigation",
+    );
+  });
+
+  it("policy-checks URL-only and time-only waits inside the pinned session", async () => {
+    const blockedUrl = "http://169.254.169.254/latest/meta-data/";
+    chromeMcpTargetMocks.probeUrl
+      .mockResolvedValueOnce("https://example.com")
+      .mockResolvedValueOnce(blockedUrl);
+    navigationGuardMocks.assertBrowserNavigationResultAllowed.mockImplementation(
+      async (opts?: { url: string }) => {
+        if (opts?.url === blockedUrl) {
+          throw new Error("blocked wait navigation");
+        }
+      },
+    );
+    await expectActionToThrow({ kind: "wait", url: "**/latest/**" }, "blocked wait navigation");
+
+    const startedAt = Date.now();
+    let blockedProbeAt = startedAt;
+    chromeMcpTargetMocks.probeUrl
+      .mockResolvedValueOnce("https://example.com")
+      .mockImplementationOnce(async () => {
+        blockedProbeAt = Date.now();
+        return blockedUrl;
+      });
+    await expectActionToThrow({ kind: "wait", timeMs: 25 }, "blocked wait navigation");
+    expect(blockedProbeAt - startedAt).toBeGreaterThanOrEqual(25);
+    expect(chromeMcpTargetMocks.probeUrl).toHaveBeenCalledTimes(4);
+    expect(chromeMcpMocks.withChromeMcpTargetSession).toHaveBeenCalledTimes(2);
   });
 
   it("normalizes statement-body evaluate sources before Chrome MCP execution", async () => {

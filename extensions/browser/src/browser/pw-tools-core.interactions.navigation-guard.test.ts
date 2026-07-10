@@ -965,6 +965,426 @@ describe("pw-tools-core interaction navigation guard", () => {
     });
   });
 
+  it("checks a navigated document before restarting a guarded function wait", async () => {
+    let currentUrl = "https://example.com/start";
+    const firstDocument = {
+      dispose: vi.fn(async () => {}),
+    };
+    const page = {
+      evaluateHandle: vi.fn().mockResolvedValueOnce(firstDocument),
+      waitForFunction: vi.fn(async () => {
+        currentUrl = "http://169.254.169.254/latest/meta-data/";
+        throw new Error("JSHandles can be evaluated only in the context they were created!");
+      }),
+      url: vi.fn(() => currentUrl),
+    };
+    getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely.mockImplementation(
+      async (...args: unknown[]) => {
+        const { page: guardedPage } = args[0] as { page: { url: () => string } };
+        if (guardedPage.url().includes("169.254.169.254")) {
+          throw new Error("blocked wait navigation");
+        }
+      },
+    );
+    setPwToolsCoreCurrentPage(page);
+
+    await expect(
+      mod.waitForViaPlaywright({
+        cdpUrl: "http://127.0.0.1:18792",
+        targetId: "T1",
+        fn: "() => false",
+        ssrfPolicy: { allowPrivateNetwork: false },
+      }),
+    ).rejects.toThrow("blocked wait navigation");
+
+    expect(page.waitForFunction).toHaveBeenCalledOnce();
+    expect(page.evaluateHandle).toHaveBeenCalledOnce();
+    getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely.mockImplementation(
+      async () => {},
+    );
+  });
+
+  it("keeps guarded wait predicate truthiness inside the page document", async () => {
+    vi.stubGlobal("document", { querySelector: vi.fn(() => ({ nodeType: 1 })) });
+    vi.stubGlobal("requestAnimationFrame", () => {
+      throw new Error("page patched requestAnimationFrame");
+    });
+    const documentHandle = {
+      evaluate: vi.fn(),
+      dispose: vi.fn(async () => {}),
+    };
+    const waitForFunction = vi.fn(
+      async (
+        pageFunction: (args: { bound: { document: unknown }; fnSource: string }) => unknown,
+        args: { fnSource: string },
+        _options: { timeout?: number },
+      ) => {
+        const result = pageFunction({
+          bound: { document: globalThis.document },
+          fnSource: args.fnSource,
+        });
+        return {
+          jsonValue: vi.fn(async () => result),
+          dispose: vi.fn(async () => {}),
+        };
+      },
+    );
+    setPwToolsCoreCurrentPage({
+      evaluateHandle: vi.fn(async () => documentHandle),
+      waitForFunction,
+      url: vi.fn(() => "https://example.com/start"),
+    });
+
+    try {
+      await mod.waitForViaPlaywright({
+        cdpUrl: "http://127.0.0.1:18792",
+        targetId: "T1",
+        fn: "function () { return this === undefined && document.querySelector('[data-ready]'); }",
+        ssrfPolicy: { allowPrivateNetwork: false },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(waitForFunction).toHaveBeenCalledOnce();
+    expect(Number.isFinite(waitForFunction.mock.calls[0]?.[2]?.timeout)).toBe(true);
+  });
+
+  it("keeps one async predicate invocation in flight while Playwright polls", async () => {
+    let resolveFirst!: (value: boolean) => void;
+    const firstResult = new Promise<boolean>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const state = { calls: 0, firstResult };
+    vi.stubGlobal("document", {});
+    vi.stubGlobal("openclawWaitState", state);
+    const bound = { document: globalThis.document };
+    const documentHandle = { evaluate: vi.fn(), dispose: vi.fn(async () => {}) };
+    const waitForFunction = vi.fn(
+      async (
+        pageFunction: (args: { bound: { document: unknown }; fnSource: string }) => unknown,
+        args: { fnSource: string },
+      ) => {
+        const invoke = () =>
+          pageFunction({
+            bound,
+            fnSource: args.fnSource,
+          });
+        expect(invoke()).toBe(false);
+        expect(invoke()).toBe(false);
+        expect(state.calls).toBe(1);
+        resolveFirst(false);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(invoke()).toBe(false);
+        await Promise.resolve();
+        await Promise.resolve();
+        const result = invoke();
+        return {
+          jsonValue: vi.fn(async () => result),
+          dispose: vi.fn(async () => {}),
+        };
+      },
+    );
+    setPwToolsCoreCurrentPage({
+      evaluateHandle: vi.fn(async () => documentHandle),
+      waitForFunction,
+      url: vi.fn(() => "https://example.com/"),
+    });
+
+    try {
+      await mod.waitForViaPlaywright({
+        cdpUrl: "http://127.0.0.1:18792",
+        fn: "async () => { globalThis.openclawWaitState.calls += 1; if (globalThis.openclawWaitState.calls === 1) return await globalThis.openclawWaitState.firstResult; return true; }",
+        ssrfPolicy: { allowPrivateNetwork: false },
+      });
+      expect(state.calls).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rechecks policy after navigation destroys document-handle capture", async () => {
+    const listeners = new Set<(frame: object) => void>();
+    const mainFrame = {};
+    const documentHandle = { dispose: vi.fn(async () => {}) };
+    const resultHandle = {
+      jsonValue: vi.fn(async () => ({ kind: "ready" })),
+      dispose: vi.fn(async () => {}),
+    };
+    const page = {
+      mainFrame: vi.fn(() => mainFrame),
+      on: vi.fn((event: string, listener: (frame: object) => void) => {
+        if (event === "framenavigated") {
+          listeners.add(listener);
+        }
+      }),
+      off: vi.fn((event: string, listener: (frame: object) => void) => {
+        if (event === "framenavigated") {
+          listeners.delete(listener);
+        }
+      }),
+      evaluateHandle: vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          for (const listener of listeners) {
+            listener(mainFrame);
+          }
+          throw new Error("Execution context was destroyed during navigation");
+        })
+        .mockResolvedValueOnce(documentHandle),
+      waitForFunction: vi.fn(async () => resultHandle),
+      url: vi.fn(() => "https://example.com/allowed"),
+    };
+    setPwToolsCoreCurrentPage(page);
+
+    await mod.waitForViaPlaywright({
+      cdpUrl: "http://127.0.0.1:18792",
+      fn: "() => true",
+      ssrfPolicy: { allowPrivateNetwork: false },
+    });
+
+    expect(page.evaluateHandle).toHaveBeenCalledTimes(2);
+    expect(page.waitForFunction).toHaveBeenCalledOnce();
+    expect(getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely).toHaveBeenCalledTimes(
+      3,
+    );
+    expect(
+      getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely.mock.invocationCallOrder[1],
+    ).toBeLessThan(page.evaluateHandle.mock.invocationCallOrder[1]!);
+  });
+
+  it("rechecks a same-url replacement document before restarting the predicate", async () => {
+    const firstDocument = {
+      evaluate: vi.fn(async () => {
+        throw new Error("document context replaced");
+      }),
+      dispose: vi.fn(async () => {}),
+    };
+    const replacementDocument = {
+      evaluate: vi.fn(),
+      dispose: vi.fn(async () => {}),
+    };
+    const resultHandle = {
+      jsonValue: vi.fn(async () => ({ kind: "ready" })),
+      dispose: vi.fn(async () => {}),
+    };
+    const page = {
+      evaluateHandle: vi
+        .fn()
+        .mockResolvedValueOnce(firstDocument)
+        .mockResolvedValueOnce(replacementDocument),
+      waitForFunction: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new Error("JSHandles can be evaluated only in the context they were created!"),
+        )
+        .mockResolvedValueOnce(resultHandle),
+      url: vi.fn(() => "https://example.com/same"),
+    };
+    setPwToolsCoreCurrentPage(page);
+
+    await mod.waitForViaPlaywright({
+      cdpUrl: "http://127.0.0.1:18792",
+      fn: "() => true",
+      ssrfPolicy: { allowPrivateNetwork: false },
+    });
+
+    expect(getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely).toHaveBeenCalledTimes(
+      4,
+    );
+    expect(page.waitForFunction).toHaveBeenCalledTimes(2);
+    expect(
+      getPwToolsCoreSessionMocks().assertPageNavigationCompletedSafely.mock.invocationCallOrder[3],
+    ).toBeLessThan(page.waitForFunction.mock.invocationCallOrder[1]!);
+  });
+
+  it("preserves predicate errors that resemble Playwright navigation errors", async () => {
+    vi.stubGlobal("document", {});
+    const waitForFunction = vi.fn(
+      async (
+        pageFunction: (args: { bound: { document: unknown }; fnSource: string }) => unknown,
+        args: { fnSource: string },
+      ) => {
+        const result = pageFunction({
+          bound: { document: globalThis.document },
+          fnSource: args.fnSource,
+        });
+        return {
+          jsonValue: vi.fn(async () => result),
+          dispose: vi.fn(async () => {}),
+        };
+      },
+    );
+    setPwToolsCoreCurrentPage({
+      evaluateHandle: vi.fn(async () => ({ dispose: vi.fn(async () => {}) })),
+      waitForFunction,
+      url: vi.fn(() => "https://example.com"),
+    });
+
+    try {
+      await expect(
+        mod.waitForViaPlaywright({
+          cdpUrl: "http://127.0.0.1:18792",
+          fn: "() => { throw new Error('JSHandles can be evaluated only in the context they were created!'); }",
+          ssrfPolicy: { allowPrivateNetwork: false },
+        }),
+      ).rejects.toThrow("JSHandles can be evaluated only in the context they were created!");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(waitForFunction).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry unrelated failures containing the Playwright navigation message", async () => {
+    const waitForFunction = vi.fn(async () => {
+      throw new Error(
+        "protocol failure after JSHandles can be evaluated only in the context they were created!",
+      );
+    });
+    const evaluateHandle = vi.fn(async () => ({ dispose: vi.fn(async () => {}) }));
+    setPwToolsCoreCurrentPage({
+      evaluateHandle,
+      waitForFunction,
+      url: vi.fn(() => "https://example.com"),
+    });
+
+    await expect(
+      mod.waitForViaPlaywright({
+        cdpUrl: "http://127.0.0.1:18792",
+        fn: "() => true",
+        ssrfPolicy: { allowPrivateNetwork: false },
+      }),
+    ).rejects.toThrow("protocol failure after JSHandles");
+
+    expect(waitForFunction).toHaveBeenCalledOnce();
+    expect(evaluateHandle).toHaveBeenCalledOnce();
+  });
+
+  it("does not disconnect Playwright for an ordinary predicate timeout", async () => {
+    const documentHandle = {
+      evaluate: vi.fn(async () => true),
+      dispose: vi.fn(async () => {}),
+    };
+    setPwToolsCoreCurrentPage({
+      evaluateHandle: vi.fn(async () => documentHandle),
+      waitForFunction: vi.fn(async () => {
+        throw new Error("Timed out waiting for condition");
+      }),
+      url: vi.fn(() => "https://example.com/"),
+    });
+
+    await expect(
+      mod.waitForViaPlaywright({
+        cdpUrl: "http://127.0.0.1:18792",
+        fn: "() => false",
+        timeoutMs: 250,
+        ssrfPolicy: { allowPrivateNetwork: false },
+      }),
+    ).rejects.toThrow("Timed out waiting for condition");
+
+    expect(getPwToolsCoreSessionMocks().forceDisconnectPlaywrightForTarget).not.toHaveBeenCalled();
+  });
+
+  it("disconnects a predicate evaluation that outlives its watchdog", async () => {
+    vi.useFakeTimers();
+    let rejectLate!: (error: Error) => void;
+    const waitForFunction = vi.fn(
+      async () =>
+        await new Promise<never>((_resolve, reject) => {
+          rejectLate = reject;
+        }),
+    );
+    setPwToolsCoreCurrentPage({
+      evaluateHandle: vi.fn(async () => ({ dispose: vi.fn(async () => {}) })),
+      waitForFunction,
+      url: vi.fn(() => "https://example.com/"),
+    });
+
+    try {
+      const pending = mod.waitForViaPlaywright({
+        cdpUrl: "http://127.0.0.1:18792",
+        fn: "() => false",
+        timeoutMs: 250,
+        ssrfPolicy: { allowPrivateNetwork: false },
+      });
+      void pending.catch(() => {});
+      await vi.waitFor(() => expect(waitForFunction).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(751);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(pending).rejects.toThrow("Timed out waiting for condition");
+      expect(getPwToolsCoreSessionMocks().forceDisconnectPlaywrightForTarget).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "wait predicate timed out" }),
+      );
+      rejectLate(new Error("late evaluation rejection"));
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("disconnects an active guarded predicate on abort", async () => {
+    const ctrl = new AbortController();
+    const waitForFunction = vi.fn(async () => await new Promise<never>(() => {}));
+    setPwToolsCoreCurrentPage({
+      evaluateHandle: vi.fn(async () => ({ dispose: vi.fn(async () => {}) })),
+      waitForFunction,
+      url: vi.fn(() => "https://example.com/"),
+    });
+    const pending = mod.waitForViaPlaywright({
+      cdpUrl: "http://127.0.0.1:18792",
+      fn: "() => false",
+      ssrfPolicy: { allowPrivateNetwork: false },
+      signal: ctrl.signal,
+    });
+    await vi.waitFor(() => expect(waitForFunction).toHaveBeenCalledOnce());
+
+    ctrl.abort(new Error("wait cancelled"));
+
+    await expect(pending).rejects.toThrow("wait cancelled");
+    expect(getPwToolsCoreSessionMocks().forceDisconnectPlaywrightForTarget).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "wait predicate aborted" }),
+    );
+  });
+
+  it("does not disconnect Playwright when a non-function wait is aborted", async () => {
+    const ctrl = new AbortController();
+    setPwToolsCoreCurrentPage({
+      waitForTimeout: vi.fn(() => new Promise<never>(() => {})),
+    });
+    const pending = mod.waitForViaPlaywright({
+      cdpUrl: "http://127.0.0.1:18792",
+      timeMs: 10_000,
+      signal: ctrl.signal,
+    });
+    ctrl.abort(new Error("wait cancelled"));
+
+    await expect(pending).rejects.toThrow("wait cancelled");
+    expect(getPwToolsCoreSessionMocks().forceDisconnectPlaywrightForTarget).not.toHaveBeenCalled();
+  });
+
+  it("does not start or disconnect a guarded predicate after pre-abort", async () => {
+    const ctrl = new AbortController();
+    ctrl.abort(new Error("wait cancelled"));
+    const evaluateHandle = vi.fn();
+    setPwToolsCoreCurrentPage({
+      evaluateHandle,
+      url: vi.fn(() => "https://example.com/"),
+    });
+
+    await expect(
+      mod.waitForViaPlaywright({
+        cdpUrl: "http://127.0.0.1:18792",
+        fn: "() => true",
+        ssrfPolicy: { allowPrivateNetwork: false },
+        signal: ctrl.signal,
+      }),
+    ).rejects.toThrow("wait cancelled");
+    expect(evaluateHandle).not.toHaveBeenCalled();
+    expect(getPwToolsCoreSessionMocks().forceDisconnectPlaywrightForTarget).not.toHaveBeenCalled();
+  });
+
   it("runs the post-keypress navigation guard when navigation starts shortly after the keypress resolves", async () => {
     vi.useFakeTimers();
     try {
