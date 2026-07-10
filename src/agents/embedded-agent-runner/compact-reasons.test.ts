@@ -55,6 +55,50 @@ describe("classifyCompactionReason", () => {
     ).toBe("guard_blocked");
   });
 
+  it("classifies timeout failures", () => {
+    expect(classifyCompactionReason("Compaction timed out")).toBe("timeout");
+    expect(classifyCompactionReason("request timeout after 30s")).toBe("timeout");
+  });
+
+  it("classifies provider 429 rate-limit errors separately from other 4xx codes", () => {
+    expect(classifyCompactionReason("HTTP 429 Too Many Requests")).toBe("provider_error_429");
+  });
+
+  it("classifies billing/quota 429 responses as non-retryable provider_error_4xx", () => {
+    // Billing/quota 429s must not be skipped — they signal operator-action
+    // failures (exhausted quota, insufficient balance) that need to surface
+    // at the preflight boundary. See failover-matches.ts isBillingErrorMessage.
+    expect(classifyCompactionReason("429: insufficient_quota")).toBe("provider_error_4xx");
+    expect(classifyCompactionReason("HTTP 429 insufficient quota")).toBe("provider_error_4xx");
+    expect(classifyCompactionReason("429 Insufficient account balance")).toBe("provider_error_4xx");
+    expect(classifyCompactionReason("429 Resource has been exhausted (e.g. check quota).")).toBe(
+      "provider_error_4xx",
+    );
+    expect(classifyCompactionReason("429 quota exceeded for model claude-opus-4-6")).toBe(
+      "provider_error_4xx",
+    );
+    expect(classifyCompactionReason("429 Your account has exceeded the current quota")).toBe(
+      "provider_error_4xx",
+    );
+    expect(classifyCompactionReason("429 billing error: please add more credits")).toBe(
+      "provider_error_4xx",
+    );
+    // Chinese billing messages
+    expect(classifyCompactionReason("429 账户余额不足")).toBe("provider_error_4xx");
+    expect(classifyCompactionReason("429 欠费")).toBe("provider_error_4xx");
+  });
+
+  it("classifies provider 5xx errors", () => {
+    expect(classifyCompactionReason("HTTP 503 Service Unavailable")).toBe("provider_error_5xx");
+    expect(classifyCompactionReason("Internal Server Error 500")).toBe("provider_error_5xx");
+  });
+
+  it("classifies non-retryable 4xx errors (400/401/403) separately from retryable 429", () => {
+    expect(classifyCompactionReason("400 Bad Request")).toBe("provider_error_4xx");
+    expect(classifyCompactionReason("401 Unauthorized")).toBe("provider_error_4xx");
+    expect(classifyCompactionReason("403 Forbidden")).toBe("provider_error_4xx");
+  });
+
   it("keeps unclassified provider errors in the stable unknown bucket", () => {
     expect(classifyCompactionReason("No API provider registered for api: ollama")).toBe("unknown");
   });
