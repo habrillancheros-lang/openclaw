@@ -30,6 +30,10 @@ const state = vi.hoisted(() => ({
   launchctlCalls: [] as string[][],
   listOutput: "",
   printOutput: "",
+  systemPrintOutput: "",
+  systemPrintError: "",
+  systemPrintCode: 113,
+  systemServiceLoaded: false,
   printNotLoadedRemaining: 0,
   printError: "",
   printCode: 1,
@@ -169,6 +173,22 @@ async function withProcessEnv<T>(
   }
 }
 
+async function withProcessPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> {
+  const originalPlatform = process.platform;
+  Object.defineProperty(process, "platform", {
+    configurable: true,
+    value: platform,
+  });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: originalPlatform,
+    });
+  }
+}
+
 async function runStopLaunchAgentWithFakeTimers(args: Parameters<typeof stopLaunchAgent>[0]) {
   vi.useFakeTimers();
   try {
@@ -219,6 +239,19 @@ function launchctlCommandNames(): string[] {
   return state.launchctlCalls.map(([command]) => command ?? "");
 }
 
+function launchctlCallsWithoutSystemConflictProbe(): string[][] {
+  return state.launchctlCalls.filter(
+    ([command, target]) => command !== "print" || !target?.startsWith("system/"),
+  );
+}
+
+function expectNoLaunchAgentActivationCalls(): void {
+  const activationCommands = new Set(["enable", "bootstrap", "kickstart"]);
+  expect(state.launchctlCalls.filter(([command]) => activationCommands.has(command ?? ""))).toEqual(
+    [],
+  );
+}
+
 function normalizeLaunchctlArgs(file: string, args: string[]): string[] {
   if (file === "launchctl") {
     return args;
@@ -238,6 +271,19 @@ vi.mock("./exec-file.js", () => ({
       return { stdout: state.listOutput, stderr: "", code: 0 };
     }
     if (call[0] === "print") {
+      if (call[1]?.startsWith("system/")) {
+        if (state.systemPrintError) {
+          return { stdout: "", stderr: state.systemPrintError, code: state.systemPrintCode };
+        }
+        if (!state.systemServiceLoaded) {
+          return { stdout: "", stderr: "Could not find service", code: 113 };
+        }
+        return {
+          stdout: state.systemPrintOutput || ["state = running", "pid = 5252"].join("\n"),
+          stderr: "",
+          code: 0,
+        };
+      }
       if (state.printNotLoadedRemaining > 0) {
         state.printNotLoadedRemaining -= 1;
         return { stdout: "", stderr: "Could not find service", code: 113 };
@@ -387,6 +433,10 @@ beforeEach(() => {
   state.launchctlCalls.length = 0;
   state.listOutput = "";
   state.printOutput = "";
+  state.systemPrintOutput = "";
+  state.systemPrintError = "";
+  state.systemPrintCode = 113;
+  state.systemServiceLoaded = false;
   state.printNotLoadedRemaining = 0;
   state.printError = "";
   state.printCode = 1;
@@ -1149,9 +1199,75 @@ describe("launchd bootstrap repair", () => {
       detail: "launchctl kickstart failed: permission denied",
     });
   });
+
+  it("refuses bootstrap repair when the same label is loaded as a system LaunchDaemon", async () => {
+    await withProcessPlatform("darwin", async () => {
+      state.systemServiceLoaded = true;
+      const repair = await repairLaunchAgentBootstrap({ env: createDefaultLaunchdEnv() });
+
+      expect(repair.ok).toBe(false);
+      if (repair.ok) {
+        throw new Error("expected bootstrap repair to fail");
+      }
+      expect(repair.status).toBe("system-launchdaemon-conflict");
+      expect(repair.detail).toContain(
+        "Existing system LaunchDaemon system/ai.openclaw.gateway detected by launchctl",
+      );
+      expect(repair.detail).not.toContain(
+        "/Library/LaunchDaemons/ai.openclaw.gateway.plist",
+      );
+      expect(state.launchctlCalls).toContainEqual(["print", "system/ai.openclaw.gateway"]);
+      expectNoLaunchAgentActivationCalls();
+    });
+  });
 });
 
 describe("launchd install", () => {
+  it("refuses to install a gui LaunchAgent over a loaded system LaunchDaemon", async () => {
+    await withProcessPlatform("darwin", async () => {
+      state.systemServiceLoaded = true;
+      const env = createDefaultLaunchdEnv();
+      let message = "";
+
+      try {
+        await installLaunchAgent({
+          env,
+          stdout: new PassThrough(),
+          programArguments: defaultProgramArguments,
+        });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+
+      expect(message).toContain(
+        "Existing system LaunchDaemon system/ai.openclaw.gateway detected by launchctl",
+      );
+      expect(message).not.toContain("/Library/LaunchDaemons/ai.openclaw.gateway.plist");
+      expect(state.files.has(resolveLaunchAgentPlistPath(env))).toBe(false);
+      expect(state.launchctlCalls).toContainEqual(["print", "system/ai.openclaw.gateway"]);
+      expectNoLaunchAgentActivationCalls();
+    });
+  });
+
+  it("refuses to install a gui LaunchAgent when a same-label system LaunchDaemon plist exists", async () => {
+    await withProcessPlatform("darwin", async () => {
+      const env = createDefaultLaunchdEnv();
+      state.files.set("/Library/LaunchDaemons/ai.openclaw.gateway.plist", "<plist/>");
+
+      await expect(
+        installLaunchAgent({
+          env,
+          stdout: new PassThrough(),
+          programArguments: defaultProgramArguments,
+        }),
+      ).rejects.toThrow("/Library/LaunchDaemons/ai.openclaw.gateway.plist");
+
+      expect(state.files.has(resolveLaunchAgentPlistPath(env))).toBe(false);
+      expect(state.launchctlCalls).toContainEqual(["print", "system/ai.openclaw.gateway"]);
+      expectNoLaunchAgentActivationCalls();
+    });
+  });
+
   it("enables service before bootstrap without self-restarting the fresh agent", async () => {
     const env = createDefaultLaunchdEnv();
     await installLaunchAgent({
@@ -1942,7 +2058,7 @@ describe("launchd install", () => {
     const serviceId = `${domain}/${label}`;
     expect(result).toEqual({ outcome: "completed" });
     expect(cleanStaleGatewayProcessesSync).toHaveBeenCalledWith(18789);
-    expect(state.launchctlCalls).toEqual([
+    expect(launchctlCallsWithoutSystemConflictProbe()).toEqual([
       ["enable", serviceId],
       ["kickstart", "-k", serviceId],
     ]);
@@ -1985,7 +2101,12 @@ describe("launchd install", () => {
     expect(plist).toContain("<key>StandardInPath</key>");
     expect(plist).toContain("<string>/dev/null</string>");
     expect(plist).toContain("<string>/Users/test/Library/Logs/openclaw/gateway.log</string>");
-    expect(launchctlCommandNames()).toEqual(["enable", "bootout", "enable", "bootstrap"]);
+    expect(launchctlCallsWithoutSystemConflictProbe().map(([command]) => command)).toEqual([
+      "enable",
+      "bootout",
+      "enable",
+      "bootstrap",
+    ]);
     expect(launchctlCommandNames()).not.toContain("kickstart");
   });
 
@@ -2023,7 +2144,13 @@ describe("launchd install", () => {
       stdout: new PassThrough(),
     });
 
-    expect(launchctlCommandNames()).toEqual(["enable", "bootout", "enable", "bootstrap", "print"]);
+    expect(launchctlCallsWithoutSystemConflictProbe().map(([command]) => command)).toEqual([
+      "enable",
+      "bootout",
+      "enable",
+      "bootstrap",
+      "print",
+    ]);
     expect(launchctlCommandNames()).not.toContain("kickstart");
   });
 
@@ -2177,6 +2304,25 @@ describe("launchd install", () => {
     expect(launchctlCommandNames()).not.toContain("bootout");
   });
 
+  it("refuses restart before activation when the same label is a system LaunchDaemon", async () => {
+    await withProcessPlatform("darwin", async () => {
+      state.systemServiceLoaded = true;
+
+      await expect(
+        restartLaunchAgent({
+          env: createDefaultLaunchdEnv(),
+          stdout: new PassThrough(),
+        }),
+      ).rejects.toThrow(
+        "Existing system LaunchDaemon system/ai.openclaw.gateway detected by launchctl",
+      );
+
+      expect(state.launchctlCalls).toEqual([["print", "system/ai.openclaw.gateway"]]);
+      expectNoLaunchAgentActivationCalls();
+      expect(launchdRestartHandoffState.scheduleDetachedLaunchdRestartHandoff).not.toHaveBeenCalled();
+    });
+  });
+
   it("surfaces the original kickstart failure when the service is still loaded", async () => {
     const env = createDefaultLaunchdEnv();
     state.kickstartError = "Input/output error";
@@ -2227,7 +2373,29 @@ describe("launchd install", () => {
       mode: "kickstart",
       waitForPid: process.pid,
     });
-    expect(state.launchctlCalls).toStrictEqual([]);
+    expectNoLaunchAgentActivationCalls();
+  });
+
+  it("refuses detached restart handoff when the same label is a system LaunchDaemon", async () => {
+    await withProcessPlatform("darwin", async () => {
+      state.systemServiceLoaded = true;
+      const env = createDefaultLaunchdEnv();
+
+      await expect(
+        withProcessEnv({ LAUNCH_JOB_LABEL: "ai.openclaw.gateway" }, async () =>
+          restartLaunchAgent({
+            env,
+            stdout: new PassThrough(),
+          }),
+        ),
+      ).rejects.toThrow(
+        "Existing system LaunchDaemon system/ai.openclaw.gateway detected by launchctl",
+      );
+
+      expect(launchdRestartHandoffState.scheduleDetachedLaunchdRestartHandoff).not.toHaveBeenCalled();
+      expect(state.launchctlCalls).toEqual([["print", "system/ai.openclaw.gateway"]]);
+      expectNoLaunchAgentActivationCalls();
+    });
   });
 
   it("hands plist reload off when current LaunchAgent needs rewritten paths", async () => {
@@ -2267,7 +2435,7 @@ describe("launchd install", () => {
       waitForPid: process.pid,
     });
     expect(state.files.get(plistPath)).toContain("/Users/test/Library/Logs/openclaw/gateway.log");
-    expect(state.launchctlCalls).toStrictEqual([]);
+    expectNoLaunchAgentActivationCalls();
   });
 
   it("surfaces detached handoff failures", async () => {
@@ -2312,7 +2480,7 @@ describe("launchd install", () => {
       mode: "kickstart",
       waitForPid: process.pid,
     });
-    expect(state.launchctlCalls).toStrictEqual([]);
+    expectNoLaunchAgentActivationCalls();
   });
 
   it("does not hand restart off for unrelated inherited XPC service names", async () => {

@@ -51,6 +51,7 @@ const LAUNCH_AGENT_ENV_FILE_MODE = 0o600;
 const LAUNCH_AGENT_ENV_WRAPPER_MODE = 0o700;
 const LAUNCH_AGENT_ENV_DIR_NAME = "service-env";
 const LAUNCH_AGENT_STDERR_PATH = "/dev/null";
+const LAUNCH_DAEMON_SYSTEM_DIR = "/Library/LaunchDaemons";
 const OPENCLAW_UPDATE_LAUNCHD_LABEL_PREFIX = "ai.openclaw.update.";
 const OPENCLAW_MANUAL_UPDATE_LAUNCHD_LABEL_PATTERN = /^ai\.openclaw\.manual-update\.\d+$/;
 const OPENCLAW_PROFILE_UPDATE_LAUNCHD_LABEL_PATTERN =
@@ -158,6 +159,10 @@ function resolveLaunchAgentPlistPathForLabel(
 ): string {
   const home = toPosixPath(resolveHomeDir(env));
   return path.posix.join(home, "Library", "LaunchAgents", `${label}.plist`);
+}
+
+function resolveSystemLaunchDaemonPlistPathForLabel(label: string): string {
+  return path.posix.join(LAUNCH_DAEMON_SYSTEM_DIR, `${label}.plist`);
 }
 
 function resolveLaunchAgentEnvDir(env: GatewayServiceEnv): string {
@@ -373,6 +378,63 @@ async function execLaunchctl(
   const file = isWindows ? getWindowsCmdExePath() : "launchctl";
   const fileArgs = isWindows ? ["/d", "/s", "/c", "launchctl", ...args] : args;
   return await execFileUtf8(file, fileArgs, isWindows ? { windowsHide: true } : {});
+}
+
+type SystemLaunchDaemonConflict =
+  | {
+      detectedBy: "launchctl";
+      serviceTarget: string;
+    }
+  | {
+      detectedBy: "plist";
+      serviceTarget: string;
+      plistPath: string;
+    };
+
+async function resolveSystemLaunchDaemonConflict(
+  label: string,
+): Promise<SystemLaunchDaemonConflict | null> {
+  if (process.platform !== "darwin") {
+    return null;
+  }
+  const plistPath = resolveSystemLaunchDaemonPlistPathForLabel(label);
+  const serviceTarget = `system/${label}`;
+  const printed = await execLaunchctl(["print", serviceTarget]);
+  if (printed.code === 0) {
+    return { detectedBy: "launchctl", serviceTarget };
+  }
+  try {
+    await fs.access(plistPath);
+    return { detectedBy: "plist", serviceTarget, plistPath };
+  } catch {
+    return null;
+  }
+}
+
+function formatSystemLaunchDaemonConflict(conflict: SystemLaunchDaemonConflict): string {
+  const detection =
+    conflict.detectedBy === "launchctl"
+      ? `Existing system LaunchDaemon ${conflict.serviceTarget} detected by launchctl.`
+      : `Existing system LaunchDaemon plist detected at ${conflict.plistPath}.`;
+  const recovery =
+    conflict.detectedBy === "launchctl"
+      ? `Keep the system LaunchDaemon, or unload it with \`sudo launchctl bootout ${conflict.serviceTarget}\` and remove its actual plist before retrying.`
+      : `Keep the system LaunchDaemon, or remove it first with \`sudo launchctl bootout ${conflict.serviceTarget}\` and \`sudo rm ${conflict.plistPath}\`, then retry.`;
+  return [
+    detection,
+    "Refusing to create or activate a gui-domain LaunchAgent for the same gateway label because duplicate launchd managers can restart-loop the gateway.",
+    recovery,
+  ].join("\n");
+}
+
+async function assertNoSystemLaunchDaemonConflict(label: string): Promise<void> {
+  const conflict = await resolveSystemLaunchDaemonConflict(label);
+  if (!conflict) {
+    return;
+  }
+  // A system-domain job owns this label across users; adding a gui LaunchAgent
+  // would create dueling KeepAlive managers for the same gateway port.
+  throw new Error(formatSystemLaunchDaemonConflict(conflict));
 }
 
 export function parseLaunchctlListOpenClawUpdateJobs(
@@ -776,6 +838,7 @@ type LaunchAgentBootstrapRepairResult =
       status: "bootstrap-failed" | "kickstart-failed";
       detail?: string;
     }
+  | { ok: false; status: "system-launchdaemon-conflict"; detail: string }
   | { ok: false; status: "gui-session-unavailable"; detail: string; domain: string };
 
 function isLaunchctlAlreadyLoaded(res: { stdout: string; stderr: string; code: number }): boolean {
@@ -791,6 +854,14 @@ export async function repairLaunchAgentBootstrap(args: {
   const label = resolveLaunchAgentLabel({ env });
   const plistPath = resolveLaunchAgentPlistPath(env);
   const serviceTarget = `${domain}/${label}`;
+  const conflict = await resolveSystemLaunchDaemonConflict(label);
+  if (conflict) {
+    return {
+      ok: false,
+      status: "system-launchdaemon-conflict",
+      detail: formatSystemLaunchDaemonConflict(conflict),
+    };
+  }
   await execLaunchctl(["enable", serviceTarget]);
   const boot = await execLaunchctl(["bootstrap", domain, plistPath]);
   let repairStatus: "repaired" | "already-loaded" = "repaired";
@@ -1073,11 +1144,13 @@ async function writeLaunchAgentPlist({
   stdout,
   warn,
 }: GatewayServiceInstallArgs): Promise<{ plistPath: string; stdoutPath: string }> {
+  const label = resolveLaunchAgentLabel({ env });
+  await assertNoSystemLaunchDaemonConflict(label);
+
   const { logDir, stdoutPath } = resolveGatewaySupervisorLogPaths(env, { platform: "darwin" });
   await ensureSecureDirectory(logDir);
 
   const domain = resolveGuiDomain();
-  const label = resolveLaunchAgentLabel({ env });
   for (const legacyLabel of resolveLegacyGatewayLaunchAgentLabels(env.OPENCLAW_PROFILE)) {
     const legacyPlistPath = resolveLaunchAgentPlistPathForLabel(env, legacyLabel);
     await execLaunchctl(["bootout", domain, legacyPlistPath]);
@@ -1255,6 +1328,7 @@ export async function restartLaunchAgent({
   const label = resolveLaunchAgentLabel({ env: serviceEnv });
   const plistPath = resolveLaunchAgentPlistPath(serviceEnv);
   const serviceTarget = `${domain}/${label}`;
+  await assertNoSystemLaunchDaemonConflict(label);
 
   // Restart requests issued from inside the managed gateway process tree need a
   // detached handoff. A direct `kickstart -k` would terminate the caller before
