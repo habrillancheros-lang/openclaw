@@ -5,6 +5,7 @@ import OpenClawProtocol
 import OSLog
 
 private let gatewayConnectionLogger = Logger(subsystem: "ai.openclaw", category: "gateway.connection")
+private let defaultChatSendRequestTimeoutMs = 30000
 
 enum GatewayAgentChannel: String, Codable, CaseIterable {
     case last
@@ -96,6 +97,7 @@ actor GatewayConnection {
         case sessionsPreview = "sessions.preview"
         case chatSend = "chat.send"
         case chatAbort = "chat.abort"
+        case agentWait = "agent.wait"
         case skillsStatus = "skills.status"
         case skillsInstall = "skills.install"
         case skillsUpdate = "skills.update"
@@ -967,6 +969,66 @@ extension GatewayConnection {
 
     // MARK: - Chat
 
+    struct AgentWaitCompletion: Decodable, Equatable {
+        let runId: String?
+        let status: String?
+        let error: String?
+        let endedAt: Double?
+        let stopReason: String?
+        let timeoutPhase: String?
+        let providerStarted: Bool?
+        let pendingError: Bool?
+        let livenessState: String?
+        let yielded: Bool?
+        let aborted: Bool?
+
+        var completed: Bool {
+            switch Self.normalized(self.status) {
+            case "ok", "completed", "success", "succeeded":
+                true
+            default:
+                false
+            }
+        }
+
+        var shouldReconcile: Bool {
+            let status = Self.normalized(self.status)
+            if self.completed || ["error", "failed", "aborted", "cancelled", "canceled", "killed", "timed_out"]
+                .contains(status)
+            {
+                return true
+            }
+            guard status == "timeout", self.pendingError != true else { return false }
+
+            let stopReason = Self.normalized(self.stopReason)
+            let timeoutPhase = Self.normalized(self.timeoutPhase)
+            let terminalTimeoutPhase = ["preflight", "provider", "post_turn"].contains(timeoutPhase)
+            let hasTerminalMetadata = self.endedAt != nil ||
+                !Self.normalized(self.error).isEmpty ||
+                !stopReason.isEmpty ||
+                !Self.normalized(self.livenessState).isEmpty ||
+                self.yielded == true ||
+                self.aborted == true
+            let providerTimeout = self.providerStarted == true && stopReason != "restart"
+            return terminalTimeoutPhase || hasTerminalMetadata || providerTimeout
+        }
+
+        private static func normalized(_ value: String?) -> String {
+            (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+    }
+
+    func agentWait(runId rawRunId: String, timeoutMs: Int) async throws -> AgentWaitCompletion {
+        let runId = rawRunId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await self.requestDecoded(
+            method: .agentWait,
+            params: [
+                "runId": AnyCodable(runId),
+                "timeoutMs": AnyCodable(timeoutMs),
+            ],
+            timeoutMs: Double(max(1, Int(ceil(Double(timeoutMs) / 1000.0)) + 5) * 1000))
+    }
+
     func chatHistory(
         sessionKey: String,
         agentID: String? = nil,
@@ -1006,7 +1068,8 @@ extension GatewayConnection {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
-        timeoutMs: Int = 30000,
+        agentRunTimeoutMs: Int = defaultChatSendRequestTimeoutMs,
+        requestTimeoutMs: Int = defaultChatSendRequestTimeoutMs,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -1015,7 +1078,7 @@ extension GatewayConnection {
             "sessionKey": AnyCodable(resolvedKey),
             "message": AnyCodable(message),
             "idempotencyKey": AnyCodable(idempotencyKey),
-            "timeoutMs": AnyCodable(timeoutMs),
+            "timeoutMs": AnyCodable(agentRunTimeoutMs),
         ]
         if let agentID = agentID?.trimmingCharacters(in: .whitespacesAndNewlines), !agentID.isEmpty {
             params["agentId"] = AnyCodable(agentID)
@@ -1048,12 +1111,15 @@ extension GatewayConnection {
             let data = try await request(
                 method: Method.chatSend.rawValue,
                 params: params,
-                timeoutMs: Double(timeoutMs),
+                timeoutMs: Double(requestTimeoutMs),
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
             return try self.decoder.decode(OpenClawChatSendResponse.self, from: data)
         }
-        return try await self.requestDecoded(method: .chatSend, params: params, timeoutMs: Double(timeoutMs))
+        return try await self.requestDecoded(
+            method: .chatSend,
+            params: params,
+            timeoutMs: Double(requestTimeoutMs))
     }
 
     func chatAbort(sessionKey: String, runId: String) async throws -> Bool {

@@ -241,8 +241,9 @@ private func makeViewModel(
     listSessionsHook: (
         @Sendable (TestSessionListQuery) async throws -> OpenClawChatSessionsListResponse?)? = nil,
     sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)? = nil,
-    sendMessageStatus: String = "ok",
+    sendMessageStatus: String = "started",
     waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)? = nil,
+    pendingRunTimeoutMs: UInt64 = 120_000,
     healthResponses: [Bool] = [true],
     initialThinkingLevel: String? = nil,
     modelPickerStore: ChatModelPickerStore? = nil,
@@ -277,6 +278,7 @@ private func makeViewModel(
         sendMessageHook: sendMessageHook,
         sendMessageStatus: sendMessageStatus,
         waitForRunCompletionHook: waitForRunCompletionHook,
+        pendingRunTimeoutMs: pendingRunTimeoutMs,
         healthResponses: healthResponses)
     let vm = OpenClawChatViewModel(
         sessionKey: sessionKey,
@@ -513,6 +515,7 @@ private actor TestChatTransportState {
     var sentThinkingLevels: [String] = []
     var abortedRunIds: [String] = []
     var waitCompletionRunIds: [String] = []
+    var waitCompletionTimeoutsMs: [Int] = []
     var patchedModels: [String?] = []
     var patchedModelTargets: [(sessionKey: String, agentID: String?)] = []
     var patchedThinkingLevels: [String] = []
@@ -546,6 +549,7 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
     private let sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)?
     private let sendMessageStatus: String
     private let waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)?
+    private let pendingRunTimeoutMsValue: UInt64
     private let healthResponses: [Bool]
 
     private let stream: AsyncStream<OpenClawChatTransportEvent>
@@ -571,8 +575,9 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
         listSessionsHook: (
             @Sendable (TestSessionListQuery) async throws -> OpenClawChatSessionsListResponse?)? = nil,
         sendMessageHook: (@Sendable (String) async throws -> OpenClawChatSendResponse)? = nil,
-        sendMessageStatus: String = "ok",
+        sendMessageStatus: String = "started",
         waitForRunCompletionHook: (@Sendable (String, Int) async -> Bool)? = nil,
+        pendingRunTimeoutMs: UInt64 = 120_000,
         healthResponses: [Bool] = [true])
     {
         self.historyResponses = historyResponses
@@ -595,6 +600,7 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
         self.sendMessageHook = sendMessageHook
         self.sendMessageStatus = sendMessageStatus
         self.waitForRunCompletionHook = waitForRunCompletionHook
+        self.pendingRunTimeoutMsValue = pendingRunTimeoutMs
         self.healthResponses = healthResponses
         var cont: AsyncStream<OpenClawChatTransportEvent>.Continuation!
         self.stream = AsyncStream { c in
@@ -815,8 +821,13 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
         return self.healthResponses.last ?? true
     }
 
+    var pendingRunTimeoutMs: UInt64 {
+        self.pendingRunTimeoutMsValue
+    }
+
     func waitForRunCompletion(runId: String, timeoutMs: Int) async -> Bool {
         await self.state.waitCompletionRunIdsAppend(runId)
+        await self.state.waitCompletionTimeoutsMsAppend(timeoutMs)
         return await self.waitForRunCompletionHook?(runId, timeoutMs) ?? false
     }
 
@@ -894,6 +905,10 @@ private final class TestChatTransport: @unchecked Sendable, OpenClawChatTranspor
         await self.state.waitCompletionRunIds
     }
 
+    func waitCompletionTimeoutsMs() async -> [Int] {
+        await self.state.waitCompletionTimeoutsMs
+    }
+
     func createdSessionKeys() async -> [String] {
         await self.state.createdSessionKeys
     }
@@ -968,6 +983,10 @@ extension TestChatTransportState {
 
     fileprivate func waitCompletionRunIdsAppend(_ v: String) {
         self.waitCompletionRunIds.append(v)
+    }
+
+    fileprivate func waitCompletionTimeoutsMsAppend(_ v: Int) {
+        self.waitCompletionTimeoutsMs.append(v)
     }
 
     fileprivate func sentThinkingLevelsAppend(_ v: String) {
@@ -2654,6 +2673,36 @@ struct ChatViewModelTests {
         }
     }
 
+    @Test func `completion wait uses default shared timeout`() async throws {
+        let sessionId = "sess-main"
+        let history = historyPayload(sessionId: sessionId)
+        let (transport, vm) = await makeViewModel(historyResponses: [history])
+        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+
+        await sendUserMessage(vm, text: "hello")
+        try await waitUntil("agent wait called") {
+            await !(transport.waitCompletionTimeoutsMs()).isEmpty
+        }
+
+        #expect(await transport.waitCompletionTimeoutsMs() == [120_000])
+    }
+
+    @Test func `completion wait uses transport opted in timeout`() async throws {
+        let sessionId = "sess-main"
+        let history = historyPayload(sessionId: sessionId)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [history],
+            pendingRunTimeoutMs: 300_000)
+        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+
+        await sendUserMessage(vm, text: "hello")
+        try await waitUntil("agent wait called") {
+            await !(transport.waitCompletionTimeoutsMs()).isEmpty
+        }
+
+        #expect(await transport.waitCompletionTimeoutsMs() == [300_000])
+    }
+
     @Test func `agent lifecycle end refreshes history and clears pending run`() async throws {
         let sessionId = "sess-main"
         let now = (Date().timeIntervalSince1970 * 1000) + 10000
@@ -2723,7 +2772,9 @@ struct ChatViewModelTests {
     @Test func `terminal ok send ack clears pending run without waiting for completion`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId, messages: [])
-        let (transport, vm) = await makeViewModel(historyResponses: [history, history])
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [history, history],
+            sendMessageHook: { runId in OpenClawChatSendResponse(runId: runId, status: "ok") })
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
 
         await sendUserMessage(vm, text: "cached")

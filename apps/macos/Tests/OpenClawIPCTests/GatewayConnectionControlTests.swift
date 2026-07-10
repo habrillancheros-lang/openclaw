@@ -605,6 +605,309 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
         #expect(identity.contract == "global|primary|work")
     }
 
+    @Test func `agent wait reconciles terminal failures but not active wait deadlines`() throws {
+        let error = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(#"{"runId":"run-error","status":"error","error":"provider failed"}"#.utf8))
+        let terminalTimeout = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(#"{"runId":"run-timeout","status":"timeout","endedAt":123}"#.utf8))
+        let activeTimeout = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(#"{"runId":"run-active","status":"timeout"}"#.utf8))
+        let pendingError = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(
+                #"{"runId":"run-pending","status":"timeout","pendingError":true,"timeoutPhase":"provider"}"#
+                    .utf8))
+
+        #expect(error.shouldReconcile)
+        #expect(terminalTimeout.shouldReconcile)
+        #expect(!activeTimeout.shouldReconcile)
+        #expect(!pendingError.shouldReconcile)
+    }
+
+    @Test func `agent wait sends run id and timeout`() async throws {
+        let recorder = WebSocketMessageRecorder()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
+                recorder.append(message)
+                guard sendIndex > 0,
+                      let data = Self.messageData(message),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = json["id"] as? String
+                else { return }
+                task.emitReceiveSuccess(.data(Self.agentWaitCompletedResponseData(id: id)))
+            })
+        })
+        let connection = GatewayConnection(
+            configProvider: {
+                (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil)
+            },
+            sessionBox: WebSocketSessionBox(session: session))
+
+        let transport = MacGatewayChatTransport(gateway: connection)
+        let completed = await transport.waitForRunCompletion(runId: " run-first ", timeoutMs: 300_000)
+        await connection.shutdown()
+
+        #expect(completed)
+
+        guard let waitMessage = recorder.snapshot().reversed().first(where: { message in
+            guard let data = Self.messageData(message),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return json["method"] as? String == "agent.wait"
+        }) else {
+            Issue.record("expected agent.wait websocket payload")
+            return
+        }
+
+        guard let payloadData = Self.messageData(waitMessage) else {
+            Issue.record("unexpected agent.wait websocket message type")
+            return
+        }
+
+        let json = try JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
+        let params = json?["params"] as? [String: Any]
+        #expect(params?["runId"] as? String == "run-first")
+        #expect(params?["timeoutMs"] as? Int == 300_000)
+    }
+
+    @Test func `chat send default keeps request sized agent run timeout`() async throws {
+        let recorder = WebSocketMessageRecorder()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
+                recorder.append(message)
+                guard sendIndex > 0,
+                      let data = Self.messageData(message),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = json["id"] as? String
+                else { return }
+                task.emitReceiveSuccess(.data(Self.chatSendOkResponseData(id: id)))
+            })
+        })
+        let connection = GatewayConnection(
+            configProvider: {
+                (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil)
+            },
+            sessionBox: WebSocketSessionBox(session: session))
+
+        _ = try await connection.chatSend(
+            sessionKey: "main",
+            message: "hello",
+            thinking: nil,
+            idempotencyKey: "chat-1",
+            attachments: [])
+        await connection.shutdown()
+
+        guard let chatMessage = recorder.snapshot().reversed().first(where: { message in
+            guard let data = Self.messageData(message),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return json["method"] as? String == "chat.send"
+        }) else {
+            Issue.record("expected chat.send websocket payload")
+            return
+        }
+
+        guard let payloadData = Self.messageData(chatMessage) else {
+            Issue.record("unexpected chat.send websocket message type")
+            return
+        }
+
+        let json = try JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
+        let params = json?["params"] as? [String: Any]
+        #expect(params?["timeoutMs"] as? Int == 30000)
+    }
+
+    @Test func `chat send explicit agent run timeout controls gateway parameter`() async throws {
+        let recorder = WebSocketMessageRecorder()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
+                recorder.append(message)
+                guard sendIndex > 0,
+                      let data = Self.messageData(message),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = json["id"] as? String
+                else { return }
+                task.emitReceiveSuccess(.data(Self.chatSendOkResponseData(id: id)))
+            })
+        })
+        let connection = GatewayConnection(
+            configProvider: {
+                (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil)
+            },
+            sessionBox: WebSocketSessionBox(session: session))
+
+        _ = try await connection.chatSend(
+            sessionKey: "main",
+            message: "hello",
+            thinking: nil,
+            idempotencyKey: "chat-1",
+            attachments: [],
+            agentRunTimeoutMs: 120_000,
+            requestTimeoutMs: 30000)
+        await connection.shutdown()
+
+        guard let chatMessage = recorder.snapshot().reversed().first(where: { message in
+            guard let data = Self.messageData(message),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return json["method"] as? String == "chat.send"
+        }) else {
+            Issue.record("expected chat.send websocket payload")
+            return
+        }
+
+        guard let payloadData = Self.messageData(chatMessage) else {
+            Issue.record("unexpected chat.send websocket message type")
+            return
+        }
+
+        let json = try JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
+        let params = json?["params"] as? [String: Any]
+        #expect(params?["timeoutMs"] as? Int == 120_000)
+    }
+
+    @Test func `mac chat transport exposes first-run sized pending timeout`() {
+        let transport = MacGatewayChatTransport()
+
+        #expect(transport.pendingRunTimeoutMs == 300_000)
+    }
+
+    @Test func `mac chat transport keeps first-run budget for direct and targeted sends`() async throws {
+        let recorder = WebSocketMessageRecorder()
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
+                recorder.append(message)
+                guard sendIndex > 0,
+                      let data = Self.messageData(message),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = json["id"] as? String
+                else { return }
+                task.emitReceiveSuccess(.data(Self.chatSendOkResponseData(id: id)))
+            })
+        })
+        let connection = GatewayConnection(
+            configProvider: {
+                (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil)
+            },
+            sessionBox: WebSocketSessionBox(session: session))
+        let transport = MacGatewayChatTransport(gateway: connection)
+
+        _ = try await transport.sendMessage(
+            sessionKey: "main",
+            message: "hello",
+            thinking: "off",
+            idempotencyKey: "chat-1",
+            attachments: [])
+        _ = try await transport.sendMessage(
+            sessionKey: "main",
+            agentID: "agent-a",
+            expectedSessionRoutingContract: "per-sender|main|agent-a",
+            message: "targeted hello",
+            thinking: "off",
+            idempotencyKey: "chat-2",
+            attachments: [])
+        await connection.shutdown()
+
+        let chatParams = recorder.snapshot().compactMap { message -> [String: Any]? in
+            guard let data = Self.messageData(message),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            guard json["method"] as? String == "chat.send" else { return nil }
+            return json["params"] as? [String: Any]
+        }
+
+        #expect(chatParams.count == 2)
+        #expect(chatParams.map { $0["timeoutMs"] as? Int } == [300_000, 300_000])
+        #expect(chatParams.last?["agentId"] as? String == "agent-a")
+    }
+
+    @Test func `outbox route lease targeted send keeps first-run budget`() async throws {
+        let stateDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-outbox-timeout-\(UUID().uuidString)", isDirectory: true)
+        let configURL = stateDir.appendingPathComponent("openclaw.json")
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        try Data(#"{"gateway":{"mode":"local"}}"#.utf8).write(to: configURL)
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+
+        try await TestIsolation.withEnvValues([
+            "OPENCLAW_CONFIG_PATH": configURL.path,
+            "OPENCLAW_STATE_DIR": stateDir.path,
+        ]) {
+            let currentGatewayID = await MainActor.run {
+                MacChatTranscriptCache.currentGatewayID()
+            }
+            let outboxGatewayID = try #require(currentGatewayID)
+            let recorder = WebSocketMessageRecorder()
+            let session = GatewayTestWebSocketSession(taskFactory: {
+                GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
+                    recorder.append(message)
+                    guard sendIndex > 0,
+                          let data = Self.messageData(message),
+                          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let id = json["id"] as? String,
+                          let method = json["method"] as? String
+                    else { return }
+                    let response = switch method {
+                    case "agents.list": Self.agentsListResponseData(id: id)
+                    case "chat.send": Self.chatSendOkResponseData(id: id)
+                    default: GatewayWebSocketTestSupport.okResponseData(id: id)
+                    }
+                    task.emitReceiveSuccess(.data(response))
+                })
+            })
+            let connection = GatewayConnection(
+                configProvider: {
+                    (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil)
+                },
+                sessionBox: WebSocketSessionBox(session: session))
+
+            _ = try await connection.request(method: "health", params: [:], timeoutMs: 1000)
+            let capabilitySnapshot = try Self.routingCapabilitySnapshot()
+            await connection._test_handlePush(
+                .snapshot(capabilitySnapshot),
+                socketGeneration: 1)
+            let transport = MacGatewayChatTransport(
+                gateway: connection,
+                outboxGatewayID: outboxGatewayID)
+            switch await transport.acquireOutboxRouteLease() {
+            case let .available(lease):
+                do {
+                    _ = try await lease.sendMessage(
+                        sessionKey: "main",
+                        agentID: "agent-a",
+                        message: "queued hello",
+                        thinking: "off",
+                        idempotencyKey: "outbox-1",
+                        attachments: [])
+                } catch {
+                    await connection.shutdown()
+                    throw error
+                }
+                await connection.shutdown()
+
+                let chatParams = recorder.snapshot().compactMap { message -> [String: Any]? in
+                    guard let data = Self.messageData(message),
+                          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          json["method"] as? String == "chat.send"
+                    else { return nil }
+                    return json["params"] as? [String: Any]
+                }
+
+                #expect(lease.sessionRoutingContract == "per-sender|main|main")
+                #expect(chatParams.count == 1)
+                #expect(chatParams.first?["agentId"] as? String == "agent-a")
+                #expect(chatParams.first?["expectedSessionRoutingContract"] as? String == "per-sender|main|main")
+                #expect(chatParams.first?["timeoutMs"] as? Int == 300_000)
+            case let .unavailable(reason):
+                await connection.shutdown()
+                Issue.record("expected outbox route lease, got unavailable: \(reason ?? "nil")")
+            }
+        }
+    }
+
     @Test(arguments: [
         (
             #"{"defaultId":"main","mainKey":"main","scope":"per-sender","agents":[{"id":"main","model":{"primary":"openai/gpt-5.5"}}]}"#,
@@ -637,6 +940,42 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
         }
     }
 
+    private static func routingCapabilitySnapshot() throws -> HelloOk {
+        let json = """
+        {
+          "type": "hello-ok",
+          "protocol": 2,
+          "server": { "version": "test", "connId": "test" },
+          "features": { "capabilities": ["chat-send-routing-contract"] },
+          "snapshot": {
+            "presence": [],
+            "health": {},
+            "stateVersion": { "presence": 0, "health": 0 },
+            "uptimeMs": 0
+          },
+          "auth": {},
+          "policy": {}
+        }
+        """
+        return try JSONDecoder().decode(HelloOk.self, from: Data(json.utf8))
+    }
+
+    private static func agentsListResponseData(id: String) -> Data {
+        Data("""
+        {
+          "type": "res",
+          "id": "\(id)",
+          "ok": true,
+          "payload": {
+            "defaultId": "main",
+            "mainKey": "main",
+            "scope": "per-sender",
+            "agents": [ { "id": "main" } ]
+          }
+        }
+        """.utf8)
+    }
+
     private static func chatSendOkResponseData(id: String) -> Data {
         Data("""
         {
@@ -644,6 +983,17 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
           "id": "\(id)",
           "ok": true,
           "payload": { "runId": "chat-1", "status": "ok" }
+        }
+        """.utf8)
+    }
+
+    private static func agentWaitCompletedResponseData(id: String) -> Data {
+        Data("""
+        {
+          "type": "res",
+          "id": "\(id)",
+          "ok": true,
+          "payload": { "runId": "run-first", "status": "completed" }
         }
         """.utf8)
     }

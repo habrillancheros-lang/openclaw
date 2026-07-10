@@ -19,6 +19,8 @@ private enum WebChatSwiftUILayout {
 }
 
 struct MacGatewayChatTransport: OpenClawChatTransport {
+    private static let agentRunTimeoutMs = 300_000
+
     /// Shared across transport value copies so the live view model and its
     /// snapshot observer cannot diverge on the owner of the bare global alias.
     private final class RoutingIdentity: @unchecked Sendable {
@@ -50,10 +52,12 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         let agentID: String?
     }
 
+    private let gateway: GatewayConnection
     private let outboxGatewayID: String?
     private let routingIdentity: RoutingIdentity
 
-    init(outboxGatewayID: String? = nil, defaultGlobalAgentID: String? = nil) {
+    init(gateway: GatewayConnection = .shared, outboxGatewayID: String? = nil, defaultGlobalAgentID: String? = nil) {
+        self.gateway = gateway
         self.outboxGatewayID = outboxGatewayID
         self.routingIdentity = RoutingIdentity(defaultGlobalAgentID: defaultGlobalAgentID)
     }
@@ -86,20 +90,24 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         return params
     }
 
+    var pendingRunTimeoutMs: UInt64 {
+        300_000
+    }
+
     var outboxRequiresSessionRoutingContract: Bool {
         true
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
         let target = self.sessionTarget(for: sessionKey)
-        return try await GatewayConnection.shared.chatHistory(
+        return try await self.gateway.chatHistory(
             sessionKey: target.sessionKey,
             agentID: target.agentID)
     }
 
     func listModels() async throws -> [OpenClawChatModelChoice] {
         do {
-            let data = try await GatewayConnection.shared.request(
+            let data = try await self.gateway.request(
                 method: "models.list",
                 params: [:],
                 timeoutMs: 15000)
@@ -115,7 +123,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
     func abortRun(sessionKey: String, runId: String) async throws {
         var params = self.sessionParams(for: sessionKey, key: "sessionKey")
         params["runId"] = AnyCodable(runId)
-        _ = try await GatewayConnection.shared.request(
+        _ = try await self.gateway.request(
             method: "chat.abort",
             params: params,
             timeoutMs: 10000)
@@ -140,12 +148,12 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         if archived {
             params["archived"] = AnyCodable(true)
         }
-        let data = try await GatewayConnection.shared.request(
+        let data = try await self.gateway.request(
             method: "sessions.list",
             params: params,
             timeoutMs: 15000)
         let decoded = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: data)
-        let mainSessionKey = await GatewayConnection.shared.cachedMainSessionKey()
+        let mainSessionKey = await self.gateway.cachedMainSessionKey()
         let defaults = decoded.defaults.map {
             OpenClawChatSessionsDefaults(
                 modelProvider: $0.modelProvider,
@@ -185,7 +193,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
             params["agentId"] = AnyCodable(agentID)
         }
         params["model"] = model.map(AnyCodable.init) ?? AnyCodable(NSNull())
-        let data = try await GatewayConnection.shared.request(
+        let data = try await self.gateway.request(
             method: "sessions.patch",
             params: params,
             timeoutMs: 15000)
@@ -195,7 +203,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
     func setSessionThinking(sessionKey: String, thinkingLevel: String) async throws {
         var params = self.sessionParams(for: sessionKey)
         params["thinkingLevel"] = AnyCodable(thinkingLevel)
-        _ = try await GatewayConnection.shared.request(
+        _ = try await self.gateway.request(
             method: "sessions.patch",
             params: params,
             timeoutMs: 15000)
@@ -209,13 +217,14 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         let target = self.sessionTarget(for: sessionKey)
-        return try await GatewayConnection.shared.chatSend(
+        return try await self.gateway.chatSend(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
             message: message,
             thinking: thinking,
             idempotencyKey: idempotencyKey,
-            attachments: attachments)
+            attachments: attachments,
+            agentRunTimeoutMs: Self.agentRunTimeoutMs)
     }
 
     func sendMessage(
@@ -231,8 +240,8 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         if let outboxGatewayID {
             try await Self.requireGateway(outboxGatewayID)
         }
-        guard let route = await GatewayConnection.shared.captureRoute(),
-              let supportsRoutingContract = await GatewayConnection.shared.supportsServerCapability(
+        guard let route = await self.gateway.captureRoute(),
+              let supportsRoutingContract = await self.gateway.supportsServerCapability(
                   .chatSendRoutingContract,
                   ifCurrentRoute: route)
         else { throw OpenClawChatTransportSendError.notDispatched }
@@ -242,7 +251,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         let guardedContract = OpenClawChatSessionRoutingContract.expectedValue(
             expectedSessionRoutingContract,
             serverSupportsGuard: supportsRoutingContract)
-        return try await GatewayConnection.shared.chatSend(
+        return try await self.gateway.chatSend(
             sessionKey: target.sessionKey,
             agentID: agentID ?? target.agentID,
             expectedSessionRoutingContract: guardedContract,
@@ -250,6 +259,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
+            agentRunTimeoutMs: Self.agentRunTimeoutMs,
             ifCurrentRoute: route,
             distinguishPreDispatchRouteChange: true)
     }
@@ -258,23 +268,23 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         guard let outboxGatewayID else { return .unavailable(reason: nil) }
         let currentGatewayID = await MainActor.run { MacChatTranscriptCache.currentGatewayID() }
         guard currentGatewayID == outboxGatewayID,
-              let route = await GatewayConnection.shared.captureRoute()
+              let route = await self.gateway.captureRoute()
         else { return .unavailable(reason: nil) }
-        guard let supportsRoutingContract = await GatewayConnection.shared.supportsServerCapability(
+        guard let supportsRoutingContract = await self.gateway.supportsServerCapability(
             .chatSendRoutingContract,
             ifCurrentRoute: route)
         else { return .unavailable(reason: nil) }
         guard supportsRoutingContract else {
             return .unavailable(reason: OpenClawChatTransportUpgradeMessage.routingContract)
         }
-        guard let routingIdentity = try? await GatewayConnection.shared.sessionRoutingIdentity(
+        guard let routingIdentity = try? await self.gateway.sessionRoutingIdentity(
             ifCurrentRoute: route)
         else { return .unavailable(reason: nil) }
         let routingContract = routingIdentity.contract
         return .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: { sessionKey, agentID, message, thinking, idempotencyKey, attachments in
                 try await Self.requireGateway(outboxGatewayID)
-                return try await GatewayConnection.shared.chatSend(
+                return try await self.gateway.chatSend(
                     sessionKey: sessionKey,
                     agentID: agentID,
                     expectedSessionRoutingContract: routingContract,
@@ -282,12 +292,13 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
                     thinking: thinking,
                     idempotencyKey: idempotencyKey,
                     attachments: attachments,
+                    agentRunTimeoutMs: Self.agentRunTimeoutMs,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
             requestTargetedHistory: { sessionKey, agentID in
                 try await Self.requireGateway(outboxGatewayID)
-                return try await GatewayConnection.shared.chatHistory(
+                return try await self.gateway.chatHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
                     ifCurrentRoute: route)
@@ -314,7 +325,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         if let agentID = Self.agentID(fromSessionKey: sessionKey) ?? self.routingIdentity.currentAgentID() {
             params["agentId"] = AnyCodable(agentID)
         }
-        let data = try await GatewayConnection.shared.request(
+        let data = try await self.gateway.request(
             method: "commands.list",
             params: params,
             timeoutMs: 15000)
@@ -346,7 +357,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         if let worktree {
             params["worktree"] = AnyCodable(worktree)
         }
-        let data = try await GatewayConnection.shared.request(
+        let data = try await self.gateway.request(
             method: "sessions.create",
             params: params,
             timeoutMs: 15000)
@@ -377,7 +388,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         if let unread {
             params["unread"] = AnyCodable(unread)
         }
-        _ = try await GatewayConnection.shared.request(
+        _ = try await self.gateway.request(
             method: "sessions.patch",
             params: params,
             timeoutMs: 15000)
@@ -386,25 +397,43 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
     func deleteSession(key: String) async throws {
         var params = self.sessionParams(for: key)
         params["deleteTranscript"] = AnyCodable(true)
-        _ = try await GatewayConnection.shared.request(
+        _ = try await self.gateway.request(
             method: "sessions.delete",
             params: params,
             timeoutMs: 15000)
     }
 
     func requestHealth(timeoutMs: Int) async throws -> Bool {
-        try await GatewayConnection.shared.healthOK(timeoutMs: timeoutMs)
+        try await self.gateway.healthOK(timeoutMs: timeoutMs)
+    }
+
+    func waitForRunCompletion(runId rawRunId: String, timeoutMs: Int) async -> Bool {
+        let runId = rawRunId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !runId.isEmpty else { return false }
+
+        do {
+            let completion = try await self.gateway.agentWait(runId: runId, timeoutMs: timeoutMs)
+            if !completion.completed {
+                let status = completion.status ?? "unknown"
+                webChatSwiftLogger.warning(
+                    "agent.wait status \(status, privacy: .public) runId=\(runId, privacy: .public)")
+            }
+            return completion.shouldReconcile
+        } catch {
+            webChatSwiftLogger.warning("agent.wait failed \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     func resetSession(sessionKey: String) async throws {
-        _ = try await GatewayConnection.shared.request(
+        _ = try await self.gateway.request(
             method: "sessions.reset",
             params: self.sessionParams(for: sessionKey),
             timeoutMs: 10000)
     }
 
     func compactSession(sessionKey: String) async throws {
-        let response = try await GatewayConnection.shared.request(
+        let response = try await self.gateway.request(
             method: "sessions.compact",
             params: self.sessionParams(for: sessionKey),
             timeoutMs: 0,
@@ -416,7 +445,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         await MainActor.run {
             WebChatManager.shared.recordActiveSessionKey(sessionKey)
         }
-        _ = try await GatewayConnection.shared.request(
+        _ = try await self.gateway.request(
             method: "sessions.messages.subscribe",
             params: self.sessionParams(for: sessionKey),
             timeoutMs: 10000)
@@ -426,12 +455,12 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
         AsyncStream { continuation in
             let task = Task {
                 do {
-                    try await GatewayConnection.shared.refresh()
+                    try await self.gateway.refresh()
                 } catch {
                     webChatSwiftLogger.error("gateway refresh failed \(error.localizedDescription, privacy: .public)")
                 }
 
-                let stream = await GatewayConnection.shared.subscribe()
+                let stream = await self.gateway.subscribe()
                 for await push in stream {
                     if Task.isCancelled {
                         return

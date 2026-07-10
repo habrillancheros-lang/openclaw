@@ -22939,7 +22939,7 @@
     },
     {
       "kind": "ui-localized-call",
-      "line": 1184,
+      "line": 1187,
       "path": "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift",
       "source": "Remove attachments or wait for delivery to resolve before switching chats.",
       "surface": "apple",
@@ -22947,7 +22947,7 @@
     },
     {
       "kind": "ui-localized-call",
-      "line": 1240,
+      "line": 1243,
       "path": "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel.swift",
       "source": "Remove attachments or wait for delivery to resolve before starting a new chat.",
       "surface": "apple",
