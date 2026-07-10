@@ -177,6 +177,8 @@ describe("user turn transcript persistence", () => {
       const recorder = createUserTurnTranscriptRecorder({
         input: {
           text: "display prompt",
+          bareBody: "trusted bare prompt",
+          inboundDecorated: true,
           media: [{ path: "/tmp/image.png", contentType: "image/png" }],
           timestamp: 123,
         },
@@ -197,6 +199,8 @@ describe("user turn transcript persistence", () => {
         content: "display prompt",
         provenance: { sourceChannel: "telegram" },
         timestamp: 123,
+        inboundDecorated: true,
+        bareBody: "trusted bare prompt",
         MediaPath: "/tmp/image.png",
         MediaType: "image/png",
       });
@@ -514,6 +518,8 @@ describe("user turn transcript persistence", () => {
         transcriptPath,
         input: {
           text: "secret prompt",
+          bareBody: "secret prompt",
+          inboundDecorated: true,
           idempotencyKey: "chat-run-1:user",
           senderIsOwner: true,
           provenance,
@@ -525,6 +531,8 @@ describe("user turn transcript persistence", () => {
         transcriptPath,
         input: {
           text: "secret prompt",
+          bareBody: "secret prompt",
+          inboundDecorated: true,
           idempotencyKey: "chat-run-1:user",
           senderIsOwner: true,
           provenance,
@@ -533,7 +541,8 @@ describe("user turn transcript persistence", () => {
         beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
       });
 
-      expect(readTranscriptMessages(transcriptPath)).toEqual([
+      const persistedMessages = readTranscriptMessages(transcriptPath);
+      expect(persistedMessages).toEqual([
         expect.objectContaining({
           role: "user",
           content: "[redacted by hook]",
@@ -545,7 +554,98 @@ describe("user turn transcript persistence", () => {
           },
         }),
       ]);
+      expect(persistedMessages[0]).not.toHaveProperty("bareBody");
+      expect(persistedMessages[0]).not.toHaveProperty("inboundDecorated");
       expect(hookCalls).toBe(1);
+    });
+
+    it("drops trusted bare body when before_message_write spreads and rewrites content", async () => {
+      // A redaction hook that returns `{ ...message, content }` would otherwise
+      // carry the original trusted `bareBody`/`inboundDecorated` through the
+      // spread, so downstream UI/replay/memory consumers would trust text the
+      // hook meant to redact. The persisted turn must clear those trusted
+      // inbound fields whenever the hook rewrites the content.
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_message_write",
+            handler: (event) => {
+              const current = (event as { message: Record<string, unknown> }).message;
+              return {
+                message: castAgentMessage({
+                  ...current,
+                  role: "user",
+                  content: "[redacted by hook]",
+                }),
+              };
+            },
+          },
+        ]),
+      );
+      const dir = createTempDir("openclaw-user-turn-redacted-spread-");
+      const transcriptPath = path.join(dir, "session.jsonl");
+
+      await appendUserTurnTranscriptMessage({
+        transcriptPath,
+        input: {
+          text: "secret prompt",
+          bareBody: "secret prompt",
+          inboundDecorated: true,
+        },
+        beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+      });
+
+      const persistedMessages = readTranscriptMessages(transcriptPath);
+      expect(persistedMessages).toEqual([
+        expect.objectContaining({
+          role: "user",
+          content: "[redacted by hook]",
+        }),
+      ]);
+      expect(persistedMessages[0]).not.toHaveProperty("bareBody");
+      expect(persistedMessages[0]).not.toHaveProperty("inboundDecorated");
+    });
+
+    it("drops trusted bare body when before_message_write mutates content in place", async () => {
+      // Some hooks mutate the event message and return the same object instead
+      // of returning a spread copy. Capture the original content before running
+      // the hook so this redaction style also clears stale trusted fields.
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_message_write",
+            handler: (event) => {
+              const current = (event as { message: Record<string, unknown> }).message;
+              current.content = "[redacted in place by hook]";
+              return {
+                message: castAgentMessage(current),
+              };
+            },
+          },
+        ]),
+      );
+      const dir = createTempDir("openclaw-user-turn-redacted-in-place-");
+      const transcriptPath = path.join(dir, "session.jsonl");
+
+      await appendUserTurnTranscriptMessage({
+        transcriptPath,
+        input: {
+          text: "secret prompt",
+          bareBody: "secret prompt",
+          inboundDecorated: true,
+        },
+        beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+      });
+
+      const persistedMessages = readTranscriptMessages(transcriptPath);
+      expect(persistedMessages).toEqual([
+        expect.objectContaining({
+          role: "user",
+          content: "[redacted in place by hook]",
+        }),
+      ]);
+      expect(persistedMessages[0]).not.toHaveProperty("bareBody");
+      expect(persistedMessages[0]).not.toHaveProperty("inboundDecorated");
     });
   });
 
