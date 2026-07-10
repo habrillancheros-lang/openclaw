@@ -583,11 +583,11 @@ async function processDiscordMessageInner(
   let dispatchAborted = false;
 
   async function runDiscordMessageDispatchAttempt() {
-    let dispatchResult: Awaited<
+    let attemptDispatchResult: Awaited<
       ReturnType<typeof dispatchReplyWithBufferedBlockDispatcher>
     > | null = null;
-    let dispatchError = false;
-    let dispatchAborted = false;
+    let attemptDispatchError = false;
+    let attemptDispatchAborted = false;
 
     let shouldYieldDraftProgress: () => boolean = () => false;
     let finalReplyStartNotified = false;
@@ -1017,7 +1017,7 @@ async function processDiscordMessageInner(
           allowFallbackOnlyToolWarning: true,
         });
       } catch (err) {
-        dispatchError = true;
+        attemptDispatchError = true;
         onDiscordDeliveryError(err, pending.info);
         return { visibleReplySent: false };
       }
@@ -1025,8 +1025,12 @@ async function processDiscordMessageInner(
 
     try {
       if (isProcessAborted(abortSignal)) {
-        dispatchAborted = true;
-        return { dispatchResult, dispatchError, dispatchAborted };
+        attemptDispatchAborted = true;
+        return {
+          dispatchResult: attemptDispatchResult,
+          dispatchError: attemptDispatchError,
+          dispatchAborted: attemptDispatchAborted,
+        };
       }
       const preparedResult = await dispatchChannelInboundReply({
         cfg,
@@ -1290,20 +1294,35 @@ async function processDiscordMessageInner(
         },
       });
       if (!preparedResult.dispatched) {
-        return { dispatchResult, dispatchError, dispatchAborted };
+        return {
+          dispatchResult: attemptDispatchResult,
+          dispatchError: attemptDispatchError,
+          dispatchAborted: attemptDispatchAborted,
+        };
       }
-      dispatchResult = preparedResult.dispatchResult;
+      attemptDispatchResult = preparedResult.dispatchResult;
       if (isProcessAborted(abortSignal)) {
-        dispatchAborted = true;
-        return { dispatchResult, dispatchError, dispatchAborted };
+        attemptDispatchAborted = true;
+        return {
+          dispatchResult: attemptDispatchResult,
+          dispatchError: attemptDispatchError,
+          dispatchAborted: attemptDispatchAborted,
+        };
       }
-      return { dispatchResult, dispatchError, dispatchAborted };
+      return {
+        dispatchResult: attemptDispatchResult,
+        dispatchError: attemptDispatchError,
+        dispatchAborted: attemptDispatchAborted,
+      };
     } catch (err) {
       if (isProcessAborted(abortSignal)) {
-        dispatchAborted = true;
-        return { dispatchResult, dispatchError, dispatchAborted };
+        attemptDispatchAborted = true;
+        return {
+          dispatchResult: attemptDispatchResult,
+          dispatchError: attemptDispatchError,
+          dispatchAborted: attemptDispatchAborted,
+        };
       }
-      dispatchError = true;
       throw err;
     }
   }
