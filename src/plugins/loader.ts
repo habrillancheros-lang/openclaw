@@ -1674,6 +1674,9 @@ function validatePluginConfig(params: {
     }
     return { ok: false, errors: ["<root>: config must be empty"] };
   }
+  if (value === undefined && pluginSchemaHasRequiredPropertiesWithoutDefaults(schema)) {
+    return { ok: false, errors: ["missing config"] };
+  }
   const cacheKey = params.cacheKey ?? JSON.stringify(schema);
   const result = validateJsonSchemaValue({
     schema,
@@ -1685,6 +1688,67 @@ function validatePluginConfig(params: {
     return { ok: true, value: result.value as Record<string, unknown> | undefined };
   }
   return { ok: false, errors: result.errors.map((error) => error.text) };
+}
+
+function pluginSchemaHasRequiredPropertiesWithoutDefaults(
+  schema: Record<string, unknown>,
+): boolean {
+  if (Array.isArray(schema.required) && schema.required.length > 0) {
+    const properties = schema.properties;
+    if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+      for (const key of schema.required as string[]) {
+        const prop = properties[key];
+        if (typeof prop !== "object" || prop === null || !("default" in prop)) {
+          return true;
+        }
+      }
+    } else {
+      return true;
+    }
+  }
+  if (typeof schema.minProperties === "number" && schema.minProperties > 0) {
+    return true;
+  }
+  if ("dependentRequired" in schema) {
+    return true;
+  }
+  if ("dependencies" in schema) {
+    return true;
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const sub of schema.allOf) {
+      if (
+        typeof sub === "object" &&
+        sub !== null &&
+        pluginSchemaHasRequiredPropertiesWithoutDefaults(sub as Record<string, unknown>)
+      ) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(schema.anyOf)) {
+    for (const sub of schema.anyOf) {
+      if (
+        typeof sub === "object" &&
+        sub !== null &&
+        pluginSchemaHasRequiredPropertiesWithoutDefaults(sub as Record<string, unknown>)
+      ) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(schema.oneOf)) {
+    for (const sub of schema.oneOf) {
+      if (
+        typeof sub === "object" &&
+        sub !== null &&
+        pluginSchemaHasRequiredPropertiesWithoutDefaults(sub as Record<string, unknown>)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isEmptyPluginConfigJsonSchema(schema: Record<string, unknown>): boolean {

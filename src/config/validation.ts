@@ -2079,24 +2079,35 @@ function validateConfigObjectWithPluginsBase(
     const shouldValidate = enabled || entryHasConfig;
     if (shouldValidate) {
       if (record.configSchema) {
-        const res = validateJsonSchemaValue({
-          schema: record.configSchema,
-          cacheKey: record.schemaCacheKey ?? record.manifestPath ?? pluginId,
-          value: entry?.config ?? {},
-          applyDefaults: true, // Always apply defaults for AJV schema validation;
-          // writeConfigFile persists persistCandidate, not validated.config (#61841)
-        });
-        if (!res.ok) {
-          for (const error of res.errors) {
-            issues.push({
-              path: resolvePluginConfigIssuePath(pluginId, error.path),
-              message: `invalid config: ${error.message}`,
-              allowedValues: error.allowedValues,
-              allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-            });
+        const configValue = entry?.config;
+        if (
+          configValue === undefined &&
+          hasRequiredPropertiesWithoutDefaults(record.configSchema)
+        ) {
+          const missingFields = getRequiredFieldsWithoutDefaults(record.configSchema);
+          issues.push({
+            path: resolvePluginConfigIssuePath(pluginId, "<root>"),
+            message: `invalid config: missing required config for plugin with required properties: ${missingFields.join(", ")}`,
+          });
+        } else {
+          const res = validateJsonSchemaValue({
+            schema: record.configSchema,
+            cacheKey: record.schemaCacheKey ?? record.manifestPath ?? pluginId,
+            value: configValue ?? {},
+            applyDefaults: true,
+          });
+          if (!res.ok) {
+            for (const error of res.errors) {
+              issues.push({
+                path: resolvePluginConfigIssuePath(pluginId, error.path),
+                message: `invalid config: ${error.message}`,
+                allowedValues: error.allowedValues,
+                allowedValuesHiddenCount: error.allowedValuesHiddenCount,
+              });
+            }
+          } else if (shouldReplacePluginConfig) {
+            replacePluginEntryConfig(pluginId, res.value as Record<string, unknown>);
           }
-        } else if (shouldReplacePluginConfig) {
-          replacePluginEntryConfig(pluginId, res.value as Record<string, unknown>);
         }
       } else if (record.format === "bundle") {
         // Compatible bundles currently expose no native OpenClaw config schema.
@@ -2125,4 +2136,39 @@ function validateConfigObjectWithPluginsBase(
 
   return { ok: true, config: mutatedConfig, warnings };
 }
+
+function hasRequiredPropertiesWithoutDefaults(schema: Record<string, unknown>): boolean {
+  if (Array.isArray(schema.required) && schema.required.length > 0) {
+    const properties = schema.properties;
+    if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+      for (const key of schema.required as string[]) {
+        const prop = properties[key];
+        if (typeof prop !== "object" || prop === null || !("default" in prop)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function getRequiredFieldsWithoutDefaults(schema: Record<string, unknown>): string[] {
+  if (!Array.isArray(schema.required)) return [];
+  const properties = schema.properties;
+  const result: string[] = [];
+  for (const key of schema.required as string[]) {
+    if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+      const prop = properties[key];
+      if (typeof prop !== "object" || prop === null || !("default" in prop)) {
+        result.push(key);
+      }
+    } else {
+      result.push(key);
+    }
+  }
+  return result;
+}
+
 export { testing as __testing };
