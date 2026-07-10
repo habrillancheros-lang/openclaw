@@ -958,6 +958,7 @@ describe("google-meet plugin", () => {
       "join",
       "create",
       "status",
+      "transcript",
       "setup_status",
       "resolve_space",
       "preflight",
@@ -2540,6 +2541,156 @@ describe("google-meet plugin", () => {
       expect(body.permissions).toEqual(["audioCapture", "videoCapture"]);
       expect(body.targetId).toBe("local-meet-tab");
       expect(grantCall[3]).toEqual({ progress: false });
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  function mockLocalMeetBrowserRequestWithTranscript(
+    nextTranscriptWindow: () => Array<{ at?: string; speaker?: string; text: string }>,
+  ) {
+    let openedTabUrl: string | undefined;
+    const callGatewayFromCli = vi.fn(
+      async (
+        _method: string,
+        _opts: unknown,
+        params?: unknown,
+        _extra?: unknown,
+      ): Promise<Record<string, unknown>> => {
+        const request = params as {
+          method?: string;
+          path?: string;
+          body?: { fn?: string; targetId?: string; url?: string };
+        };
+        if (request.path === "/tabs") {
+          return {
+            tabs: openedTabUrl
+              ? [{ targetId: "local-meet-tab", title: "Meet", url: openedTabUrl }]
+              : [],
+          };
+        }
+        if (request.path === "/tabs/open") {
+          openedTabUrl = request.body?.url;
+          return { targetId: "local-meet-tab", title: "Meet", url: openedTabUrl };
+        }
+        if (request.path === "/tabs/focus") {
+          return { ok: true };
+        }
+        if (request.path === "/act") {
+          const transcriptWindow = nextTranscriptWindow();
+          return {
+            result: JSON.stringify({
+              inCall: true,
+              micMuted: true,
+              captioning: true,
+              transcriptLines: transcriptWindow.length,
+              recentTranscript: transcriptWindow.slice(-5),
+              transcriptWindow,
+              title: "Meet call",
+              url: "https://meet.google.com/abc-defg-hij",
+            }),
+          };
+        }
+        throw new Error(`unexpected browser request path ${request.path}`);
+      },
+    );
+    chromeTransportTesting.setDepsForTest({ callGatewayFromCli });
+    return callGatewayFromCli;
+  }
+
+  it("accumulates the caption transcript across polls with a cursor", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      const line = (n: number) => ({
+        at: `2026-07-10T10:00:${String(n).padStart(2, "0")}.000Z`,
+        speaker: "Alice",
+        text: `caption line ${n}`,
+      });
+      // Overlapping page windows across polls, as a live meeting produces.
+      const windows = [
+        [line(1), line(2), line(3)],
+        [line(2), line(3), line(4), line(5)],
+      ];
+      let poll = 0;
+      mockLocalMeetBrowserRequestWithTranscript(
+        () => windows[Math.min(poll++, windows.length - 1)],
+      );
+      const { methods } = setup({ defaultMode: "transcribe", defaultTransport: "chrome" });
+      const joined = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.join", {
+        url: "https://meet.google.com/abc-defg-hij",
+      })) as { session: { id: string; chrome?: { health?: Record<string, unknown> } } };
+      // The merge input never rides along on status payload health.
+      expect(joined.session.chrome?.health?.transcriptWindow).toBeUndefined();
+
+      const full = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.transcript", {
+        sessionId: joined.session.id,
+      })) as {
+        found: boolean;
+        startIndex: number;
+        nextIndex: number;
+        droppedLines: number;
+        lines: Array<{ text: string }>;
+      };
+      expect(full.found).toBe(true);
+      expect(full.droppedLines).toBe(0);
+      expect(full.lines.map((entry) => entry.text)).toEqual([
+        "caption line 1",
+        "caption line 2",
+        "caption line 3",
+        "caption line 4",
+        "caption line 5",
+      ]);
+
+      const incremental = (await invokeGoogleMeetGatewayMethodForTest(
+        methods,
+        "googlemeet.transcript",
+        { sessionId: joined.session.id, sinceIndex: full.nextIndex },
+      )) as { lines: Array<{ text: string }>; nextIndex: number };
+      expect(incremental.lines).toEqual([]);
+      expect(incremental.nextIndex).toBe(full.nextIndex);
+
+      // Malformed cursors are rejected, not silently reset to a full read.
+      await expect(
+        invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.transcript", {
+          sessionId: joined.session.id,
+          sinceIndex: -5,
+        }),
+      ).rejects.toThrow("sinceIndex must be a non-negative number");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("caps the accumulated transcript and reports dropped head lines", async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      const bigWindow = Array.from({ length: 2100 }, (_, index) => ({
+        at: `2026-07-10T10:00:00.${String(index).padStart(4, "0")}Z`,
+        speaker: "Alice",
+        text: `caption line ${index}`,
+      }));
+      mockLocalMeetBrowserRequestWithTranscript(() => bigWindow);
+      const { methods } = setup({ defaultMode: "transcribe", defaultTransport: "chrome" });
+      const joined = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.join", {
+        url: "https://meet.google.com/abc-defg-hij",
+      })) as { session: { id: string } };
+
+      const result = (await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.transcript", {
+        sessionId: joined.session.id,
+      })) as {
+        droppedLines: number;
+        nextIndex: number;
+        startIndex: number;
+        lines: Array<{ text: string }>;
+      };
+      expect(result.droppedLines).toBe(100);
+      expect(result.nextIndex).toBe(2100);
+      expect(result.startIndex).toBe(100);
+      expect(result.lines).toHaveLength(2000);
+      expect(result.lines[0]?.text).toBe("caption line 100");
+      expect(result.lines.at(-1)?.text).toBe("caption line 2099");
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform });
     }

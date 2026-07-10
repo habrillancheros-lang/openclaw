@@ -162,7 +162,8 @@ type GoogleMeetGatewayMethod =
   | "googlemeet.speak"
   | "googlemeet.status"
   | "googlemeet.testListen"
-  | "googlemeet.testSpeech";
+  | "googlemeet.testSpeech"
+  | "googlemeet.transcript";
 
 type GoogleMeetGatewayCallResult = { ok: true; payload: unknown } | { ok: false; error: unknown };
 
@@ -2238,6 +2239,53 @@ export function registerGoogleMeetCli(params: {
       }
       const rt = await params.ensureRuntime();
       writeStdoutJson(await rt.status(sessionId));
+    });
+
+  root
+    .command("transcript")
+    .description("Print the accumulated caption transcript for a Meet session")
+    .argument("<session-id>", "Meet session ID")
+    .option("--since <index>", "Absolute line index to resume from (use nextIndex from last call)")
+    .option("--json", "Print JSON output", false)
+    .action(async (sessionId: string, options: { since?: string; json?: boolean }) => {
+      const sinceIndex = options.since === undefined ? undefined : Number(options.since);
+      if (sinceIndex !== undefined && (!Number.isFinite(sinceIndex) || sinceIndex < 0)) {
+        throw new Error("--since must be a non-negative line index");
+      }
+      const payload = { sessionId, ...(sinceIndex === undefined ? {} : { sinceIndex }) };
+      type TranscriptResult = {
+        found: boolean;
+        startIndex?: number;
+        nextIndex?: number;
+        droppedLines?: number;
+        lines?: Array<{ at?: string; speaker?: string; text: string }>;
+      };
+      const delegated = await callGoogleMeetGateway({
+        callGateway,
+        method: "googlemeet.transcript",
+        payload,
+      });
+      const result: TranscriptResult = delegated.ok
+        ? (delegated.payload as TranscriptResult)
+        : await (
+            await params.ensureRuntime()
+          ).transcript(sessionId, sinceIndex === undefined ? undefined : { sinceIndex });
+      if (!result.found) {
+        throw new Error("session not found");
+      }
+      if (options.json) {
+        writeStdoutJson(result);
+        return;
+      }
+      if (result.droppedLines) {
+        writeStdoutLine("# %d earlier lines dropped by the transcript cap", result.droppedLines);
+      }
+      for (const line of result.lines ?? []) {
+        const at = line.at ? `[${line.at}] ` : "";
+        const speaker = line.speaker ? `${line.speaker}: ` : "";
+        writeStdoutLine("%s%s%s", at, speaker, line.text);
+      }
+      writeStdoutLine("# nextIndex: %d", result.nextIndex ?? 0);
     });
 
   root

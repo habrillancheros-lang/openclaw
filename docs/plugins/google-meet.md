@@ -121,6 +121,17 @@ If the browser fallback hits a Google login or Meet permission blocker, the tool
 
 Set `"mode": "transcribe"` to skip the duplex realtime bridge (no BlackHole/SoX requirement, no talk-back). Transcribe-mode Chrome joins also skip OpenClaw's microphone/camera permission grant and the Meet **Use microphone** path; if Meet shows the audio-choice interstitial, automation tries **Continue without microphone** first. Managed Chrome transports in this mode install a best-effort Meet caption observer. `googlemeet status --json` and `googlemeet doctor` report `captioning`, `captionsEnabledAttempted`, `transcriptLines`, `lastCaptionAt`, `lastCaptionSpeaker`, `lastCaptionText`, and a `recentTranscript` tail.
 
+The Gateway also accumulates the full caption transcript per session (capped at the most recent 2000 lines), merged from the in-page buffer on every health poll, so lines survive beyond the 5-line `recentTranscript` window:
+
+```bash
+openclaw googlemeet transcript <session-id>
+openclaw googlemeet transcript <session-id> --since <nextIndex> --json
+```
+
+`--since` takes the `nextIndex` from the previous call, so pollers fetch only lines they have not seen. The `google_meet` tool exposes the same data via `action: "transcript"` with an optional `sinceIndex`.
+
+The transcript is runtime memory only: it is lost on gateway restart, and once the 2000-line cap trims older lines they cannot be recovered. A response whose `startIndex` is greater than the requested `sinceIndex` signals that gap — `droppedLines` reports how many head lines were evicted. Malformed `sinceIndex` cursors are rejected rather than treated as a full read.
+
 For a yes/no listen probe:
 
 ```bash
@@ -838,6 +849,7 @@ Agents use the `google_meet` tool:
 | `attendance`            | List participants and participant sessions                                                        |
 | `export`                | Write the artifacts/attendance/transcript/manifest bundle; set `"dryRun": true` for manifest-only |
 | `recover_current_tab`   | Focus/inspect an existing Meet tab without opening a new one                                      |
+| `transcript`            | Full accumulated caption transcript for a session; `sinceIndex` fetches only new lines            |
 | `leave`                 | End a session (hangs up the underlying Twilio call for delegated sessions)                        |
 | `end_active_conference` | End the active Google Meet conference for an API-managed space                                    |
 | `speak`                 | Make the realtime agent speak immediately, given `sessionId` and `message`                        |

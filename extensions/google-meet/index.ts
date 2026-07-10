@@ -230,6 +230,7 @@ const GoogleMeetToolSchema = Type.Object({
       "join",
       "create",
       "status",
+      "transcript",
       "setup_status",
       "resolve_space",
       "preflight",
@@ -288,6 +289,12 @@ const GoogleMeetToolSchema = Type.Object({
   ),
   dtmfSequence: Type.Optional(Type.String({ description: "Explicit DTMF sequence for Twilio" })),
   sessionId: Type.Optional(Type.String({ description: "Meet session ID" })),
+  sinceIndex: Type.Optional(
+    Type.Number({
+      description:
+        "For action=transcript, absolute line index to resume from; use the previous response's nextIndex to fetch only new lines.",
+    }),
+  ),
   message: Type.Optional(Type.String({ description: "Realtime instructions to speak now" })),
   timeoutMs: optionalPositiveIntegerSchema({ description: "Probe timeout in milliseconds" }),
   meeting: Type.Optional(Type.String({ description: "Meet URL, meeting code, or spaces/{id}" })),
@@ -400,6 +407,7 @@ type GoogleMeetGatewayToolAction =
   | "join"
   | "create"
   | "status"
+  | "transcript"
   | "recover_current_tab"
   | "setup_status"
   | "leave"
@@ -962,6 +970,41 @@ export default definePluginEntry({
     );
 
     api.registerGatewayMethod(
+      "googlemeet.transcript",
+      async ({ params, respond }: GatewayRequestHandlerOptions) => {
+        try {
+          const sessionId = normalizeOptionalString(params?.sessionId);
+          if (!sessionId) {
+            sendError(respond, new Error("sessionId required"), ErrorCodes.INVALID_REQUEST);
+            return;
+          }
+          const rawSince = (params as { sinceIndex?: unknown } | undefined)?.sinceIndex;
+          // Reject malformed cursors instead of silently resetting to a full
+          // read: a poller with a corrupted cursor must not re-process lines.
+          let sinceIndex: number | undefined;
+          if (rawSince !== undefined && rawSince !== null) {
+            if (typeof rawSince !== "number" || !Number.isFinite(rawSince) || rawSince < 0) {
+              sendError(
+                respond,
+                new Error("sinceIndex must be a non-negative number"),
+                ErrorCodes.INVALID_REQUEST,
+              );
+              return;
+            }
+            sinceIndex = Math.trunc(rawSince);
+          }
+          const rt = await ensureRuntime();
+          respond(
+            true,
+            await rt.transcript(sessionId, sinceIndex === undefined ? undefined : { sinceIndex }),
+          );
+        } catch (err) {
+          sendError(respond, err);
+        }
+      },
+    );
+
+    api.registerGatewayMethod(
       "googlemeet.endActiveConference",
       async ({ params, respond }: GatewayRequestHandlerOptions) => {
         try {
@@ -1106,6 +1149,11 @@ export default definePluginEntry({
               }
               case "status": {
                 return json(await callGoogleMeetGatewayFromTool({ config, action: "status", raw }));
+              }
+              case "transcript": {
+                return json(
+                  await callGoogleMeetGatewayFromTool({ config, action: "transcript", raw }),
+                );
               }
               case "recover_current_tab": {
                 return json(

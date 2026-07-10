@@ -3,6 +3,12 @@ import type { GoogleMeetMode, GoogleMeetModeInput, GoogleMeetTransport } from ".
 
 type GoogleMeetSessionState = "active" | "ended";
 
+export type GoogleMeetTranscriptLine = {
+  at?: string;
+  speaker?: string;
+  text: string;
+};
+
 export type GoogleMeetJoinRequest = {
   url: string;
   transport?: GoogleMeetTransport;
@@ -47,6 +53,12 @@ export type GoogleMeetChromeHealth = {
     speaker?: string;
     text: string;
   }>;
+  /**
+   * Full in-page caption buffer for gateway-side transcript accumulation.
+   * Merge input only: the runtime absorbs it into the session transcript and
+   * strips it before health lands in status payloads.
+   */
+  transcriptWindow?: GoogleMeetTranscriptLine[];
   realtimeTranscriptLines?: number;
   lastRealtimeTranscriptAt?: string;
   lastRealtimeTranscriptRole?: "user" | "assistant";
