@@ -417,6 +417,34 @@ describe("ManagedWorktreeService", () => {
     expect(await fs.stat(created.path)).toBeTruthy();
   });
 
+  it("waits for a session worktree lease before removing it", async () => {
+    const created = await service.create({
+      repoRoot: repo,
+      name: "leased-session",
+      ownerKind: "session",
+      ownerId: "agent:main:leased",
+    });
+    let removal: Promise<Awaited<ReturnType<typeof service.remove>>> | undefined;
+
+    const childPath = path.join(created.path, "nested");
+    await fs.mkdir(childPath);
+    const release = await service.acquireLeaseByPath(childPath);
+    expect(release).toBeDefined();
+    try {
+      removal = service.remove({ id: created.id, reason: "idle-gc" });
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
+      expect(await fs.stat(created.path)).toBeTruthy();
+    } finally {
+      release?.();
+    }
+
+    expect((await removal)?.removed).toBe(true);
+    await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("protects foreign locks during idle garbage collection", async () => {
     const created = await service.create({
       repoRoot: repo,

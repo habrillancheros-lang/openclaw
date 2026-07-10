@@ -346,6 +346,7 @@ async function snapshotWorktree(record: ManagedWorktreeRecord, reason: string): 
 export class ManagedWorktreeService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
+  private readonly leaseTails = new Map<string, Promise<void>>();
 
   constructor(options: ServiceOptions = {}) {
     this.env = options.env ?? process.env;
@@ -459,6 +460,24 @@ export class ManagedWorktreeService {
     return findLiveRegistryWorktreeByOwner(this.env, ownerKind, ownerId);
   }
 
+  async acquireLeaseByPath(worktreePath: string | undefined): Promise<(() => void) | undefined> {
+    const record = worktreePath ? this.findLiveRecordContainingPath(worktreePath) : undefined;
+    if (!record) {
+      return undefined;
+    }
+    const release = await this.acquireLease(record.id);
+    try {
+      const current = this.requireLiveRecord(record.id);
+      if (!(await pathExists(current.path))) {
+        throw new Error(`managed worktree is unavailable: ${current.path}`);
+      }
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   /** Resolves the canonical registry root and the caller's own checkout root. */
   async resolveRepositoryPaths(
     repoRoot: string,
@@ -513,58 +532,63 @@ export class ManagedWorktreeService {
     force?: boolean;
     guardBeforeRemoval?: () => boolean | Promise<boolean>;
   }): Promise<RemoveManagedWorktreeResult> {
-    const record = this.requireLiveRecord(params.id);
-    const state = await lockState(record);
-    if ((state.kind === "live" || state.kind === "foreign") && !params.force) {
-      throw new Error(
-        state.kind === "live"
-          ? `worktree is locked by live OpenClaw pid ${state.pid}`
-          : `worktree has a foreign lock${state.reason ? `: ${state.reason}` : ""}`,
-      );
-    }
-    if (state.kind !== "none") {
-      await requireGit(record.repoRoot, ["worktree", "unlock", record.path]);
-    }
-    let snapshotRef = record.snapshotRef;
-    let snapshotError: string | undefined;
+    const release = await this.acquireLease(params.id);
     try {
-      snapshotRef = await snapshotWorktree(record, params.reason);
-      updateRegistryWorktree(this.env, record.id, { snapshotRef });
-    } catch (error) {
-      snapshotError = error instanceof Error ? error.message : String(error);
-      if (!params.force) {
-        throw new Error(`worktree snapshot failed; removal aborted: ${snapshotError}`, {
-          cause: error,
-        });
+      const record = this.requireLiveRecord(params.id);
+      const state = await lockState(record);
+      if ((state.kind === "live" || state.kind === "foreign") && !params.force) {
+        throw new Error(
+          state.kind === "live"
+            ? `worktree is locked by live OpenClaw pid ${state.pid}`
+            : `worktree has a foreign lock${state.reason ? `: ${state.reason}` : ""}`,
+        );
       }
-    }
-    if (!params.force && (await params.guardBeforeRemoval?.())) {
+      if (state.kind !== "none") {
+        await requireGit(record.repoRoot, ["worktree", "unlock", record.path]);
+      }
+      let snapshotRef = record.snapshotRef;
+      let snapshotError: string | undefined;
+      try {
+        snapshotRef = await snapshotWorktree(record, params.reason);
+        updateRegistryWorktree(this.env, record.id, { snapshotRef });
+      } catch (error) {
+        snapshotError = error instanceof Error ? error.message : String(error);
+        if (!params.force) {
+          throw new Error(`worktree snapshot failed; removal aborted: ${snapshotError}`, {
+            cause: error,
+          });
+        }
+      }
+      if (!params.force && (await params.guardBeforeRemoval?.())) {
+        return {
+          removed: false,
+          ...(snapshotRef ? { snapshotRef } : {}),
+          ...(snapshotError ? { snapshotError } : {}),
+        };
+      }
+      const removed = await runGit(record.repoRoot, ["worktree", "remove", "--force", record.path]);
+      if (removed.code !== 0) {
+        throw commandError("git worktree remove", removed);
+      }
+      const branchDelete = await runGit(record.repoRoot, ["branch", "-D", record.branch]);
+      if (branchDelete.code !== 0) {
+        throw commandError("git branch -D", branchDelete);
+      }
+      await requireGit(record.repoRoot, ["worktree", "prune"]);
+      await removeEmptyParents(
+        path.dirname(record.path),
+        path.join(resolveStateDir(this.env), "worktrees"),
+      );
+      const removedAt = this.now();
+      updateRegistryWorktree(this.env, record.id, { removedAt, snapshotRef });
       return {
-        removed: false,
+        removed: true,
         ...(snapshotRef ? { snapshotRef } : {}),
         ...(snapshotError ? { snapshotError } : {}),
       };
+    } finally {
+      release();
     }
-    const removed = await runGit(record.repoRoot, ["worktree", "remove", "--force", record.path]);
-    if (removed.code !== 0) {
-      throw commandError("git worktree remove", removed);
-    }
-    const branchDelete = await runGit(record.repoRoot, ["branch", "-D", record.branch]);
-    if (branchDelete.code !== 0) {
-      throw commandError("git branch -D", branchDelete);
-    }
-    await requireGit(record.repoRoot, ["worktree", "prune"]);
-    await removeEmptyParents(
-      path.dirname(record.path),
-      path.join(resolveStateDir(this.env), "worktrees"),
-    );
-    const removedAt = this.now();
-    updateRegistryWorktree(this.env, record.id, { removedAt, snapshotRef });
-    return {
-      removed: true,
-      ...(snapshotRef ? { snapshotRef } : {}),
-      ...(snapshotError ? { snapshotError } : {}),
-    };
   }
 
   async restore(params: { id: string }): Promise<ManagedWorktreeRecord> {
@@ -718,6 +742,39 @@ export class ManagedWorktreeService {
       throw new Error(`unknown active worktree: ${id}`);
     }
     return record;
+  }
+
+  private findLiveRecordContainingPath(worktreePath: string): ManagedWorktreeRecord | undefined {
+    const resolvedPath = path.resolve(worktreePath);
+    return listRegistryWorktrees(this.env).find((record) => {
+      const recordPath = path.resolve(record.path);
+      return (
+        record.removedAt === undefined &&
+        (resolvedPath === recordPath || resolvedPath.startsWith(`${recordPath}${path.sep}`))
+      );
+    });
+  }
+
+  private async acquireLease(id: string): Promise<() => void> {
+    const previous = this.leaseTails.get(id) ?? Promise.resolve();
+    let resolveCurrent: (() => void) | undefined;
+    const current = new Promise<void>((resolve) => {
+      resolveCurrent = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.leaseTails.set(id, tail);
+    await previous;
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      resolveCurrent?.();
+      if (this.leaseTails.get(id) === tail) {
+        this.leaseTails.delete(id);
+      }
+    };
   }
 
   private async reconcileOrphans(records: ManagedWorktreeRecord[]): Promise<number> {

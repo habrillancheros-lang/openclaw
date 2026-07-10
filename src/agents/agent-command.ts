@@ -161,6 +161,7 @@ import { normalizeSpawnedRunMetadata } from "./spawned-context.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { hasNonzeroUsage } from "./usage.js";
 import { ensureAgentWorkspace } from "./workspace.js";
+import { managedWorktrees } from "./worktrees/service.js";
 
 const log = createSubsystemLogger("agents/agent-command");
 
@@ -1023,7 +1024,9 @@ async function agentCommandInternal(
     },
   });
 
+  let releaseWorktreeLease: (() => void) | undefined;
   try {
+    releaseWorktreeLease = await managedWorktrees.acquireLeaseByPath(cwd);
     return await sessionWorkAdmission.run(async () => {
       if (opts.deliver === true) {
         const sendPolicy = resolveSendPolicy({
@@ -2603,6 +2606,7 @@ async function agentCommandInternal(
       }
     });
   } finally {
+    releaseWorktreeLease?.();
     sessionWorkAdmission.release();
     if (internalModelRunArtifacts) {
       // Compaction may rotate a private transcript. Clean every owned identity
