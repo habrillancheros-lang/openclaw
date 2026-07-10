@@ -242,11 +242,15 @@ async function persistInboundMediaToWorkspace(params: {
   } catch {
     return;
   }
-  if (!uri) return;
+  if (!uri) {
+    return;
+  }
 
   // Size guard: skip files larger than 10MB.
   const fileStat = await stat(physicalPath);
-  if (fileStat.size > INBOUND_MEDIA_MAX_BYTES) return;
+  if (fileStat.size > INBOUND_MEDIA_MAX_BYTES) {
+    return;
+  }
 
   const inboundDir = join(workspaceDir, "media", "inbound");
   await mkdir(inboundDir, { recursive: true });
@@ -259,7 +263,9 @@ async function persistInboundMediaToWorkspace(params: {
   // Skip if already staged with identical size (same-session re-read).
   try {
     const destStat = await stat(destPath);
-    if (destStat.size === fileStat.size) return;
+    if (destStat.size === fileStat.size) {
+      return;
+    }
   } catch {
     // File does not exist yet, continue.
   }
