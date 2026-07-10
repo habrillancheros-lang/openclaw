@@ -8,7 +8,10 @@ import {
   testCodexAppServerBindingStore,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
-import { rotateOversizedCodexAppServerStartupBinding as rotateStartupBindingImpl } from "./startup-binding.js";
+import {
+  listCodexAppServerRolloutFilesForThread,
+  rotateOversizedCodexAppServerStartupBinding as rotateStartupBindingImpl,
+} from "./startup-binding.js";
 
 function rotateOversizedCodexAppServerStartupBinding(
   params: Omit<Parameters<typeof rotateStartupBindingImpl>[0], "bindingStore" | "identity">,
@@ -58,6 +61,65 @@ describe("Codex app-server startup binding", () => {
       }),
     );
   }
+
+  it("lists native rollout files only from known session roots for the active thread", async () => {
+    const agentDir = path.join(tempDir, "agent");
+    const codexHome = path.join(tempDir, "codex-home");
+    const explicitRoot = path.join(codexHome, "sessions", "2026", "07", "06");
+    const agentRoot = path.join(agentDir, "codex-home", "sessions");
+    const siblingRoot = path.join(tempDir, "codex-home", "sessions");
+    await fs.mkdir(explicitRoot, { recursive: true });
+    await fs.mkdir(agentRoot, { recursive: true });
+    await fs.mkdir(siblingRoot, { recursive: true });
+    const expectedA = path.join(explicitRoot, "rollout-2026-07-06T01-02-03-thread-active.jsonl");
+    const expectedB = path.join(agentRoot, "rollout-thread-active.jsonl");
+    const expectedC = path.join(siblingRoot, "rollout-thread-active.jsonl");
+    await fs.writeFile(expectedA, "a");
+    await fs.writeFile(expectedB, "bb");
+    await fs.writeFile(expectedC, "ccc");
+    await fs.writeFile(path.join(explicitRoot, "rollout-thread-other.jsonl"), "ignored");
+    await fs.writeFile(path.join(explicitRoot, "notes-thread-active.txt"), "ignored");
+
+    const files = await listCodexAppServerRolloutFilesForThread(
+      agentDir,
+      "thread-active",
+      codexHome,
+    );
+
+    expect(files.map((file) => file.path).toSorted()).toEqual(
+      [expectedA, expectedB, expectedC].toSorted(),
+    );
+    expect(files.map((file) => file.bytes).toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
+  });
+
+  it("matches rollout files by exact thread id suffix", async () => {
+    const agentDir = path.join(tempDir, "agent");
+    const rolloutRoot = path.join(agentDir, "codex-home", "sessions");
+    await fs.mkdir(rolloutRoot, { recursive: true });
+    const active = path.join(rolloutRoot, "rollout-thread-1.jsonl");
+    await fs.writeFile(active, "active");
+    await fs.writeFile(path.join(rolloutRoot, "rollout-thread-10.jsonl"), "wrong-thread");
+    await fs.writeFile(
+      path.join(rolloutRoot, "rollout-2026-07-07T01-02-03-thread-10.jsonl"),
+      "wrong",
+    );
+
+    const files = await listCodexAppServerRolloutFilesForThread(agentDir, "thread-1");
+
+    expect(files).toEqual([{ path: active, bytes: 6 }]);
+  });
+
+  it("finds rollout files in the scoped agent-local Codex home", async () => {
+    const agentDir = path.join(tempDir, "agent");
+    const rolloutRoot = path.join(agentDir, "codex-home", "sessions");
+    await fs.mkdir(rolloutRoot, { recursive: true });
+    const active = path.join(rolloutRoot, "rollout-2026-07-07T01-02-03-thread-active.jsonl");
+    await fs.writeFile(active, "scoped");
+
+    const files = await listCodexAppServerRolloutFilesForThread(agentDir, "thread-active");
+
+    expect(files).toEqual([{ path: active, bytes: 6 }]);
+  });
 
   it("does not use a default byte limit when maxActiveTranscriptBytes is unset", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");

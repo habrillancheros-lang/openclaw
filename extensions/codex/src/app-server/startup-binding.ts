@@ -70,7 +70,7 @@ function parseCodexAppServerByteLimit(value: unknown): number | undefined {
   return Math.max(1, Math.round(amount * multiplier));
 }
 
-async function listCodexAppServerRolloutFilesForThread(
+export async function listCodexAppServerRolloutFilesForThread(
   agentDir: string,
   threadId: string,
   codexHome?: string,
@@ -82,7 +82,7 @@ async function listCodexAppServerRolloutFilesForThread(
   const roots = [
     path.join(resolvedCodexHome, "sessions"),
     path.join(resolveCodexAppServerHomeDir(resolvedAgentDir), "sessions"),
-    path.join(resolvedAgentDir, "agent", "codex-home", "sessions"),
+    path.join(resolvedAgentDir, "codex-home", "sessions"),
     path.join(path.dirname(resolvedAgentDir), "codex-home", "sessions"),
   ];
   const files: Array<{ path: string; bytes: number }> = [];
@@ -110,7 +110,7 @@ async function listCodexAppServerRolloutFilesForThread(
           stack.push(file);
           continue;
         }
-        if (!entry.isFile() || !entry.name.endsWith(".jsonl") || !entry.name.includes(threadId)) {
+        if (!entry.isFile() || !isCodexAppServerRolloutFileNameForThread(entry.name, threadId)) {
           continue;
         }
         try {
@@ -122,6 +122,23 @@ async function listCodexAppServerRolloutFilesForThread(
     }
   }
   return files;
+}
+
+export function isCodexAppServerRolloutFileNameForThread(
+  fileName: string,
+  threadId: string,
+): boolean {
+  const activeThreadId = threadId.trim();
+  if (!activeThreadId) {
+    return false;
+  }
+  const baseName = path.basename(fileName);
+  if (!baseName.startsWith("rollout-") || !baseName.endsWith(".jsonl")) {
+    return false;
+  }
+  return (
+    baseName === `rollout-${activeThreadId}.jsonl` || baseName.endsWith(`-${activeThreadId}.jsonl`)
+  );
 }
 
 async function readCodexSessionRecordForSessionFile(

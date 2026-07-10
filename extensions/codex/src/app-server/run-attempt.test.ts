@@ -4140,6 +4140,701 @@ describe("runCodexAppServerAttempt", () => {
     expect(result.timedOut).toBe(false);
   });
 
+  it("builds bounded pre-projector diagnostics for failed native file changes", () => {
+    const diagnostic = testing.buildNativeFileChangeNotificationDiagnostic(
+      {
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          item: {
+            type: "fileChange",
+            id: "apply-patch-1",
+            status: "failed",
+            changes: [
+              { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+              { path: "/Users/openclaw/private.txt", kind: "modify" },
+            ],
+          },
+        },
+      },
+      {
+        method: "item/completed",
+        activeThreadId: "thread-1",
+        activeTurnId: "turn-1",
+        threadId: "thread-1",
+        turnId: "turn-1",
+        matchesActiveThread: true,
+        matchesActiveTurn: true,
+      },
+    );
+
+    expect(diagnostic).toMatchObject({
+      operation: "apply_patch",
+      boundary: "codex_app_server_pre_projector",
+      phase: "native_file_change_notification",
+      method: "item/completed",
+      itemId: "apply-patch-1",
+      itemStatus: "failed",
+      matchesActiveThread: true,
+      matchesActiveTurn: true,
+      ignoredOutsideActiveRun: false,
+      fileChangeChanges: [
+        { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+        { path: "<redacted-filechange-path>", kind: "modify" },
+      ],
+    });
+  });
+
+  it("emits pre-projector diagnostics for failed native file changes during a run", async () => {
+    const harness = createStartedThreadHarness();
+    const params = createParams(
+      path.join(tempDir, "session-native-file-change-diagnostic.jsonl"),
+      path.join(tempDir, "workspace-native-file-change-diagnostic"),
+    );
+    const onAgentEvent = vi.fn();
+    params.onAgentEvent = onAgentEvent;
+
+    const run = runCodexAppServerAttempt(params);
+    await harness.waitForMethod("turn/start");
+
+    await harness.notify({
+      method: "item/completed",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        item: {
+          type: "fileChange",
+          id: "patch-1",
+          status: "failed",
+          changes: [
+            { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+            { path: "/Users/openclaw/private/apply-patch.txt", kind: "modify" },
+          ],
+        },
+      },
+    });
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+
+    const event = onAgentEvent.mock.calls
+      .map(([payload]) => payload as { stream?: string; data?: Record<string, unknown> })
+      .find((payload) => payload.stream === "codex_app_server.native_file_change");
+
+    expect(event?.data).toMatchObject({
+      operation: "apply_patch",
+      boundary: "codex_app_server_pre_projector",
+      phase: "native_file_change_notification",
+      itemId: "patch-1",
+      itemStatus: "failed",
+      matchesActiveThread: true,
+      matchesActiveTurn: true,
+      ignoredOutsideActiveRun: false,
+      fileChangeChanges: [
+        { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+        { path: "<redacted-filechange-path>", kind: "modify" },
+      ],
+    });
+    expect(JSON.stringify(event?.data)).not.toContain("/Users/openclaw");
+  });
+
+  it("does not build native file change diagnostics for completed file changes", () => {
+    expect(
+      testing.buildNativeFileChangeNotificationDiagnostic(
+        {
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              type: "fileChange",
+              id: "apply-patch-1",
+              status: "completed",
+              changes: [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" }],
+            },
+          },
+        },
+        {
+          method: "item/completed",
+          activeThreadId: "thread-1",
+          activeTurnId: "turn-1",
+          threadId: "thread-1",
+          turnId: "turn-1",
+          matchesActiveThread: true,
+          matchesActiveTurn: true,
+        },
+      ),
+    ).toBeUndefined();
+  });
+
+  it("marks failed native file changes that would be ignored outside the active run", () => {
+    const diagnostic = testing.buildNativeFileChangeNotificationDiagnostic(
+      {
+        method: "item/completed",
+        params: {
+          threadId: "thread-other",
+          turnId: "turn-other",
+          item: {
+            type: "fileChange",
+            id: "apply-patch-other",
+            status: "blocked",
+            changes: [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" }],
+          },
+        },
+      },
+      {
+        method: "item/completed",
+        activeThreadId: "thread-1",
+        activeTurnId: "turn-1",
+        threadId: "thread-other",
+        turnId: "turn-other",
+        matchesActiveThread: false,
+        matchesActiveTurn: false,
+      },
+    );
+
+    expect(diagnostic).toMatchObject({
+      phase: "native_file_change_notification",
+      itemStatus: "blocked",
+      matchesActiveThread: false,
+      matchesActiveTurn: false,
+      ignoredOutsideActiveRun: true,
+      notificationThreadId: "thread-other",
+      notificationTurnId: "turn-other",
+    });
+  });
+
+  it("builds bounded diagnostics for active native file change approval requests", () => {
+    const diagnostic = testing.buildNativeFileChangeApprovalDiagnostic(
+      {
+        id: "request-1",
+        method: "item/fileChange/requestApproval",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          changes: [
+            { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+            { path: "/private/tmp/host-path.txt", kind: "modify" },
+          ],
+        },
+      },
+      { threadId: "thread-1", turnId: "turn-1" },
+    );
+
+    expect(diagnostic).toMatchObject({
+      operation: "apply_patch",
+      boundary: "codex_app_server_pre_projector",
+      phase: "native_file_change_request_approval",
+      method: "item/fileChange/requestApproval",
+      requestId: "request-1",
+      matchesActiveThread: true,
+      matchesActiveTurn: true,
+      fileChangeChanges: [
+        { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+        { path: "<redacted-filechange-path>", kind: "modify" },
+      ],
+    });
+  });
+
+  it("emits pre-projector diagnostics for active native file change approval requests during a run", async () => {
+    const harness = createStartedThreadHarness();
+    const params = createParams(
+      path.join(tempDir, "session-native-file-change-approval-diagnostic.jsonl"),
+      path.join(tempDir, "workspace-native-file-change-approval-diagnostic"),
+    );
+    const onAgentEvent = vi.fn();
+    params.onAgentEvent = onAgentEvent;
+
+    const run = runCodexAppServerAttempt(params);
+    await harness.waitForMethod("turn/start");
+
+    await harness.handleServerRequest({
+      id: "approval-1",
+      method: "item/fileChange/requestApproval",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        changes: [
+          { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+          { path: "/private/tmp/host-path.txt", kind: "modify" },
+        ],
+      },
+    });
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+
+    const event = onAgentEvent.mock.calls
+      .map(([payload]) => payload as { stream?: string; data?: Record<string, unknown> })
+      .find(
+        (payload) =>
+          payload.stream === "codex_app_server.native_file_change" &&
+          payload.data?.phase === "native_file_change_request_approval",
+      );
+
+    expect(event?.data).toMatchObject({
+      operation: "apply_patch",
+      boundary: "codex_app_server_pre_projector",
+      phase: "native_file_change_request_approval",
+      requestId: "approval-1",
+      matchesActiveThread: true,
+      matchesActiveTurn: true,
+      fileChangeChanges: [
+        { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" },
+        { path: "<redacted-filechange-path>", kind: "modify" },
+      ],
+    });
+    expect(JSON.stringify(event?.data)).not.toContain("/private/tmp");
+  });
+
+  it("does not build native file change approval diagnostics for stale turns", () => {
+    expect(
+      testing.buildNativeFileChangeApprovalDiagnostic(
+        {
+          id: "request-1",
+          method: "item/fileChange/requestApproval",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-other",
+            changes: [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "create" }],
+          },
+        },
+        { threadId: "thread-1", turnId: "turn-1" },
+      ),
+    ).toBeUndefined();
+  });
+
+  it("builds standalone diagnostics from exactly matched native patch_apply_end rollout evidence", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-"));
+    const rollout = path.join(dir, "rollout-thread-1.jsonl");
+    await fs.writeFile(
+      rollout,
+      [
+        JSON.stringify({
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            call_id: "patch-1",
+            input: "*** Begin Patch\n+secret patch body\n*** End Patch\n",
+          },
+        }),
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "patch_apply_end",
+            call_id: "patch-1",
+            turn_id: "turn-1",
+            stdout: "Checked native temp /Users/openclaw/.openclaw/tmp/native-patch.log\n",
+            stderr:
+              "Failed to write file /workspace/output/tmp/probe/apply-patch.txt via /Users/openclaw/private/apply-patch.txt\n",
+            success: false,
+            status: "failed",
+            changes: {
+              "/workspace/output/tmp/probe/apply-patch.txt": {
+                type: "add",
+                content: "APPLY_PATCH_CREATE_OK\n",
+              },
+              "/Users/openclaw/private.txt": { type: "modify", content: "secret\n" },
+            },
+          },
+        }),
+      ].join("\n"),
+    );
+
+    const [diagnostic] = await testing.buildNativePatchApplyEndObservationDiagnostics({
+      rolloutFiles: [{ path: rollout, bytes: (await fs.stat(rollout)).size }],
+      threadId: "thread-1",
+      turnId: "turn-1",
+      failedFileChanges: [
+        {
+          itemId: "patch-1",
+          status: "failed",
+          changes: [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" }],
+          diagnostic: { boundary: "codex_filechange_projection" },
+        },
+      ],
+    });
+
+    expect(diagnostic).toMatchObject({
+      operation: "apply_patch",
+      boundary: "codex_native_patch_apply_end_rollout",
+      phase: "native_patch_apply_end_observation",
+      fileChangeItemId: "patch-1",
+      turnId: "turn-1",
+      nativePatchApplyEndObserved: true,
+      nativePatchApplyEndStatus: "failed",
+      nativePatchApplyEndSuccess: false,
+      nativePatchApplyEndStderrPreview:
+        "Failed to write file /workspace/output/tmp/probe/apply-patch.txt via <redacted-filechange-path>",
+      nativePatchApplyEndStdoutPreview: "Checked native temp <redacted-filechange-path>",
+      nativePatchApplyEndChanges: [
+        { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" },
+        { path: "<redacted-filechange-path>", kind: "modify" },
+      ],
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("APPLY_PATCH_CREATE_OK");
+    expect(JSON.stringify(diagnostic)).not.toContain("secret patch body");
+    expect(JSON.stringify(diagnostic)).not.toContain("/Users/openclaw");
+  });
+
+  it("builds raw rollout diagnostics when projector fileChange diagnostics are absent", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-raw-"));
+    const rollout = path.join(dir, "rollout-thread-1.jsonl");
+    await fs.writeFile(
+      rollout,
+      [
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "patch_apply_end",
+            call_id: "patch-raw-1",
+            turn_id: "turn-1",
+            stdout: "Checked native temp /Users/openclaw/private/native-patch.log\n",
+            stderr:
+              "Failed to write file /workspace/output/tmp/probe/apply-patch.txt via /private/tmp/native.txt\n",
+            success: false,
+            status: "failed",
+            changes: {
+              "/workspace/output/tmp/probe/apply-patch.txt": {
+                type: "add",
+                content: "APPLY_PATCH_CREATE_OK\n",
+              },
+              "/private/tmp/native.txt": { type: "modify", content: "secret\n" },
+            },
+          },
+        }),
+      ].join("\n"),
+    );
+
+    const [diagnostic] = await testing.buildNativePatchApplyEndObservationDiagnostics({
+      rolloutFiles: [{ path: rollout, bytes: (await fs.stat(rollout)).size }],
+      threadId: "thread-1",
+      turnId: "turn-1",
+      failedFileChanges: [],
+    });
+
+    expect(diagnostic).toMatchObject({
+      operation: "apply_patch",
+      boundary: "codex_native_patch_apply_end_rollout",
+      phase: "native_patch_apply_end_observation",
+      fileChangeItemId: "patch-raw-1",
+      turnId: "turn-1",
+      nativePatchApplyEndObserved: true,
+      nativePatchApplyEndSource: "raw_rollout",
+      nativePatchApplyEndStatus: "failed",
+      nativePatchApplyEndSuccess: false,
+      nativePatchApplyEndStderrPreview:
+        "Failed to write file /workspace/output/tmp/probe/apply-patch.txt via <redacted-filechange-path>",
+      nativePatchApplyEndStdoutPreview: "Checked native temp <redacted-filechange-path>",
+      nativePatchApplyEndChanges: [
+        { path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" },
+        { path: "<redacted-filechange-path>", kind: "modify" },
+      ],
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("APPLY_PATCH_CREATE_OK");
+    expect(JSON.stringify(diagnostic)).not.toContain("secret");
+    expect(JSON.stringify(diagnostic)).not.toContain("/Users/openclaw");
+    expect(JSON.stringify(diagnostic)).not.toContain("/private/tmp");
+  });
+
+  it("does not build raw fallback diagnostics from another thread rollout file", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-cross-thread-"));
+    const otherThreadRollout = path.join(dir, "rollout-thread-10.jsonl");
+    await fs.writeFile(
+      otherThreadRollout,
+      `${JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "patch_apply_end",
+          call_id: "patch-wrong-thread",
+          turn_id: "turn-1",
+          stderr: "Failed to write file /workspace/output/tmp/probe/wrong-thread.txt\n",
+          success: false,
+          status: "failed",
+        },
+      })}\n`,
+    );
+
+    await expect(
+      testing.buildNativePatchApplyEndObservationDiagnostics({
+        rolloutFiles: [
+          { path: otherThreadRollout, bytes: (await fs.stat(otherThreadRollout)).size },
+        ],
+        threadId: "thread-1",
+        turnId: "turn-1",
+        failedFileChanges: [],
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  it("ignores successful and other-turn raw patch_apply_end rollout records", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-ignore-"));
+    const rollout = path.join(dir, "rollout-thread-1.jsonl");
+    await fs.writeFile(
+      rollout,
+      [
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "patch_apply_end",
+            call_id: "patch-success",
+            turn_id: "turn-1",
+            success: true,
+            status: "success",
+          },
+        }),
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "patch_apply_end",
+            call_id: "patch-other-turn",
+            turn_id: "turn-other",
+            success: false,
+            status: "failed",
+            stderr: "Failed to write file /workspace/output/tmp/probe/other.txt\n",
+          },
+        }),
+      ].join("\n"),
+    );
+
+    await expect(
+      testing.buildNativePatchApplyEndObservationDiagnostics({
+        rolloutFiles: [{ path: rollout, bytes: (await fs.stat(rollout)).size }],
+        threadId: "thread-1",
+        turnId: "turn-1",
+        failedFileChanges: [],
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  it("deduplicates and bounds raw patch_apply_end rollout fallback diagnostics", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-bounded-"));
+    const rollout = path.join(dir, "rollout-thread-1.jsonl");
+    const records = [
+      {
+        type: "event_msg",
+        payload: {
+          type: "patch_apply_end",
+          call_id: "patch-raw-0",
+          turn_id: "turn-1",
+          success: false,
+          status: "failed",
+          stderr: "Failed to write file /workspace/output/tmp/probe/duplicate.txt\n",
+        },
+      },
+      {
+        type: "event_msg",
+        payload: {
+          type: "patch_apply_end",
+          call_id: "patch-raw-0",
+          turn_id: "turn-1",
+          success: false,
+          status: "failed",
+          stderr: "Failed to write file /workspace/output/tmp/probe/duplicate-again.txt\n",
+        },
+      },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        type: "event_msg",
+        payload: {
+          type: "patch_apply_end",
+          call_id: `patch-raw-${index + 1}`,
+          turn_id: "turn-1",
+          success: false,
+          status: "failed",
+          stderr: `Failed to write file /workspace/output/tmp/probe/${index + 1}.txt\n`,
+        },
+      })),
+    ];
+    await fs.writeFile(rollout, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+
+    const diagnostics = await testing.buildNativePatchApplyEndObservationDiagnostics({
+      rolloutFiles: [{ path: rollout, bytes: (await fs.stat(rollout)).size }],
+      threadId: "thread-1",
+      turnId: "turn-1",
+      failedFileChanges: [],
+    });
+
+    expect(diagnostics).toHaveLength(8);
+    expect(diagnostics.map((diagnostic) => diagnostic.fileChangeItemId)).toEqual([
+      "patch-raw-0",
+      "patch-raw-1",
+      "patch-raw-2",
+      "patch-raw-3",
+      "patch-raw-4",
+      "patch-raw-5",
+      "patch-raw-6",
+      "patch-raw-7",
+    ]);
+    expect(diagnostics.at(-1)).toMatchObject({
+      nativePatchApplyEndSource: "raw_rollout",
+      nativePatchApplyEndRawFallbackBounded: true,
+    });
+  });
+
+  it("redacts native patch_apply_end previews with env-style secrets", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-secret-"));
+    const rollout = path.join(dir, "rollout-thread-1.jsonl");
+    await fs.writeFile(
+      rollout,
+      `${JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "patch_apply_end",
+          call_id: "patch-secret",
+          turn_id: "turn-1",
+          stdout: "AWS_ACCESS_KEY_ID=AKIAFAKE123456789 PASSWD=hunter2\n",
+          stderr:
+            "ACCESS_KEY=secret-value failed for /workspace/output/tmp/probe/apply-patch.txt\n",
+          success: false,
+          status: "failed",
+        },
+      })}\n`,
+    );
+
+    const [diagnostic] = await testing.buildNativePatchApplyEndObservationDiagnostics({
+      rolloutFiles: [{ path: rollout, bytes: (await fs.stat(rollout)).size }],
+      threadId: "thread-1",
+      turnId: "turn-1",
+      failedFileChanges: [
+        {
+          itemId: "patch-secret",
+          status: "failed",
+          changes: [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" }],
+          diagnostic: { boundary: "codex_filechange_projection" },
+        },
+      ],
+    });
+
+    expect(diagnostic).toMatchObject({
+      nativePatchApplyEndObserved: true,
+      nativePatchApplyEndDiagnosticFallback: "unsafe_stderr_redacted",
+    });
+    expect(diagnostic).not.toHaveProperty("nativePatchApplyEndStderrPreview");
+    expect(diagnostic).not.toHaveProperty("nativePatchApplyEndStdoutPreview");
+    expect(JSON.stringify(diagnostic)).not.toContain("AWS_ACCESS_KEY_ID");
+    expect(JSON.stringify(diagnostic)).not.toContain("PASSWD=");
+    expect(JSON.stringify(diagnostic)).not.toContain("ACCESS_KEY=");
+  });
+
+  it("fails closed when native patch_apply_end rollout correlation is ambiguous or mismatched", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-ambiguous-"));
+    const rollout = path.join(dir, "rollout-thread-1.jsonl");
+    const record = {
+      type: "event_msg",
+      payload: {
+        type: "patch_apply_end",
+        call_id: "patch-1",
+        turn_id: "turn-1",
+        stderr: "Failed to write file /workspace/output/tmp/probe/apply-patch.txt\n",
+        success: false,
+        status: "failed",
+      },
+    };
+    await fs.writeFile(rollout, `${JSON.stringify(record)}\n${JSON.stringify(record)}\n`);
+
+    const [ambiguous] = await testing.buildNativePatchApplyEndObservationDiagnostics({
+      rolloutFiles: [{ path: rollout, bytes: (await fs.stat(rollout)).size }],
+      threadId: "thread-1",
+      turnId: "turn-1",
+      failedFileChanges: [
+        {
+          itemId: "patch-1",
+          status: "failed",
+          changes: [],
+          diagnostic: { boundary: "codex_filechange_projection" },
+        },
+      ],
+    });
+    expect(ambiguous).toMatchObject({
+      nativePatchApplyEndObserved: false,
+      nativePatchApplyEndDiagnosticFallback: "ambiguous_patch_apply_end",
+    });
+
+    const [mismatched] = await testing.buildNativePatchApplyEndObservationDiagnostics({
+      rolloutFiles: [{ path: rollout, bytes: (await fs.stat(rollout)).size }],
+      threadId: "thread-1",
+      turnId: "turn-other",
+      failedFileChanges: [
+        {
+          itemId: "patch-1",
+          status: "failed",
+          changes: [],
+          diagnostic: { boundary: "codex_filechange_projection" },
+        },
+      ],
+    });
+    expect(mismatched).toMatchObject({
+      nativePatchApplyEndObserved: false,
+      nativePatchApplyEndDiagnosticFallback: "patch_apply_end_unavailable",
+    });
+  });
+
+  it("fails closed for unavailable unreadable malformed and oversized native rollout evidence", async () => {
+    const dir = await fs.mkdtemp(path.join(tempDir, "native-patch-end-fail-closed-"));
+    const malformed = path.join(dir, "rollout-thread-1.jsonl");
+    await fs.writeFile(malformed, "{not-json\n");
+    const failedFileChanges = [
+      {
+        itemId: "patch-1",
+        status: "failed",
+        changes: [],
+        diagnostic: { boundary: "codex_filechange_projection" },
+      },
+    ];
+
+    await expect(
+      testing.buildNativePatchApplyEndObservationDiagnostics({
+        rolloutFiles: [],
+        threadId: "thread-1",
+        turnId: "turn-1",
+        failedFileChanges,
+      }),
+    ).resolves.toMatchObject([
+      {
+        nativePatchApplyEndObserved: false,
+        nativePatchApplyEndDiagnosticFallback: "rollout_unavailable",
+      },
+    ]);
+    await expect(
+      testing.buildNativePatchApplyEndObservationDiagnostics({
+        rolloutFiles: [{ path: path.join(dir, "missing", "rollout-thread-1.jsonl"), bytes: 100 }],
+        threadId: "thread-1",
+        turnId: "turn-1",
+        failedFileChanges,
+      }),
+    ).resolves.toMatchObject([
+      {
+        nativePatchApplyEndObserved: false,
+        nativePatchApplyEndDiagnosticFallback: "rollout_unreadable",
+      },
+    ]);
+    await expect(
+      testing.buildNativePatchApplyEndObservationDiagnostics({
+        rolloutFiles: [{ path: malformed, bytes: (await fs.stat(malformed)).size }],
+        threadId: "thread-1",
+        turnId: "turn-1",
+        failedFileChanges,
+      }),
+    ).resolves.toMatchObject([
+      {
+        nativePatchApplyEndObserved: false,
+        nativePatchApplyEndDiagnosticFallback: "patch_apply_end_unavailable",
+      },
+    ]);
+    await expect(
+      testing.buildNativePatchApplyEndObservationDiagnostics({
+        rolloutFiles: [{ path: malformed, bytes: 10 * 1024 * 1024 }],
+        threadId: "thread-1",
+        turnId: "turn-1",
+        failedFileChanges,
+      }),
+    ).resolves.toMatchObject([
+      {
+        nativePatchApplyEndObserved: false,
+        nativePatchApplyEndDiagnosticFallback: "rollout_oversized",
+      },
+    ]);
+  });
+
   it("routes Computer Use MCP elicitations through the native bridge", async () => {
     let notify: (notification: CodexServerNotification) => Promise<void> = async () => undefined;
     let handleRequest:

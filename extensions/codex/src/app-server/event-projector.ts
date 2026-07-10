@@ -78,6 +78,13 @@ export type CodexAppServerEventProjectorOptions = {
   trajectoryRecorder?: CodexTrajectoryRecorder | null;
 };
 
+export type CodexFailedFileChangeProjectionDiagnostic = {
+  itemId: string;
+  status: string;
+  changes: Array<{ path: string; kind: string }>;
+  diagnostic: Record<string, unknown>;
+};
+
 type CodexNativeToolLifecycleContext = Pick<
   EmbeddedRunAttemptParams,
   "agentId" | "runId" | "sessionId" | "sessionKey"
@@ -195,6 +202,7 @@ export class CodexNativeToolLifecycleProjector {
     this.recordTerminal(params.item.id, toolName, auditNativeToolTerminalStatus(params.item), {
       itemDurationMs,
       sourceTimestampMs: params.sourceTimestampMs,
+      diagnostic: fileChangeProjectionDiagnostic(params.item),
     });
   }
 
@@ -266,6 +274,7 @@ export class CodexNativeToolLifecycleProjector {
       itemDurationMs?: number;
       sourceTimestampMs?: number;
       runWasAborted?: boolean;
+      diagnostic?: Record<string, unknown>;
     } = {},
   ): void {
     const runWasAborted = options.runWasAborted ?? this.options.runAbortSignal?.aborted === true;
@@ -302,6 +311,7 @@ export class CodexNativeToolLifecycleProjector {
             type: "tool.execution.blocked" as const,
             reason: "codex_native_tool_blocked",
             deniedReason: "codex_native_tool_blocked",
+            ...options.diagnostic,
           }
         : status === "failed" || status === "cancelled" || status === "unknown"
           ? {
@@ -324,6 +334,7 @@ export class CodexNativeToolLifecycleProjector {
                     : status === "cancelled"
                       ? ("cancelled" as const)
                       : ("failed" as const),
+              ...options.diagnostic,
             }
           : {
               type: "tool.execution.completed" as const,
@@ -452,6 +463,7 @@ const ZERO_USAGE: Usage = {
 
 const MAX_TOOL_OUTPUT_DELTA_MESSAGES_PER_ITEM = 20;
 const TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS = 12_000;
+const FILE_CHANGE_DIAGNOSTIC_OUTPUT_PREVIEW_MAX_CHARS = 1_000;
 const MISSING_TOOL_RESULT_ERROR =
   "OpenClaw recorded a native Codex tool.call without a matching tool.result before the turn completed.";
 const GENERATED_IMAGE_MEDIA_SUBDIR = "tool-image-generation";
@@ -572,6 +584,30 @@ export class CodexAppServerEventProjector {
 
   getCompletedTurnStatus(): CodexTurn["status"] | undefined {
     return this.completedTurn?.status;
+  }
+
+  getFailedFileChangeProjectionDiagnostics(): CodexFailedFileChangeProjectionDiagnostic[] {
+    const diagnostics: CodexFailedFileChangeProjectionDiagnostic[] = [];
+    for (const item of this.toolTrajectoryItemsById.values()) {
+      if (item.type !== "fileChange") {
+        continue;
+      }
+      const status = itemStatus(item);
+      if (status !== "failed") {
+        continue;
+      }
+      const diagnostic = fileChangeProjectionDiagnostic(item, this.toolResultOutputTextByItem);
+      if (diagnostic.boundary !== "codex_filechange_projection") {
+        continue;
+      }
+      diagnostics.push({
+        itemId: item.id,
+        status,
+        changes: itemFileChanges(item),
+        diagnostic,
+      });
+    }
+    return diagnostics;
   }
 
   hasCompletedTerminalAssistantText(): boolean {
@@ -695,6 +731,9 @@ export class CodexAppServerEventProjector {
         break;
       case "item/commandExecution/outputDelta":
         this.handleOutputDelta(params, "bash");
+        break;
+      case "item/fileChange/outputDelta":
+        this.handleOutputDelta(params, "apply_patch");
         break;
       case "item/autoApprovalReview/started":
       case "item/autoApprovalReview/completed":
@@ -1749,7 +1788,7 @@ export class CodexAppServerEventProjector {
           ? {
               status,
               isError: isNonSuccessItemStatus(status),
-              ...itemToolResult(item),
+              ...itemToolResult(item, this.toolResultOutputTextByItem),
             }
           : {}),
       },
@@ -1837,7 +1876,7 @@ export class CodexAppServerEventProjector {
       return;
     }
     this.toolTrajectoryResultIds.add(params.item.id);
-    const toolResult = itemToolResult(params.item).result;
+    const toolResult = itemToolResult(params.item, this.toolResultOutputTextByItem).result;
     const output = itemOutputText(params.item, this.toolResultOutputTextByItem);
     this.options.trajectoryRecorder?.recordEvent("tool.result", {
       threadId: this.threadId,
@@ -1865,7 +1904,7 @@ export class CodexAppServerEventProjector {
       return;
     }
     this.afterToolCallObservedItemIds.add(item.id);
-    const result = itemToolResult(item).result;
+    const result = itemToolResult(item, this.toolResultOutputTextByItem).result;
     const error = itemToolError(item, status, this.toolResultOutputTextByItem);
     const startedAt = resolveStartedAtFromDurationMs(item.durationMs);
     const hookParams = {
@@ -2915,7 +2954,10 @@ function webSearchToolArgs(item: CodexThreadItem): Record<string, unknown> {
   return sanitizeCodexAgentEventRecord(args);
 }
 
-function itemToolResult(item: CodexThreadItem): { result?: Record<string, unknown> } {
+function itemToolResult(
+  item: CodexThreadItem,
+  outputTextByItem?: ReadonlyMap<string, string>,
+): { result?: Record<string, unknown> } {
   if (item.type === "commandExecution") {
     return {
       result: sanitizeCodexAgentEventRecord({
@@ -2930,6 +2972,7 @@ function itemToolResult(item: CodexThreadItem): { result?: Record<string, unknow
       result: sanitizeCodexAgentEventRecord({
         status: item.status,
         changes: itemFileChanges(item),
+        ...fileChangeProjectionDiagnostic(item, outputTextByItem),
       }),
     };
   }
@@ -2961,6 +3004,97 @@ function itemFileChanges(item: CodexThreadItem): Array<{ path: string; kind: str
   return Array.isArray(item.changes)
     ? item.changes.map((change) => ({ path: change.path, kind: change.kind }))
     : [];
+}
+
+function fileChangeProjectionDiagnostic(
+  item: CodexThreadItem,
+  outputTextByItem?: ReadonlyMap<string, string>,
+): Record<string, unknown> {
+  if (item.type !== "fileChange") {
+    return {};
+  }
+  const status = itemStatus(item);
+  if (!isNonSuccessItemStatus(status)) {
+    return {};
+  }
+  const outputText = outputTextByItem?.get(item.id);
+  const sanitizedOutputText = sanitizeFileChangeOutputText(outputText);
+  const diagnostic: Record<string, unknown> = {
+    schema: "openclaw.sandbox.write_diagnostic.v1",
+    operation: "apply_patch",
+    boundary: "codex_filechange_projection",
+    phase: "native_file_change_projection",
+    failureType: "native_filechange_failure",
+    fileChangeItemId: item.id,
+    fileChangeStatus: status,
+    fileChangeOutputDeltaObserved: Boolean(outputText?.trim()),
+    fileChangeOutputDeltaSafe: Boolean(sanitizedOutputText),
+    fileChangeDiagnosticFallback: sanitizedOutputText
+      ? "sanitized_output_delta"
+      : outputText?.trim()
+        ? "unsafe_output_delta_redacted"
+        : "no_structured_native_error",
+  };
+  const changes = itemFileChanges(item);
+  if (changes.length > 0) {
+    diagnostic.fileChangeChanges = changes;
+  }
+  if (sanitizedOutputText) {
+    diagnostic.fileChangeOutputPreview = boundedText(
+      sanitizedOutputText,
+      FILE_CHANGE_DIAGNOSTIC_OUTPUT_PREVIEW_MAX_CHARS,
+    );
+  }
+  return sanitizeCodexAgentEventRecord(diagnostic);
+}
+
+function sanitizeFileChangeOutputText(text: string | undefined): string | undefined {
+  const trimmed = text?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (containsUnsafeDiagnosticText(trimmed)) {
+    return undefined;
+  }
+  return boundedText(trimmed, TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS);
+}
+
+function containsUnsafeDiagnosticText(text: string): boolean {
+  const normalized = text.toLowerCase();
+  if (
+    normalized.includes("*** begin patch") ||
+    normalized.includes("*** update file:") ||
+    normalized.includes("*** add file:") ||
+    normalized.includes("*** delete file:")
+  ) {
+    return true;
+  }
+  if (
+    /\b[A-Z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z_]*\s*=/i.test(text) ||
+    /\bauthorization\s*:\s*bearer\s+\S+/i.test(text) ||
+    /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/i.test(text) ||
+    /\bsk-[A-Za-z0-9_-]{8,}/i.test(text)
+  ) {
+    return true;
+  }
+  if (containsNonWorkspaceAbsolutePath(text)) {
+    return true;
+  }
+  return false;
+}
+
+function containsNonWorkspaceAbsolutePath(text: string): boolean {
+  const pathRe = /(?:^|[\s"'`(])\/[^\s"'`)]+/g;
+  for (const match of text.matchAll(pathRe)) {
+    const matched = match[0];
+    const leading = matched.match(/^[\s"'`(]+/)?.[0] ?? "";
+    const pathValue = leading ? matched.slice(leading.length) : matched;
+    if (pathValue === "/workspace" || pathValue.startsWith("/workspace/")) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 function itemToolError(
@@ -3017,6 +3151,9 @@ function itemOutputText(
     }
     return item.result ? stringifyJsonValue(item.result) : undefined;
   }
+  if (item.type === "fileChange") {
+    return sanitizeFileChangeOutputText(outputTextByItem?.get(item.id));
+  }
   return undefined;
 }
 
@@ -3028,7 +3165,7 @@ function itemTranscriptResultText(
   if (output) {
     return output;
   }
-  const result = itemToolResult(item).result;
+  const result = itemToolResult(item, outputTextByItem).result;
   return result ? stringifyJsonValue(result) : itemStatus(item);
 }
 
@@ -3082,6 +3219,10 @@ function truncateToolTranscriptText(text: string): string {
     return text;
   }
   return `${truncateUtf16Safe(text, TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS)}\n...(truncated)...`;
+}
+
+function boundedText(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}...(truncated)`;
 }
 
 function toolResultStatusText(params: ToolTranscriptResultInput): string {

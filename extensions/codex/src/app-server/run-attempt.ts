@@ -1,4 +1,5 @@
 // Codex plugin module implements run attempt behavior.
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -87,7 +88,9 @@ import {
 } from "./attempt-notification-state.js";
 import {
   describeNotificationActivity,
+  isCodexNotificationOutsideActiveRun,
   isAssistantCompletionReleaseNotification,
+  isCurrentApprovalTurnRequestParams,
   isRawFunctionToolOutputCompletionNotification,
   isTerminalTurnStatus,
   readCodexNotificationItem,
@@ -188,6 +191,7 @@ import { handleCodexAppServerElicitationRequest } from "./elicitation-bridge.js"
 import {
   CodexAppServerEventProjector,
   shouldEmitTranscriptToolProgress,
+  type CodexFailedFileChangeProjectionDiagnostic,
 } from "./event-projector.js";
 import {
   buildCodexNativeHookRelayDisabledConfig,
@@ -205,6 +209,7 @@ import {
   type CodexNativePreToolUseFailure,
 } from "./native-hook-relay.js";
 import { registerCodexNativeSubagentMonitor } from "./native-subagent-monitor.js";
+import { describeCodexNotificationCorrelation } from "./notification-correlation.js";
 import { isCodexAppServerProfilerEnabled } from "./profiler-flag.js";
 import {
   assertCodexTurnStartResponse,
@@ -237,7 +242,11 @@ import {
   retireSharedCodexAppServerClientIfCurrent,
   type CodexAppServerClientFactory,
 } from "./shared-client.js";
-import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
+import {
+  isCodexAppServerRolloutFileNameForThread,
+  listCodexAppServerRolloutFilesForThread,
+  rotateOversizedCodexAppServerStartupBinding,
+} from "./startup-binding.js";
 import {
   buildDeveloperInstructions,
   buildContextEngineBinding,
@@ -251,6 +260,7 @@ import {
 import {
   inferCodexDynamicToolMeta,
   resolveCodexToolProgressDetailMode,
+  sanitizeCodexAgentEventRecord,
   sanitizeCodexToolArguments,
   sanitizeCodexToolResponse,
 } from "./tool-progress-normalization.js";
@@ -2101,6 +2111,20 @@ export async function runCodexAppServerAttempt(
       }
       return;
     }
+    const correlation = describeCodexNotificationCorrelation(notification, {
+      threadId: thread.threadId,
+      turnId,
+    });
+    const nativeFileChangeDiagnostic = buildNativeFileChangeNotificationDiagnostic(
+      notification,
+      correlation,
+    );
+    if (nativeFileChangeDiagnostic) {
+      void emitCodexAppServerEvent(params, {
+        stream: "codex_app_server.native_file_change",
+        data: nativeFileChangeDiagnostic,
+      });
+    }
     const notificationState = applyCodexTurnNotificationState({
       notification,
       threadId: thread.threadId,
@@ -2371,6 +2395,16 @@ export async function runCodexAppServerAttempt(
           if (scope.turnId === turnId) {
             armCompletionWatchOnResponse = true;
             markCurrentTurnRequestProgress();
+          }
+          const approvalDiagnostic = buildNativeFileChangeApprovalDiagnostic(request, {
+            threadId: thread.threadId,
+            turnId,
+          });
+          if (approvalDiagnostic) {
+            void emitCodexAppServerEvent(params, {
+              stream: "codex_app_server.native_file_change",
+              data: approvalDiagnostic,
+            });
           }
           return handleApprovalRequest({
             method: request.method,
@@ -3249,6 +3283,15 @@ export async function runCodexAppServerAttempt(
       });
     }
     const result = activeProjector.buildResult(toolBridge.telemetry, { yieldDetected });
+    await emitNativePatchApplyEndDiagnostics({
+      paramsForRun: params,
+      agentDir,
+      codexHome: appServer.start.env?.CODEX_HOME,
+      threadId: thread.threadId,
+      turnId: activeTurnId,
+      failedFileChanges: activeProjector.getFailedFileChangeProjectionDiagnostics(),
+      trajectoryRecorder: trajectoryRecorder ?? undefined,
+    });
     const effectiveTimedOut = timedOut && !recoveredTurnWatchTimeout;
     const effectiveTurnCompletionIdleTimedOut =
       turnCompletionIdleTimedOut && !recoveredTurnWatchTimeout;
@@ -3844,6 +3887,543 @@ function buildCodexAppServerTimeoutDiagnostics(params: {
   };
 }
 
+type NativeFileChangeRequest = {
+  id?: string | number | null;
+  method: string;
+  params?: JsonValue;
+};
+
+const NATIVE_FILE_CHANGE_DIAGNOSTIC_BOUNDARY = "codex_app_server_pre_projector";
+const NATIVE_PATCH_APPLY_END_BOUNDARY = "codex_native_patch_apply_end_rollout";
+const NATIVE_PATCH_APPLY_END_ROLLOUT_MAX_BYTES = 5 * 1024 * 1024;
+const NATIVE_PATCH_APPLY_END_EVENT_MAX_BYTES = 256 * 1024;
+const NATIVE_PATCH_APPLY_END_PREVIEW_MAX_CHARS = 1_000;
+const NATIVE_PATCH_APPLY_END_RAW_FALLBACK_MAX_DIAGNOSTICS = 8;
+const NATIVE_PATCH_APPLY_END_UNSAFE_TEXT_RE =
+  /(?:\*\*\* Begin Patch|\*\*\* End Patch|\b[A-Z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|ACCESS[_-]?KEY)[A-Z_]*\s*=|authorization|bearer\s+[a-z0-9._~+/=-]{8,}|password|secret|token|sk-[a-z0-9_-]{8,})/iu;
+const NATIVE_PATCH_APPLY_END_ABSOLUTE_PATH_RE = /\/[^\s"'`<>]+/g;
+
+type NativePatchApplyEndDiagnostic = {
+  schema: "openclaw.sandbox.write_diagnostic.v1";
+  operation: "apply_patch";
+  boundary: typeof NATIVE_PATCH_APPLY_END_BOUNDARY;
+  phase: "native_patch_apply_end_observation";
+  fileChangeItemId: string;
+  turnId: string;
+  nativePatchApplyEndObserved: boolean;
+  nativePatchApplyEndStatus?: string;
+  nativePatchApplyEndSuccess?: boolean;
+  nativePatchApplyEndStderrPreview?: string;
+  nativePatchApplyEndStdoutPreview?: string;
+  nativePatchApplyEndChanges?: Array<{ path: string; kind: string }>;
+  nativePatchApplyEndDiagnosticFallback?: string;
+  nativePatchApplyEndSource?: "projector_failed_filechange" | "raw_rollout";
+  nativePatchApplyEndRawFallbackBounded?: boolean;
+};
+
+type NativePatchApplyEndRolloutFile = { path: string; bytes: number };
+
+async function emitNativePatchApplyEndDiagnostics(params: {
+  paramsForRun: EmbeddedRunAttemptParams;
+  agentDir: string;
+  codexHome?: string;
+  threadId: string;
+  turnId: string;
+  failedFileChanges: CodexFailedFileChangeProjectionDiagnostic[];
+  trajectoryRecorder?: { recordEvent: (type: string, data?: Record<string, unknown>) => void };
+}): Promise<void> {
+  let rolloutFiles: NativePatchApplyEndRolloutFile[];
+  try {
+    rolloutFiles = await listCodexAppServerRolloutFilesForThread(
+      params.agentDir,
+      params.threadId,
+      params.codexHome,
+    );
+  } catch {
+    rolloutFiles = [];
+  }
+  const diagnostics = await buildNativePatchApplyEndObservationDiagnostics({
+    rolloutFiles,
+    threadId: params.threadId,
+    turnId: params.turnId,
+    failedFileChanges: params.failedFileChanges,
+  });
+  for (const diagnostic of diagnostics) {
+    params.trajectoryRecorder?.recordEvent("diagnostic.native_patch_apply_end", {
+      threadId: params.threadId,
+      turnId: params.turnId,
+      fileChangeItemId: diagnostic.fileChangeItemId,
+      diagnostic,
+    });
+    await emitCodexAppServerEvent(params.paramsForRun, {
+      stream: "codex_app_server.native_patch_apply_end",
+      data: diagnostic,
+    });
+  }
+}
+
+async function buildNativePatchApplyEndObservationDiagnostics(params: {
+  rolloutFiles: NativePatchApplyEndRolloutFile[];
+  threadId: string;
+  turnId: string;
+  failedFileChanges: CodexFailedFileChangeProjectionDiagnostic[];
+}): Promise<NativePatchApplyEndDiagnostic[]> {
+  const rolloutFiles = params.rolloutFiles.filter((file) =>
+    isCodexAppServerRolloutFileNameForThread(file.path, params.threadId),
+  );
+  const correlatedDiagnostics = await Promise.all(
+    params.failedFileChanges.map(async (fileChange) => {
+      const matches = await findNativePatchApplyEndMatches({
+        rolloutFiles,
+        turnId: params.turnId,
+        callId: fileChange.itemId,
+      });
+      if (matches.status !== "matched") {
+        return baseNativePatchApplyEndDiagnostic(fileChange, params.turnId, matches.reason);
+      }
+      return sanitizeNativePatchApplyEndDiagnostic(fileChange, params.turnId, matches.payload);
+    }),
+  );
+  const correlatedCallIds = new Set(
+    params.failedFileChanges.map((fileChange) => fileChange.itemId),
+  );
+  const rawFallbackDiagnostics = await buildRawNativePatchApplyEndObservationDiagnostics({
+    rolloutFiles,
+    turnId: params.turnId,
+    excludeCallIds: correlatedCallIds,
+  });
+  return [...correlatedDiagnostics, ...rawFallbackDiagnostics];
+}
+
+type NativePatchApplyEndMatchResult =
+  | { status: "matched"; payload: JsonObject }
+  | { status: "unmatched"; reason: string };
+
+async function findNativePatchApplyEndMatches(params: {
+  rolloutFiles: NativePatchApplyEndRolloutFile[];
+  turnId: string;
+  callId: string;
+}): Promise<NativePatchApplyEndMatchResult> {
+  if (params.rolloutFiles.length === 0) {
+    return { status: "unmatched", reason: "rollout_unavailable" };
+  }
+  const matches: JsonObject[] = [];
+  let sawReadableFile = false;
+  let sawOversizedFile = false;
+  for (const file of params.rolloutFiles) {
+    if (file.bytes > NATIVE_PATCH_APPLY_END_ROLLOUT_MAX_BYTES) {
+      sawOversizedFile = true;
+      continue;
+    }
+    const readable = await scanNativePatchApplyEndRolloutFile({
+      filePath: file.path,
+      turnId: params.turnId,
+      callId: params.callId,
+      onMatch: (payload) => {
+        matches.push(payload);
+      },
+    });
+    if (!readable) {
+      continue;
+    }
+    sawReadableFile = true;
+    if (matches.length > 1) {
+      return { status: "unmatched", reason: "ambiguous_patch_apply_end" };
+    }
+  }
+  if (matches.length === 1 && matches[0]) {
+    return { status: "matched", payload: matches[0] };
+  }
+  if (!sawReadableFile) {
+    return {
+      status: "unmatched",
+      reason: sawOversizedFile ? "rollout_oversized" : "rollout_unreadable",
+    };
+  }
+  return { status: "unmatched", reason: "patch_apply_end_unavailable" };
+}
+
+async function scanNativePatchApplyEndRolloutFile(params: {
+  filePath: string;
+  turnId: string;
+  callId?: string;
+  onMatch: (payload: JsonObject) => void;
+}): Promise<boolean> {
+  let carry = "";
+  let skippingOversizedLine = false;
+  try {
+    const stream = createReadStream(params.filePath, {
+      encoding: "utf8",
+      highWaterMark: 64 * 1024,
+    });
+    for await (const chunk of stream) {
+      const text = String(chunk);
+      let remaining = text;
+      while (remaining.length > 0) {
+        const newlineIndex = remaining.indexOf("\n");
+        if (newlineIndex === -1) {
+          if (!skippingOversizedLine) {
+            carry += remaining;
+            if (Buffer.byteLength(carry, "utf8") > NATIVE_PATCH_APPLY_END_EVENT_MAX_BYTES) {
+              carry = "";
+              skippingOversizedLine = true;
+            }
+          }
+          remaining = "";
+          continue;
+        }
+
+        const lineSegment = remaining.slice(0, newlineIndex);
+        remaining = remaining.slice(newlineIndex + 1);
+        if (skippingOversizedLine) {
+          skippingOversizedLine = false;
+          carry = "";
+          continue;
+        }
+        const line = carry + lineSegment;
+        carry = "";
+        processNativePatchApplyEndRolloutLine({
+          line,
+          turnId: params.turnId,
+          callId: params.callId,
+          onMatch: params.onMatch,
+        });
+      }
+    }
+    if (!skippingOversizedLine && carry.length > 0) {
+      processNativePatchApplyEndRolloutLine({
+        line: carry,
+        turnId: params.turnId,
+        callId: params.callId,
+        onMatch: params.onMatch,
+      });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function processNativePatchApplyEndRolloutLine(params: {
+  line: string;
+  turnId: string;
+  callId?: string;
+  onMatch: (payload: JsonObject) => void;
+}): void {
+  const line = params.line.endsWith("\r") ? params.line.slice(0, -1) : params.line;
+  if (!line.trim()) {
+    return;
+  }
+  if (Buffer.byteLength(line, "utf8") > NATIVE_PATCH_APPLY_END_EVENT_MAX_BYTES) {
+    return;
+  }
+  let record: JsonValue;
+  try {
+    record = JSON.parse(line) as JsonValue;
+  } catch {
+    return;
+  }
+  if (!isJsonObject(record)) {
+    return;
+  }
+  const payload = isJsonObject(record.payload) ? record.payload : undefined;
+  if (payload?.type !== "patch_apply_end") {
+    return;
+  }
+  if (payload.turn_id !== params.turnId) {
+    return;
+  }
+  if (params.callId !== undefined && payload.call_id !== params.callId) {
+    return;
+  }
+  params.onMatch(payload);
+}
+
+async function buildRawNativePatchApplyEndObservationDiagnostics(params: {
+  rolloutFiles: NativePatchApplyEndRolloutFile[];
+  turnId: string;
+  excludeCallIds?: ReadonlySet<string>;
+}): Promise<NativePatchApplyEndDiagnostic[]> {
+  const matches = await findRawNativePatchApplyEndFailuresForTurn(params);
+  return matches.payloads.map((payload) =>
+    sanitizeRawNativePatchApplyEndDiagnostic(params.turnId, payload, matches.bounded),
+  );
+}
+
+async function findRawNativePatchApplyEndFailuresForTurn(params: {
+  rolloutFiles: NativePatchApplyEndRolloutFile[];
+  turnId: string;
+  excludeCallIds?: ReadonlySet<string>;
+}): Promise<{ payloads: JsonObject[]; bounded: boolean }> {
+  const payloadsByCallId = new Map<string, JsonObject>();
+  let bounded = false;
+  for (const file of params.rolloutFiles) {
+    if (file.bytes > NATIVE_PATCH_APPLY_END_ROLLOUT_MAX_BYTES) {
+      continue;
+    }
+    const readable = await scanNativePatchApplyEndRolloutFile({
+      filePath: file.path,
+      turnId: params.turnId,
+      onMatch: (payload) => {
+        const callId = nativePatchApplyEndCallId(payload);
+        if (!callId || params.excludeCallIds?.has(callId)) {
+          return;
+        }
+        if (!isFailedNativePatchApplyEndPayload(payload) || payloadsByCallId.has(callId)) {
+          return;
+        }
+        if (payloadsByCallId.size >= NATIVE_PATCH_APPLY_END_RAW_FALLBACK_MAX_DIAGNOSTICS) {
+          bounded = true;
+          return;
+        }
+        payloadsByCallId.set(callId, payload);
+      },
+    });
+    if (!readable) {
+      continue;
+    }
+  }
+  return { payloads: [...payloadsByCallId.values()], bounded };
+}
+
+function nativePatchApplyEndCallId(payload: JsonObject): string | undefined {
+  return typeof payload.call_id === "string" && payload.call_id.trim()
+    ? payload.call_id.slice(0, 128)
+    : undefined;
+}
+
+function isFailedNativePatchApplyEndPayload(payload: JsonObject): boolean {
+  if (payload.success === false) {
+    return true;
+  }
+  if (payload.success === true) {
+    return false;
+  }
+  if (typeof payload.status !== "string") {
+    return false;
+  }
+  const status = payload.status.toLowerCase();
+  return !["completed", "ok", "success", "succeeded"].includes(status);
+}
+
+function baseNativePatchApplyEndDiagnostic(
+  fileChange: CodexFailedFileChangeProjectionDiagnostic,
+  turnId: string,
+  fallback: string,
+): NativePatchApplyEndDiagnostic {
+  return sanitizeCodexAgentEventRecord({
+    schema: "openclaw.sandbox.write_diagnostic.v1",
+    operation: "apply_patch",
+    boundary: NATIVE_PATCH_APPLY_END_BOUNDARY,
+    phase: "native_patch_apply_end_observation",
+    fileChangeItemId: fileChange.itemId,
+    turnId,
+    nativePatchApplyEndObserved: false,
+    nativePatchApplyEndDiagnosticFallback: fallback,
+  }) as NativePatchApplyEndDiagnostic;
+}
+
+function sanitizeNativePatchApplyEndDiagnostic(
+  fileChange: CodexFailedFileChangeProjectionDiagnostic,
+  turnId: string,
+  payload: JsonObject,
+): NativePatchApplyEndDiagnostic {
+  return sanitizeNativePatchApplyEndPayloadDiagnostic({
+    fileChangeItemId: fileChange.itemId,
+    turnId,
+    payload,
+    source: "projector_failed_filechange",
+  });
+}
+
+function sanitizeRawNativePatchApplyEndDiagnostic(
+  turnId: string,
+  payload: JsonObject,
+  bounded: boolean,
+): NativePatchApplyEndDiagnostic {
+  return sanitizeNativePatchApplyEndPayloadDiagnostic({
+    fileChangeItemId: nativePatchApplyEndCallId(payload) ?? "<missing-patch-apply-call-id>",
+    turnId,
+    payload,
+    source: "raw_rollout",
+    bounded,
+  });
+}
+
+function sanitizeNativePatchApplyEndPayloadDiagnostic(params: {
+  fileChangeItemId: string;
+  turnId: string;
+  payload: JsonObject;
+  source: NonNullable<NativePatchApplyEndDiagnostic["nativePatchApplyEndSource"]>;
+  bounded?: boolean;
+}): NativePatchApplyEndDiagnostic {
+  const stderrPreview = sanitizeNativePatchApplyEndPreview(params.payload.stderr);
+  const stdoutPreview = sanitizeNativePatchApplyEndPreview(params.payload.stdout);
+  return sanitizeCodexAgentEventRecord({
+    schema: "openclaw.sandbox.write_diagnostic.v1",
+    operation: "apply_patch",
+    boundary: NATIVE_PATCH_APPLY_END_BOUNDARY,
+    phase: "native_patch_apply_end_observation",
+    fileChangeItemId: params.fileChangeItemId,
+    turnId: params.turnId,
+    nativePatchApplyEndObserved: true,
+    nativePatchApplyEndSource: params.source,
+    ...(params.bounded ? { nativePatchApplyEndRawFallbackBounded: true } : {}),
+    nativePatchApplyEndStatus:
+      typeof params.payload.status === "string" ? params.payload.status.slice(0, 64) : undefined,
+    nativePatchApplyEndSuccess:
+      typeof params.payload.success === "boolean" ? params.payload.success : undefined,
+    ...(stderrPreview ? { nativePatchApplyEndStderrPreview: stderrPreview } : {}),
+    ...(stdoutPreview ? { nativePatchApplyEndStdoutPreview: stdoutPreview } : {}),
+    nativePatchApplyEndChanges: sanitizeNativePatchApplyEndChanges(params.payload.changes),
+    ...(!stderrPreview && typeof params.payload.stderr === "string"
+      ? { nativePatchApplyEndDiagnosticFallback: "unsafe_stderr_redacted" }
+      : {}),
+  }) as NativePatchApplyEndDiagnostic;
+}
+
+function sanitizeNativePatchApplyEndChanges(value: unknown): Array<{ path: string; kind: string }> {
+  if (!isJsonObject(value)) {
+    return [];
+  }
+  return Object.entries(value)
+    .map(([rawPath, rawChange]) => {
+      const change = isJsonObject(rawChange) ? rawChange : undefined;
+      const kind =
+        typeof change?.type === "string"
+          ? change.type.slice(0, 64)
+          : typeof change?.kind === "string"
+            ? change.kind.slice(0, 64)
+            : "unknown";
+      return { path: sanitizeFileChangePath(rawPath), kind };
+    })
+    .filter((change) => Boolean(change.path));
+}
+
+function sanitizeNativePatchApplyEndPreview(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = redactNativePatchApplyEndPreviewPaths(value).trim();
+  if (!trimmed || NATIVE_PATCH_APPLY_END_UNSAFE_TEXT_RE.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed.length <= NATIVE_PATCH_APPLY_END_PREVIEW_MAX_CHARS
+    ? trimmed
+    : `${trimmed.slice(0, NATIVE_PATCH_APPLY_END_PREVIEW_MAX_CHARS)}...(truncated)`;
+}
+
+function redactNativePatchApplyEndPreviewPaths(value: string): string {
+  return value.replace(NATIVE_PATCH_APPLY_END_ABSOLUTE_PATH_RE, (match) => {
+    const trailing = match.match(/[),.;:!?]+$/u)?.[0] ?? "";
+    const pathPart = trailing ? match.slice(0, -trailing.length) : match;
+    if (pathPart === "/workspace" || pathPart.startsWith("/workspace/")) {
+      return `${pathPart}${trailing}`;
+    }
+    return `<redacted-filechange-path>${trailing}`;
+  });
+}
+
+function buildNativeFileChangeNotificationDiagnostic(
+  notification: CodexServerNotification,
+  correlation: ReturnType<typeof describeCodexNotificationCorrelation>,
+): Record<string, unknown> | undefined {
+  const item = readCodexNotificationItem(notification.params);
+  if (item?.type !== "fileChange" || !isDiagnosticFileChangeStatus(item.status)) {
+    return undefined;
+  }
+  return sanitizeCodexAgentEventRecord({
+    schema: "openclaw.sandbox.write_diagnostic.v1",
+    operation: "apply_patch",
+    boundary: NATIVE_FILE_CHANGE_DIAGNOSTIC_BOUNDARY,
+    phase: "native_file_change_notification",
+    failureType: "native_filechange_failure",
+    method: notification.method,
+    itemId: item.id,
+    itemStatus: item.status,
+    matchesActiveThread: correlation.matchesActiveThread,
+    matchesActiveTurn: correlation.matchesActiveTurn,
+    ignoredOutsideActiveRun: isCodexNotificationOutsideActiveRun(correlation),
+    notificationThreadId: correlation.threadId,
+    notificationTurnId: correlation.turnId,
+    fileChangeChanges: sanitizeFileChangeChanges(item.changes),
+  });
+}
+
+function buildNativeFileChangeApprovalDiagnostic(
+  request: NativeFileChangeRequest,
+  activeTurn: { threadId: string; turnId: string },
+): Record<string, unknown> | undefined {
+  if (request.method !== "item/fileChange/requestApproval") {
+    return undefined;
+  }
+  const params = isJsonObject(request.params) ? request.params : undefined;
+  if (
+    !params ||
+    !isCurrentApprovalTurnRequestParams(params, activeTurn.threadId, activeTurn.turnId)
+  ) {
+    return undefined;
+  }
+  return sanitizeCodexAgentEventRecord({
+    schema: "openclaw.sandbox.write_diagnostic.v1",
+    operation: "apply_patch",
+    boundary: NATIVE_FILE_CHANGE_DIAGNOSTIC_BOUNDARY,
+    phase: "native_file_change_request_approval",
+    failureType: "native_filechange_failure",
+    method: request.method,
+    requestId:
+      typeof request.id === "string" || typeof request.id === "number" ? request.id : undefined,
+    matchesActiveThread: true,
+    matchesActiveTurn: true,
+    fileChangeChanges: sanitizeFileChangeChanges(readJsonArray(params.changes)),
+  });
+}
+
+function isDiagnosticFileChangeStatus(status: unknown): status is string {
+  if (typeof status !== "string") {
+    return false;
+  }
+  return ["blocked", "cancelled", "canceled", "denied", "error", "failed", "rejected"].includes(
+    status.toLowerCase(),
+  );
+}
+
+function sanitizeFileChangeChanges(changes: unknown): Array<{ path: string; kind: string }> {
+  if (!Array.isArray(changes)) {
+    return [];
+  }
+  return changes
+    .map((change) => {
+      if (!isJsonObject(change)) {
+        return undefined;
+      }
+      const rawPath = typeof change.path === "string" ? change.path : undefined;
+      const rawKind = typeof change.kind === "string" ? change.kind : undefined;
+      if (!rawPath && !rawKind) {
+        return undefined;
+      }
+      return {
+        path: sanitizeFileChangePath(rawPath),
+        kind: rawKind ? rawKind.slice(0, 64) : "unknown",
+      };
+    })
+    .filter((change): change is { path: string; kind: string } => Boolean(change));
+}
+
+function sanitizeFileChangePath(pathValue: string | undefined): string {
+  if (!pathValue) {
+    return "<missing-filechange-path>";
+  }
+  if (pathValue === "/workspace" || pathValue.startsWith("/workspace/")) {
+    return pathValue.length <= 240 ? pathValue : `${pathValue.slice(0, 240)}...(truncated)`;
+  }
+  return "<redacted-filechange-path>";
+}
+
+function readJsonArray(value: unknown): unknown[] | undefined {
+  return Array.isArray(value) ? value : undefined;
+}
+
 function handleApprovalRequest(params: {
   method: string;
   params: JsonValue | undefined;
@@ -3905,6 +4485,10 @@ export const testing = {
   shouldEnableCodexAppServerNativeToolSurface,
   shouldForceMessageTool,
   resolveCodexDynamicToolDirectNames,
+  buildNativeFileChangeNotificationDiagnostic,
+  buildNativeFileChangeApprovalDiagnostic,
+  buildNativePatchApplyEndObservationDiagnostics,
+  findNativePatchApplyEndMatches,
   hasPendingDynamicToolTerminalDiagnostic,
   toTranscriptToolResultForTests: toTranscriptToolResult,
   withCodexStartupTimeout,

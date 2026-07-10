@@ -2896,6 +2896,276 @@ describe("CodexAppServerEventProjector", () => {
     });
   });
 
+  it("emits projection diagnostics for failed fileChange items without native output", async () => {
+    const onAgentEvent = vi.fn();
+    const trajectoryRecorder = {
+      filePath: "trajectory.jsonl",
+      recordEvent: vi.fn(),
+      flush: vi.fn(async () => undefined),
+    };
+    const projector = await createProjector(
+      { ...(await createParams()), onAgentEvent },
+      { trajectoryRecorder },
+    );
+    const diagnosticEvents: DiagnosticEventPayload[] = [];
+    const unsubscribe = onInternalDiagnosticEvent((event) => diagnosticEvents.push(event));
+    const changes = [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" }];
+
+    try {
+      await projector.handleNotification(
+        forCurrentTurn("item/started", {
+          item: {
+            type: "fileChange",
+            id: "patch-no-output",
+            status: "inProgress",
+            changes,
+          },
+        }),
+      );
+      await projector.handleNotification(
+        forCurrentTurn("item/completed", {
+          item: {
+            type: "fileChange",
+            id: "patch-no-output",
+            status: "failed",
+            changes,
+          },
+        }),
+      );
+      await flushDiagnosticEvents();
+    } finally {
+      unsubscribe();
+    }
+
+    const result = projector.buildResult(buildEmptyToolTelemetry());
+    expect(result.lastToolError).toMatchObject({
+      toolName: "apply_patch",
+      error: "codex native tool failed",
+      mutatingAction: true,
+    });
+    const toolResult = findAgentEvent(onAgentEvent, {
+      stream: "tool",
+      phase: "result",
+      itemId: "patch-no-output",
+      name: "apply_patch",
+    }).data;
+    expect(toolResult.result).toMatchObject({
+      status: "failed",
+      operation: "apply_patch",
+      boundary: "codex_filechange_projection",
+      fileChangeItemId: "patch-no-output",
+      fileChangeStatus: "failed",
+      fileChangeOutputDeltaObserved: false,
+      fileChangeOutputDeltaSafe: false,
+      fileChangeDiagnosticFallback: "no_structured_native_error",
+      fileChangeChanges: changes,
+    });
+    expect(trajectoryRecorder.recordEvent).toHaveBeenCalledWith(
+      "tool.result",
+      expect.objectContaining({
+        itemId: "patch-no-output",
+        name: "apply_patch",
+        status: "failed",
+        isError: true,
+        result: expect.objectContaining({
+          boundary: "codex_filechange_projection",
+          fileChangeDiagnosticFallback: "no_structured_native_error",
+        }),
+      }),
+    );
+    expect(
+      diagnosticEvents.find(
+        (event) => event.type === "tool.execution.error" && event.toolCallId === "patch-no-output",
+      ),
+    ).toMatchObject({
+      toolName: "apply_patch",
+      boundary: "codex_filechange_projection",
+      fileChangeOutputDeltaObserved: false,
+      fileChangeDiagnosticFallback: "no_structured_native_error",
+    });
+  });
+
+  it("uses safe streamed fileChange output in projection diagnostics", async () => {
+    const onAgentEvent = vi.fn();
+    const projector = await createProjector({ ...(await createParams()), onAgentEvent });
+    const output =
+      "Failed to write file /workspace/output/tmp/apply-patch-probe-task/apply-patch.txt\n";
+    const changes = [
+      { path: "/workspace/output/tmp/apply-patch-probe-task/apply-patch.txt", kind: "add" },
+    ];
+
+    await projector.handleNotification(
+      forCurrentTurn("item/fileChange/outputDelta", {
+        itemId: "patch-safe-output",
+        delta: output,
+      }),
+    );
+    await projector.handleNotification(
+      forCurrentTurn("item/completed", {
+        item: {
+          type: "fileChange",
+          id: "patch-safe-output",
+          status: "failed",
+          changes,
+        },
+      }),
+    );
+
+    const result = projector.buildResult(buildEmptyToolTelemetry());
+    expect(result.lastToolError).toMatchObject({
+      toolName: "apply_patch",
+      error: output.trim(),
+      mutatingAction: true,
+    });
+    const toolResult = findAgentEvent(onAgentEvent, {
+      stream: "tool",
+      phase: "result",
+      itemId: "patch-safe-output",
+      name: "apply_patch",
+    }).data;
+    expect(toolResult.result).toMatchObject({
+      status: "failed",
+      boundary: "codex_filechange_projection",
+      fileChangeOutputDeltaObserved: true,
+      fileChangeOutputDeltaSafe: true,
+      fileChangeDiagnosticFallback: "sanitized_output_delta",
+      fileChangeOutputPreview: output.trim(),
+    });
+    const toolResultMessage = result.messagesSnapshot.find(
+      (message) => message.role === "toolResult" && message.toolCallId === "patch-safe-output",
+    );
+    expect(JSON.stringify(toolResultMessage)).toContain(output.trim());
+  });
+
+  it("redacts unsafe streamed fileChange output from projection diagnostics", async () => {
+    const onAgentEvent = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      onAgentEvent,
+    });
+    const unsafeOutputStart = "Failed to write file /Users/open";
+    const unsafeOutputEnd =
+      "claw/.openclaw/private-secret.txt\n/tmp/secret.txt\n/etc/hosts\nAuthorization: Bearer abcdefghijk\nsk-testsecret12345\n*** Begin Patch\n";
+    const changes = [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" }];
+
+    await projector.handleNotification(
+      forCurrentTurn("item/fileChange/outputDelta", {
+        itemId: "patch-unsafe-output",
+        delta: unsafeOutputStart,
+      }),
+    );
+    await projector.handleNotification(
+      forCurrentTurn("item/fileChange/outputDelta", {
+        itemId: "patch-unsafe-output",
+        delta: unsafeOutputEnd,
+      }),
+    );
+    await projector.handleNotification(
+      forCurrentTurn("item/completed", {
+        item: {
+          type: "fileChange",
+          id: "patch-unsafe-output",
+          status: "failed",
+          changes,
+        },
+      }),
+    );
+
+    const result = projector.buildResult(buildEmptyToolTelemetry());
+    expect(result.lastToolError).toMatchObject({
+      toolName: "apply_patch",
+      error: "codex native tool failed",
+      mutatingAction: true,
+    });
+    const toolResult = findAgentEvent(onAgentEvent, {
+      stream: "tool",
+      phase: "result",
+      itemId: "patch-unsafe-output",
+      name: "apply_patch",
+    }).data;
+    expect(toolResult.result).toMatchObject({
+      status: "failed",
+      boundary: "codex_filechange_projection",
+      fileChangeOutputDeltaObserved: true,
+      fileChangeOutputDeltaSafe: false,
+      fileChangeDiagnosticFallback: "unsafe_output_delta_redacted",
+    });
+    expect(toolResult.result).not.toHaveProperty("fileChangeOutputPreview");
+    expect(JSON.stringify(result)).not.toContain("/Users/openclaw");
+    expect(JSON.stringify(result)).not.toContain("/tmp/secret.txt");
+    expect(JSON.stringify(result)).not.toContain("/etc/hosts");
+    expect(JSON.stringify(result)).not.toContain("Authorization: Bearer");
+    expect(JSON.stringify(result)).not.toContain("sk-testsecret12345");
+    expect(JSON.stringify(result)).not.toContain("*** Begin Patch");
+  });
+
+  it("does not add projection diagnostics to successful fileChange items", async () => {
+    const onAgentEvent = vi.fn();
+    const trajectoryRecorder = {
+      filePath: "trajectory.jsonl",
+      recordEvent: vi.fn(),
+      flush: vi.fn(async () => undefined),
+    };
+    const projector = await createProjector(
+      { ...(await createParams()), onAgentEvent },
+      { trajectoryRecorder },
+    );
+    const changes = [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" }];
+
+    await projector.handleNotification(
+      forCurrentTurn("item/completed", {
+        item: {
+          type: "fileChange",
+          id: "patch-success",
+          status: "completed",
+          changes,
+        },
+      }),
+    );
+
+    const toolResult = findAgentEvent(onAgentEvent, {
+      stream: "tool",
+      phase: "result",
+      itemId: "patch-success",
+      name: "apply_patch",
+    }).data;
+    expect(toolResult.result).toEqual({
+      status: "completed",
+      changes,
+    });
+    expect(trajectoryRecorder.recordEvent).toHaveBeenCalledWith(
+      "tool.result",
+      expect.objectContaining({
+        itemId: "patch-success",
+        name: "apply_patch",
+        status: "completed",
+        isError: false,
+        result: {
+          status: "completed",
+          changes,
+        },
+      }),
+    );
+  });
+
+  it("does not collect native patch_apply_end candidates from blocked fileChange projections", async () => {
+    const projector = await createProjector(await createParams());
+    const changes = [{ path: "/workspace/output/tmp/probe/apply-patch.txt", kind: "add" }];
+
+    await projector.handleNotification(
+      forCurrentTurn("item/completed", {
+        item: {
+          type: "fileChange",
+          id: "patch-blocked",
+          status: "declined",
+          changes,
+        },
+      }),
+    );
+
+    expect(projector.getFailedFileChangeProjectionDiagnostics()).toEqual([]);
+  });
+
   it("does not duplicate native tool starts when the snapshot completes a started item", async () => {
     const onAgentEvent = vi.fn();
     const trajectoryRecorder = {

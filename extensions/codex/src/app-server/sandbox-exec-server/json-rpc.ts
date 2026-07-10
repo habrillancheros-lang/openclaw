@@ -14,6 +14,7 @@ export class JsonRpcProtocolError extends Error {
   constructor(
     readonly code: number,
     message: string,
+    readonly data?: JsonObject,
   ) {
     super(message);
   }
@@ -103,6 +104,13 @@ export function sendError(
   id: string | number | undefined,
   code: number,
   message: string,
+  data?: JsonValue,
 ): void {
-  socket.send(JSON.stringify({ jsonrpc: "2.0", id: id ?? null, error: { code, message } }));
+  socket.send(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: id ?? null,
+      error: data === undefined ? { code, message } : { code, message, data },
+    }),
+  );
 }
