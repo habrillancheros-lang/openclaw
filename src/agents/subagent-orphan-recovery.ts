@@ -18,8 +18,8 @@ import {
   resolveStorePath,
   updateSessionStore,
   type SessionEntry,
-  loadSessionEntry,
 } from "../config/sessions.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { callGateway } from "../gateway/call.js";
 import { readSessionMessagesAsync } from "../gateway/session-transcript-readers.js";
 import { formatErrorMessage } from "../infra/errors.js";

@@ -25,14 +25,20 @@ vi.mock("../config/sessions.js", () => {
   const loadSessionStore = vi.fn(() => ({}));
   return {
     loadSessionStore,
-    // Mirror the accessor's latest-read semantics over the same mocked store data.
-    loadSessionEntry: vi.fn(
-      (scope: { sessionKey: string }) =>
-        (loadSessionStore() as Record<string, unknown>)[scope.sessionKey],
-    ),
     resolveAgentIdFromSessionKey: vi.fn(() => "main"),
     resolveStorePath: vi.fn(() => "/tmp/test-sessions.json"),
     updateSessionStore: vi.fn(async () => {}),
+  };
+});
+
+vi.mock("../config/sessions/session-accessor.js", async () => {
+  const sessions = await import("../config/sessions.js");
+  return {
+    // Mirror the accessor's latest-read semantics over the same mocked store data.
+    loadSessionEntry: vi.fn(
+      (scope: { sessionKey: string }) =>
+        (sessions.loadSessionStore("" as never) as Record<string, unknown>)[scope.sessionKey],
+    ),
   };
 });
 
