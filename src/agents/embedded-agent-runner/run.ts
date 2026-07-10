@@ -147,6 +147,7 @@ import {
   type SessionSuspensionParams,
 } from "../session-suspension.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../timeout.js";
+import { countActiveDescendantRuns } from "../subagent-registry-read.js";
 import { resolveToolLoopDetectionConfig } from "../tool-loop-detection-config.js";
 import { deriveContextPromptTokens, normalizeUsage, type UsageLike } from "../usage.js";
 import { redactRunIdentifier, resolveRunWorkspaceDir } from "../workspace-run.js";
@@ -224,6 +225,8 @@ import {
   DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT,
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
   hasAttemptTerminalState,
+  hasYieldContinuationEvidence,
+  YIELD_DIAGNOSTIC_TEXT,
   resolveAttemptReplayMetadata,
   resolveEmptyResponseRetryInstruction,
   resolveIncompleteTurnPayloadText,
@@ -4180,6 +4183,17 @@ async function runEmbeddedAgentInternal(
           );
           markAuthProfileSuccessAfterRun();
           const replayInvalid = resolveReplayInvalidForAttempt(null);
+          // Gate descendant counting on yielded turns so ordinary terminal
+          // turns do not pay subagent-registry read cost on every embedded-run
+          // completion. (#100146)
+          const yieldHasContinuation =
+            attempt.yieldDetected &&
+            hasYieldContinuationEvidence(
+              attempt,
+              countActiveDescendantRuns(
+                params.sessionKey?.trim() || params.sessionId,
+              ),
+            );
           const livenessState = attempt.yieldDetected
             ? "paused"
             : resolveRunLivenessState({
@@ -4196,7 +4210,11 @@ async function runEmbeddedAgentInternal(
               : (attemptAssistant?.stopReason as string | undefined);
           const terminalPayloads = emptyAssistantReplyIsSilent
             ? [{ text: SILENT_REPLY_TOKEN }]
-            : payloadsForTerminalPath;
+            : payloadsForTerminalPath?.length
+              ? payloadsForTerminalPath
+              : attempt.yieldDetected && !yieldHasContinuation
+                ? [{ text: YIELD_DIAGNOSTIC_TEXT }]
+                : payloadsForTerminalPath;
           setTerminalLifecycleMeta({
             replayInvalid,
             livenessState,

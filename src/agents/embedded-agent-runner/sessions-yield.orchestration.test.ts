@@ -3,7 +3,7 @@
  * with no pending tool calls, so the parent session is idle when subagent
  * results arrive.
  */
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   loadRunOverflowCompactionHarness,
@@ -116,6 +116,96 @@ describe("sessions_yield orchestration", () => {
     });
   });
 
+  describe("yield with continuation evidence", () => {
+    let runEmbeddedAgentWithContinuation: typeof import("./run.js").runEmbeddedAgent;
+
+    beforeAll(async () => {
+      // Mock countActiveDescendantRuns to simulate active descendant runs,
+      // used by the "active descendant run" test below.
+      vi.doMock("../subagent-registry-read.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../subagent-registry-read.js")>()),
+        countActiveDescendantRuns: vi.fn(() => 1),
+      }));
+      ({ runEmbeddedAgent: runEmbeddedAgentWithContinuation } =
+        await loadRunOverflowCompactionHarness());
+    });
+
+    it("yield with accepted spawn — diagnostic suppressed", async () => {
+      // Pure test: runs in the outer harness where countActiveDescendantRuns
+      // returns 0, so suppression must come from the accepted spawn alone.
+      // Regression: a yielded turn with an accepted spawn must NOT emit the
+      // diagnostic — the spawned subagent will produce results.
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+        makeAttemptResult({
+          promptError: null,
+          yieldDetected: true,
+          assistantTexts: [],
+          clientToolCalls: undefined,
+          acceptedSessionSpawns: [{ runId: "child-run", childSessionKey: "child-key" }],
+        }),
+      );
+
+      const result = await runEmbeddedAgent({
+        ...overflowBaseRunParams,
+        runId: "run-yield-accepted-spawn-suppressed",
+      });
+
+      // Accepted spawn is continuation evidence → no diagnostic payload
+      expect(result.payloads).toBeUndefined();
+      expect(result.meta.stopReason).toBe("end_turn");
+      expect(result.meta.yielded).toBe(true);
+    });
+
+    it("yield with async started tool — diagnostic suppressed", async () => {
+      // Pure test: runs in the outer harness where countActiveDescendantRuns
+      // returns 0, so suppression must come from the async tool alone.
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+        makeAttemptResult({
+          promptError: null,
+          yieldDetected: true,
+          assistantTexts: [],
+          clientToolCalls: undefined,
+          toolMetas: [{ toolName: "my_async_tool", asyncStarted: true }],
+        }),
+      );
+
+      const result = await runEmbeddedAgent({
+        ...overflowBaseRunParams,
+        runId: "run-yield-async-tool-suppressed",
+      });
+
+      // Async tool activity is continuation evidence → no diagnostic payload
+      expect(result.payloads).toBeUndefined();
+      expect(result.meta.stopReason).toBe("end_turn");
+      expect(result.meta.yielded).toBe(true);
+    });
+
+    it("yield with active descendant run — diagnostic suppressed", async () => {
+      // Regression: when the session has active child runs, a yield should not
+      // emit the diagnostic — the child work is still producing results.
+      // countActiveDescendantRuns is mocked to return 1 above via
+      // runEmbeddedAgentWithContinuation.
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+        makeAttemptResult({
+          promptError: null,
+          yieldDetected: true,
+          assistantTexts: [],
+          clientToolCalls: undefined,
+        }),
+      );
+
+      const result = await runEmbeddedAgentWithContinuation({
+        ...overflowBaseRunParams,
+        runId: "run-yield-active-descendant-suppressed",
+      });
+
+      // Active descendant runs are continuation evidence → no diagnostic payload
+      expect(result.payloads).toBeUndefined();
+      expect(result.meta.stopReason).toBe("end_turn");
+      expect(result.meta.yielded).toBe(true);
+    });
+  });
+
   it("normal attempt without yield has no stopReason override", async () => {
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult({ promptError: null }));
 
@@ -127,5 +217,79 @@ describe("sessions_yield orchestration", () => {
     // Neither clientToolCall nor yieldDetected → stopReason is undefined
     expect(result.meta.stopReason).toBeUndefined();
     expect(result.meta.pendingToolCalls).toBeUndefined();
+  });
+
+  it("emits diagnostic payload when yieldDetected has no continuation evidence", async () => {
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        promptError: null,
+        yieldDetected: true,
+        assistantTexts: [],
+        clientToolCalls: undefined,
+      }),
+    );
+
+    const result = await runEmbeddedAgent({
+      ...overflowBaseRunParams,
+      runId: "run-yield-no-continuation",
+    });
+
+    // yieldDetected without any continuation source → diagnostic payload
+    expect(result.payloads).toHaveLength(1);
+    expect(result.payloads![0].text).toBe(
+      "⚠️ Turn yielded without a continuation source. Send a message to resume.",
+    );
+    // stopReason is still end_turn (yield semantics preserved)
+    expect(result.meta.stopReason).toBe("end_turn");
+    // No pending tool calls
+    expect(result.meta.pendingToolCalls).toBeUndefined();
+  });
+
+  it("whitespace-only delivery text does not suppress diagnostic", async () => {
+    // Normalized helpers filter whitespace-only text — yield still parks
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        promptError: null,
+        yieldDetected: true,
+        assistantTexts: [],
+        clientToolCalls: undefined,
+        didSendViaMessagingTool: true,
+        messagingToolSentTexts: ["   "],
+      }),
+    );
+
+    const result = await runEmbeddedAgent({
+      ...overflowBaseRunParams,
+      runId: "run-yield-whitespace-delivery",
+    });
+
+    // Whitespace-only delivery is not committed delivery → diagnostic emitted
+    expect(result.payloads).toHaveLength(1);
+    expect(result.payloads![0].text).toBe(
+      "⚠️ Turn yielded without a continuation source. Send a message to resume.",
+    );
+  });
+
+  it("empty spawn array does not suppress diagnostic", async () => {
+    // An explicit empty spawn array is not a valid continuation
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        promptError: null,
+        yieldDetected: true,
+        assistantTexts: [],
+        clientToolCalls: undefined,
+        acceptedSessionSpawns: [],
+      }),
+    );
+
+    const result = await runEmbeddedAgent({
+      ...overflowBaseRunParams,
+      runId: "run-yield-empty-spawn",
+    });
+
+    expect(result.payloads).toHaveLength(1);
+    expect(result.payloads![0].text).toBe(
+      "⚠️ Turn yielded without a continuation source. Send a message to resume.",
+    );
   });
 });
