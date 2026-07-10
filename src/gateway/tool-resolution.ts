@@ -19,6 +19,7 @@ import {
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
+  filterRuntimeMaterializationAllowlistEntries,
   hasRestrictiveAllowPolicy,
   mergeAlsoAllowPolicy,
   replaceWithEffectiveToolAllowlist,
@@ -174,6 +175,55 @@ export function resolveGatewayScopedTools(params: {
     explicitDenylist.length > 0 ||
     excludedToolNames.length > 0;
 
+  const explicitToolAllowlist = collectExplicitAllowlist([
+    profilePolicy,
+    providerProfilePolicy,
+    globalPolicy,
+    globalProviderPolicy,
+    agentPolicy,
+    agentProviderPolicy,
+    groupPolicy,
+    subagentPolicy,
+    inheritedToolPolicy,
+    gatewayRequestedTools.length > 0 ? { allow: gatewayRequestedTools } : undefined,
+  ]);
+  // Gateway deny rules are applied after the normal policy pipeline on current
+  // main; the preserved runtime token filter must also see them or a denied
+  // selector (e.g. gateway.tools.deny: ["bundle-mcp"]) can survive in the
+  // inherited child allowlist. (#85030)
+  const gatewayDenyPolicy =
+    defaultGatewayDeny.length > 0 ||
+    ownerOnlyGatewayDeny.length > 0 ||
+    Array.isArray(gatewayToolsCfg?.deny) ||
+    excludedToolNames.length > 0
+      ? {
+          deny: [
+            ...defaultGatewayDeny,
+            ...ownerOnlyGatewayDeny,
+            ...(Array.isArray(gatewayToolsCfg?.deny) ? gatewayToolsCfg.deny : []),
+            ...excludedToolNames,
+          ],
+        }
+      : undefined;
+  // Deferred runtime selectors (bundle-mcp/MCP/lsp/group:plugins) are absent from
+  // the concrete gateway tool array; preserve their tokens through the same policy
+  // layers so spawned children rebuild those runtimes without escalating. (#85030)
+  const inheritedRuntimeToolAllowlist = filterRuntimeMaterializationAllowlistEntries({
+    entries: explicitToolAllowlist,
+    policies: [
+      profilePolicyWithAlsoAllow,
+      providerProfilePolicyWithAlsoAllow,
+      globalPolicy,
+      globalProviderPolicy,
+      agentPolicy,
+      agentProviderPolicy,
+      groupPolicy,
+      subagentPolicy,
+      inheritedToolPolicy,
+      gatewayDenyPolicy,
+    ],
+  });
+
   const allTools = createOpenClawTools({
     agentSessionKey: params.sessionKey,
     agentChannel: params.messageProvider ?? undefined,
@@ -198,18 +248,7 @@ export function resolveGatewayScopedTools(params: {
     config: params.cfg,
     clientCaps: params.clientCaps,
     workspaceDir,
-    pluginToolAllowlist: collectExplicitAllowlist([
-      profilePolicy,
-      providerProfilePolicy,
-      globalPolicy,
-      globalProviderPolicy,
-      agentPolicy,
-      agentProviderPolicy,
-      groupPolicy,
-      subagentPolicy,
-      inheritedToolPolicy,
-      gatewayRequestedTools.length > 0 ? { allow: gatewayRequestedTools } : undefined,
-    ]),
+    pluginToolAllowlist: explicitToolAllowlist,
     pluginToolDenylist: explicitDenylist,
     cronCreatorToolAllowlist: shouldCaptureCronCreatorToolAllowlist
       ? cronCreatorToolAllowlist
@@ -255,7 +294,9 @@ export function resolveGatewayScopedTools(params: {
   ]);
   const tools = policyFiltered.filter((tool) => !gatewayDenySet.has(tool.name));
   if (shouldInheritEffectiveToolAllowlist) {
-    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, tools);
+    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, tools, {
+      preserveRuntimeToolAllowlistEntries: inheritedRuntimeToolAllowlist,
+    });
   }
   if (shouldCaptureCronCreatorToolAllowlist) {
     replaceWithEffectiveCronCreatorToolAllowlist(cronCreatorToolAllowlist, tools, (tool) =>
