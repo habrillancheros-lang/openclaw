@@ -1420,7 +1420,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
     sendSessionAffinityHeaders: false,
     supportsPromptCacheKey: false,
     supportsLongCacheRetention: !(isTogether || isCloudflareWorkersAI || isCloudflareAiGateway),
-    disableBoundaryAwareCache: isDeepSeek || isXiaomi,
+    disableBoundaryAwareCache: isDeepSeek,
   };
 }
 
