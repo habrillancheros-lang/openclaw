@@ -42,9 +42,11 @@ openclaw plugins install ./path/to/local/line-plugin
 https://gateway-host/line/webhook
 ```
 
-The Gateway answers LINE's webhook verification (GET) and acknowledges signed
-inbound events (POST) immediately after signature and payload validation; agent
-processing continues asynchronously.
+The Gateway answers LINE's webhook verification (GET). For signed inbound events
+(POST), it verifies the signature and payload, starts local event dispatch, and
+acknowledges as soon as dispatch is accepted; if dispatch fails immediately,
+OpenClaw returns an error so LINE can redeliver. Agent processing continues
+asynchronously after acknowledgement.
 If you need a custom path, set `channels.line.webhookPath` or
 `channels.line.accounts.<id>.webhookPath` and update the URL accordingly.
 

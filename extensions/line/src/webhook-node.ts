@@ -11,6 +11,12 @@ import {
   readRequestBodyWithLimit,
   requestBodyErrorToText,
 } from "openclaw/plugin-sdk/webhook-request-guards";
+import {
+  type LineWebhookAckPolicy,
+  logLineWebhookDispatchError,
+  normalizeLineWebhookAckPolicy,
+  waitForLineWebhookDispatchAcceptance,
+} from "./webhook-ack.js";
 import { parseLineWebhookBody, validateLineSignature } from "./webhook-utils.js";
 
 const LINE_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
@@ -30,20 +36,18 @@ export async function readLineWebhookRequestBody(
 
 type ReadBodyFn = (req: IncomingMessage, maxBytes: number, timeoutMs?: number) => Promise<string>;
 
-function logLineWebhookDispatchError(runtime: RuntimeEnv | undefined, err: unknown): void {
-  runtime?.error?.(danger(`line webhook dispatch failed: ${String(err)}`));
-}
-
 export function createLineNodeWebhookHandler(params: {
   channelSecret: string;
   bot: { handleWebhook: (body: webhook.CallbackRequest) => Promise<void> };
   runtime: RuntimeEnv;
   readBody?: ReadBodyFn;
   maxBodyBytes?: number;
+  ackPolicy?: LineWebhookAckPolicy;
   onRequestAuthenticated?: () => void;
 }): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const maxBodyBytes = params.maxBodyBytes ?? LINE_WEBHOOK_MAX_BODY_BYTES;
   const readBody = params.readBody ?? readLineWebhookRequestBody;
+  const ackPolicy = normalizeLineWebhookAckPolicy(params.ackPolicy);
 
   return async (req: IncomingMessage, res: ServerResponse) => {
     if (req.method === "GET" || req.method === "HEAD") {
@@ -113,23 +117,37 @@ export function createLineNodeWebhookHandler(params: {
         id: `${Date.now()}:line:webhook`,
         channel: "line",
         message: body,
-        ackPolicy: "after_receive_record",
+        ackPolicy,
         onAck: () => {
           res.statusCode = 200;
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify({ status: "ok" }));
         },
       });
-
       if (receiveContext.shouldAckAfter("receive_record")) {
         await receiveContext.ack();
       }
 
-      if (body.events && body.events.length > 0) {
-        logVerbose(`line: received ${body.events.length} webhook events`);
-        void Promise.resolve()
-          .then(() => params.bot.handleWebhook(body))
-          .catch((err: unknown) => logLineWebhookDispatchError(params.runtime, err));
+      if (!body.events || body.events.length === 0) {
+        await receiveContext.ack();
+        return;
+      }
+
+      logVerbose(`line: received ${body.events.length} webhook events`);
+      const dispatch = Promise.resolve().then(() => params.bot.handleWebhook(body));
+      if (receiveContext.shouldAckAfter("receive_record")) {
+        void dispatch.catch((err: unknown) => logLineWebhookDispatchError(params.runtime, err));
+        return;
+      }
+      const acceptance = await waitForLineWebhookDispatchAcceptance(dispatch);
+      if (acceptance.status === "failed") {
+        throw acceptance.error;
+      }
+      if (acceptance.status === "pending") {
+        void dispatch.catch((err: unknown) => logLineWebhookDispatchError(params.runtime, err));
+      }
+      if (receiveContext.shouldAckAfter("agent_dispatch")) {
+        await receiveContext.ack();
       }
     } catch (err) {
       await receiveContext?.nack(err);
