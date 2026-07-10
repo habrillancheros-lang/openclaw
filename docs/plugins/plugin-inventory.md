@@ -51,7 +51,9 @@ Each entry lists the package, distribution route, and description.
 
 ## Core npm package
 
-63 plugins
+64 plugins
+
+- **[1password](/plugins/reference/1password)** (`@openclaw/1password`) - included in OpenClaw. 1Password SecretRef provider integration.
 
 - **[admin-http-rpc](/plugins/reference/admin-http-rpc)** (`@openclaw/admin-http-rpc`) - included in OpenClaw. OpenClaw admin HTTP RPC endpoint.
 

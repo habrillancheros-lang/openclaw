@@ -567,6 +567,10 @@ describe("secret ref resolver", () => {
 
   it("rejects invalid exec ids before provider resolution", async () => {
     for (const id of INVALID_EXEC_SECRET_REF_IDS) {
+      const expected =
+        id.trim() === ""
+          ? /Secret reference id is empty/
+          : /Exec secret reference id must be 1-2048 printable ASCII characters/;
       await expect(
         resolveSecretRefValue(
           { source: "exec", provider: "vault", id },
@@ -574,7 +578,7 @@ describe("secret ref resolver", () => {
             config: {},
           },
         ),
-      ).rejects.toThrow(/Exec secret reference id must match|Secret reference id is empty/);
+      ).rejects.toThrow(expected);
     }
   });
 

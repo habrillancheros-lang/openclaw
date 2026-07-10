@@ -15,7 +15,6 @@ import {
 const FILE_SECRET_REF_SEGMENT_PATTERN = /^(?:[^~]|~0|~1)*$/;
 /** Shared alias grammar for env/file/exec secret provider names. */
 export const SECRET_PROVIDER_ALIAS_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
-const EXEC_SECRET_REF_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$/;
 
 /** Canonical id for file secret providers that expose exactly one value. */
 export const SINGLE_VALUE_FILE_REF_ID = "value";
@@ -25,7 +24,7 @@ export const FILE_SECRET_REF_ID_ABSOLUTE_JSON_SCHEMA_PATTERN = "^/";
 export const FILE_SECRET_REF_ID_INVALID_ESCAPE_JSON_SCHEMA_PATTERN = "~(?:[^01]|$)";
 /** JSON-schema pattern for exec secret ref ids, excluding dot-path traversal. */
 export const EXEC_SECRET_REF_ID_JSON_SCHEMA_PATTERN =
-  "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$";
+  "^(?=.{1,2048}$)(?!/)(?!\\s)(?!.*\\s$)(?!.*[\\x00-\\x1F\\x7F\\\\])(?!.*(?:^|/)\\.{1,2}(?:/|$))[\\x20-\\x7E]+$";
 
 /** Failure class returned when an exec secret ref id is syntactically invalid. */
 export type ExecSecretRefIdValidationReason = "pattern" | "traversal-segment";
@@ -114,9 +113,25 @@ export function isValidSecretProviderAlias(value: string): boolean {
   return SECRET_PROVIDER_ALIAS_PATTERN.test(value);
 }
 
+function isPrintableAsciiExecSecretRefId(value: string): boolean {
+  if (value.length < 1 || value.length > 2048) {
+    return false;
+  }
+  if (value.startsWith("/") || value.trim() !== value) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code > 0x7e || code === 0x5c) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Validates exec secret ref ids and reports why invalid ids failed. */
 export function validateExecSecretRefId(value: string): ExecSecretRefIdValidationResult {
-  if (!EXEC_SECRET_REF_ID_PATTERN.test(value)) {
+  if (!isPrintableAsciiExecSecretRefId(value)) {
     return { ok: false, reason: "pattern" };
   }
   // The JSON schema uses a negative lookahead for traversal. Runtime validation keeps the same
@@ -154,8 +169,9 @@ export function isValidSecretRef(ref: SecretRef): boolean {
 /** Formats the user-facing validation message for rejected exec secret ref ids. */
 export function formatExecSecretRefIdValidationMessage(): string {
   return [
-    "Exec secret reference id must match /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$/",
+    "Exec secret reference id must be 1-2048 printable ASCII characters",
+    "without leading/trailing whitespace, control characters, or backslashes",
     'and must not include "." or ".." path segments',
-    '(example: "vault/openai/api-key" or "aws/secret#json_key").',
+    '(example: "vault/openai/api-key" or "op://Vault/Item/field?attribute=value%20one").',
   ].join(" ");
 }

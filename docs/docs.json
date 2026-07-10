@@ -1274,6 +1274,7 @@
                   "plugins/codex-harness",
                   "plugins/codex-native-plugins",
                   "plugins/codex-computer-use",
+                  "plugins/1password",
                   "plugins/logbook",
                   "plugins/google-meet",
                   "plugins/workboard",

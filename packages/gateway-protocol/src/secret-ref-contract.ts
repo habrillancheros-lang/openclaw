@@ -9,4 +9,4 @@ export const FILE_SECRET_REF_ID_ABSOLUTE_JSON_SCHEMA_PATTERN = "^/";
 export const FILE_SECRET_REF_ID_INVALID_ESCAPE_JSON_SCHEMA_PATTERN = "~(?:[^01]|$)";
 /** JSON-schema pattern for exec secret ref ids, excluding dot-path traversal. */
 export const EXEC_SECRET_REF_ID_JSON_SCHEMA_PATTERN =
-  "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$";
+  "^(?=.{1,2048}$)(?!/)(?!\\s)(?!.*\\s$)(?!.*[\\x00-\\x1F\\x7F\\\\])(?!.*(?:^|/)\\.{1,2}(?:/|$))[\\x20-\\x7E]+$";

@@ -54,6 +54,19 @@ describe("activation planner", () => {
           origin: "bundled",
         },
         {
+          id: "secret-provider-cli",
+          commandAliases: [{ name: "secretctl", kind: "cli" }],
+          providers: [],
+          channels: [],
+          cliBackends: [],
+          skills: [],
+          hooks: [],
+          activation: {
+            onCommands: ["secretctl"],
+          },
+          origin: "bundled",
+        },
+        {
           id: "openai",
           providers: ["openai"],
           activation: {
@@ -167,6 +180,23 @@ describe("activation planner", () => {
         },
       }),
     ).toEqual([]);
+  });
+
+  it("loads bundled command owners without requiring default enablement", () => {
+    expect(
+      resolveManifestActivationPlan({
+        trigger: {
+          kind: "command",
+          command: "secretctl",
+        },
+      }).entries,
+    ).toEqual([
+      {
+        pluginId: "secret-provider-cli",
+        origin: "bundled",
+        reasons: ["activation-command-hint", "manifest-command-alias"],
+      },
+    ]);
   });
 
   it("plans manifest-owned custom harnesses and respects their activation policy", () => {

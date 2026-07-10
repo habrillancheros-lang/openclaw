@@ -316,6 +316,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/ai
 
+  extensions/1password:
+    devDependencies:
+      '@openclaw/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
   extensions/acpx:
     dependencies:
       '@agentclientprotocol/claude-agent-acp':
