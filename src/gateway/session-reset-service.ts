@@ -1118,6 +1118,7 @@ export async function performGatewaySessionReset(params: {
               : (params.spawnedCwd ?? currentEntry?.spawnedCwd),
             parentSessionKey: currentEntry?.parentSessionKey,
             forkedFromParent: currentEntry?.forkedFromParent,
+            pluginOwnerId: currentEntry?.pluginOwnerId,
             spawnDepth: currentEntry?.spawnDepth,
             subagentRole: currentEntry?.subagentRole,
             subagentControlScope: currentEntry?.subagentControlScope,
