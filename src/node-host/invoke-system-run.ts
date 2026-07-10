@@ -9,6 +9,10 @@ import {
 } from "../infra/command-analysis/inline-eval.js";
 import { detectPolicyInlineEval } from "../infra/command-analysis/policy.js";
 import {
+  evaluateExecDenylist,
+  resolveEffectiveExecDenylist,
+} from "../infra/exec-approvals-denylist.js";
+import {
   commandRequiresSecurityAuditSuppressionApproval,
   hasDurableExecApproval,
   maxAsk,
@@ -77,6 +81,7 @@ type SystemRunDeniedReason =
   | "security=deny"
   | "approval-required"
   | "allowlist-miss"
+  | "denylist-hit"
   | "execution-plan-miss"
   | "companion-unavailable"
   | "permission:screenRecording";
@@ -122,6 +127,7 @@ type SystemRunPolicyPhase = SystemRunParsePhase & {
   allowlistMatches: ExecAllowlistEntry[];
   analysisOk: boolean;
   allowlistSatisfied: boolean;
+  denylisted: boolean;
   safeBins: ReturnType<typeof resolveExecSafeBinRuntimePolicy>["safeBins"];
   safeBinProfiles: ReturnType<typeof resolveExecSafeBinRuntimePolicy>["safeBinProfiles"];
   trustedSafeBinDirs: ReturnType<typeof resolveExecSafeBinRuntimePolicy>["trustedSafeBinDirs"];
@@ -166,6 +172,7 @@ function normalizeDeniedReason(reason: string | null | undefined): SystemRunDeni
     case "security=deny":
     case "approval-required":
     case "allowlist-miss":
+    case "denylist-hit":
     case "execution-plan-miss":
     case "companion-unavailable":
     case "permission:screenRecording":
@@ -514,6 +521,24 @@ async function evaluateSystemRunPolicyPhase(
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
     segmentAllowlistEntries.some((entry) => entry?.source === "allow-always");
+  // Deny-over-allow screening: union the openclaw.json layers (global +
+  // per-agent) with the exec-approvals.json file layer, then force approval on
+  // any hit. Unanalyzable commands with a configured denylist fail closed.
+  const effectiveDenylist = resolveEffectiveExecDenylist({
+    layers: [cfg.tools?.exec?.denylist, agentExec?.denylist, approvals.denylist],
+  });
+  const denylistEvaluation = evaluateExecDenylist({
+    command: parsed.commandText,
+    segments,
+    denylist: effectiveDenylist,
+    analysisOk,
+  });
+  const denylisted = denylistEvaluation.match !== null || denylistEvaluation.conservativeApproval;
+  const denylistReason = denylistEvaluation.match
+    ? `${denylistEvaluation.match.pattern}${denylistEvaluation.match.reason ? `: ${denylistEvaluation.match.reason}` : ""}`
+    : denylistEvaluation.conservativeApproval
+      ? "command could not be screened against the configured exec denylist"
+      : null;
   let approvalDecision = parsed.approvalDecision;
   let policy = evaluateSystemRunPolicy({
     security,
@@ -528,6 +553,8 @@ async function evaluateSystemRunPolicyPhase(
     // Keep cmd.exe approval gating scoped to inline shell-wrapper transport.
     // Env sanitization uses broader shell-wrapper detection in parse phase.
     shellWrapperInvocation: parsed.shellPayload !== null,
+    denylisted,
+    denylistReason,
   });
   const requiresSecurityAuditSuppressionApproval =
     commandRequiresSecurityAuditSuppressionApproval({
@@ -587,6 +614,9 @@ async function evaluateSystemRunPolicyPhase(
       parsed.approvalPlan !== null &&
       inlineEvalHit === null &&
       !requiresSecurityAuditSuppressionApproval &&
+      // A denylist hit must reach a HUMAN reviewer; the model auto-reviewer
+      // cannot clear an operator STOP rule.
+      !denylisted &&
       policy.eventReason !== "security=deny";
     if (canAutoReviewApprovalMiss) {
       const reviewer = await resolveSystemRunAutoReviewer({
@@ -628,6 +658,8 @@ async function evaluateSystemRunPolicyPhase(
           isWindows,
           cmdInvocation,
           shellWrapperInvocation: parsed.shellPayload !== null,
+          denylisted,
+          denylistReason,
         });
       } else {
         autoReviewDeferredMessage = `${policy.errorMessage} (exec auto-review deferred to human approval: ${decision.rationale})`;
@@ -702,6 +734,7 @@ async function evaluateSystemRunPolicyPhase(
     allowlistMatches,
     analysisOk,
     allowlistSatisfied,
+    denylisted,
     safeBins,
     safeBinProfiles,
     trustedSafeBinDirs,
@@ -799,6 +832,16 @@ async function executeSystemRunPhase(
 
   const useMacAppExec = opts.preferMacAppExecHost;
   if (useMacAppExec) {
+    // Deny-over-allow one-shot contract must cross the companion boundary too. The
+    // macOS exec host persists `.allowAlways` decisions in allowlist mode, so a
+    // denylist-approved command forwarded as `allow-always` would create durable
+    // allowlist trust on the companion despite the local `!phase.denylisted`
+    // persistence guard below. Downgrade a denylisted allow-always approval to a
+    // one-shot `allow-once` before it reaches runViaMacAppExecHost.
+    const companionApprovalDecision =
+      phase.denylisted && phase.approvalDecision === "allow-always"
+        ? "allow-once"
+        : phase.approvalDecision;
     const execRequest: ExecHostRequest = {
       command: execArgv,
       // Forward canonical display text so companion approval/prompt surfaces bind to
@@ -810,7 +853,7 @@ async function executeSystemRunPhase(
       needsScreenRecording: phase.needsScreenRecording,
       agentId: phase.agentId ?? null,
       sessionKey: phase.sessionKey ?? null,
-      approvalDecision: phase.approvalDecision,
+      approvalDecision: companionApprovalDecision,
     };
     const response = await opts.runViaMacAppExecHost({
       approvals: phase.approvals,
@@ -837,7 +880,7 @@ async function executeSystemRunPhase(
     }
   }
 
-  if (phase.policy.approvalDecision === "allow-always") {
+  if (phase.policy.approvalDecision === "allow-always" && !phase.denylisted) {
     persistAllowAlwaysDecision({
       approvals: phase.approvals.file,
       agentId: phase.agentId,

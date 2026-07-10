@@ -1892,6 +1892,7 @@ export function createExecTool(
             notifySessionKey,
             notifyOnExit,
             trustedSafeBinDirs,
+            execConfigDenylist: defaults?.denylist,
           });
         }
 
@@ -1917,6 +1918,7 @@ export function createExecTool(
             safeBins,
             safeBinProfiles,
             strictInlineEval: defaults?.strictInlineEval,
+            execConfigDenylist: defaults?.denylist,
             commandHighlighting: defaults?.commandHighlighting,
             trigger: defaults?.trigger,
             agentId,

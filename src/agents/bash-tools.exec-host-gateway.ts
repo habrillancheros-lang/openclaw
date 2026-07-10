@@ -11,6 +11,10 @@ import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import {
   type AllowAlwaysPersistenceDecision,
   commandRequiresSecurityAuditSuppressionApproval,
+  evaluateExecDenylist,
+  type ExecDenylistEntry,
+  formatExecDenylistWarning,
+  resolveEffectiveExecDenylist,
   type ExecAsk,
   resolveExecApprovalAllowedDecisions,
   type ExecCommandSegment,
@@ -112,6 +116,12 @@ type ProcessGatewayAllowlistParams = {
   maxOutput: number;
   pendingMaxOutput: number;
   trustedSafeBinDirs?: ReadonlySet<string>;
+  /**
+   * openclaw.json config-layer exec denylist (`tools.exec.denylist` and the
+   * per-agent `agents.list.<id>.tools.exec.denylist`). Unioned with the
+   * exec-approvals.json file-layer denylist; deny in either layer denies.
+   */
+  execConfigDenylist?: ExecDenylistEntry[];
 };
 
 /** Gateway allowlist outcome before command execution continues. */
@@ -174,7 +184,11 @@ function resolveGatewayEffectiveAllowAlwaysPersistence(params: {
   command: string;
   allowAlwaysPersistence: AllowAlwaysPersistenceDecision;
   requiresAllowlistPlanApproval: boolean;
+  requiresDenylistApproval: boolean;
 }): AllowAlwaysPersistenceDecision {
+  if (params.requiresDenylistApproval) {
+    return createOneShotAllowAlwaysDecision();
+  }
   if (!params.requiresAllowlistPlanApproval) {
     return params.allowAlwaysPersistence;
   }
@@ -564,18 +578,46 @@ export async function processGatewayAllowlist(
       env: params.env,
       segments: allowlistEval.segments,
     }) && !(hostSecurity === "full" && hostAsk === "off");
+  // Deny-over-allow: a denylist hit forces explicit human approval even at
+  // security=full/ask=off and even when the allowlist or a durable grant would
+  // auto-run the command. Unlike the audit-suppression gate there is NO
+  // full/off bypass — interrupting auto-allowed commands is the whole point.
+  const effectiveDenylist = resolveEffectiveExecDenylist({
+    layers: [approvals.denylist, params.execConfigDenylist],
+  });
+  const denylistEvaluation = evaluateExecDenylist({
+    command: params.command,
+    segments: allowlistEval.segments,
+    denylist: effectiveDenylist,
+    analysisOk,
+  });
+  const requiresDenylistApproval =
+    denylistEvaluation.match !== null || denylistEvaluation.conservativeApproval;
   const requiresAsk =
+    // A denylist hit is its own standalone STOP gate: force approval even if the
+    // base policy would otherwise auto-run the command. Kept independent of
+    // requiresExecApproval so the deny-over-allow guarantee cannot regress if
+    // that helper's denylist handling changes.
+    requiresDenylistApproval ||
     requiresExecApproval({
       ask: hostAsk,
       security: hostSecurity,
       analysisOk,
       allowlistSatisfied,
       durableApprovalSatisfied,
+      denylisted: requiresDenylistApproval,
     }) ||
     requiresAllowlistPlanApproval ||
     requiresHeredocApproval ||
     requiresInlineEvalApproval ||
     requiresSecurityAuditSuppressionApproval;
+  if (requiresDenylistApproval) {
+    params.warnings.push(
+      denylistEvaluation.match
+        ? formatExecDenylistWarning(denylistEvaluation.match)
+        : "Warning: command could not be screened against the exec denylist; explicit approval is required.",
+    );
+  }
   if (requiresHeredocApproval) {
     params.warnings.push(
       "Warning: heredoc execution requires reviewer or explicit approval in allowlist mode.",
@@ -590,6 +632,7 @@ export async function processGatewayAllowlist(
     command: params.command,
     allowAlwaysPersistence,
     requiresAllowlistPlanApproval,
+    requiresDenylistApproval,
   });
   const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
     ask: hostAsk,
@@ -632,12 +675,14 @@ export async function processGatewayAllowlist(
       params.autoReview === true &&
       hostAsk !== "always" &&
       autoReviewHasExecutableBinding &&
-      !requiresSecurityAuditSuppressionApproval;
+      !requiresSecurityAuditSuppressionApproval &&
+      !requiresDenylistApproval;
     let autoReviewRequiresHumanApproval =
       (params.autoReview === true && hostAsk !== "always" && !autoReviewHasExecutableBinding) ||
       requiresAllowlistPlanApproval ||
       requiresHeredocApproval ||
-      requiresSecurityAuditSuppressionApproval;
+      requiresSecurityAuditSuppressionApproval ||
+      requiresDenylistApproval;
     if (canAutoReviewApprovalMiss) {
       const reviewer = params.autoReviewer ?? defaultExecAutoReviewer;
       const decision = await reviewer({
