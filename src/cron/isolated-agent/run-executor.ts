@@ -395,6 +395,9 @@ export function createCronPromptExecutor(params: {
             timeoutMs: params.timeoutMs,
             runId: params.cronSession.sessionEntry.sessionId,
             lane: resolveCronAgentLane(params.lane),
+            // Intentionally-silent cron jobs (watchers that say nothing unless
+            // there is something to report) should not throw empty_response.
+            allowEmptyAssistantReplyAsSilent: true,
             cliSessionId: cliSessionBinding?.sessionId,
             cliSessionBinding: guardedCliSessionBinding,
             skillsSnapshot: params.skillsSnapshot,
@@ -506,6 +509,9 @@ export function createCronPromptExecutor(params: {
             : undefined,
           sourceReplyDeliveryMode,
           runId: params.cronSession.sessionEntry.sessionId,
+          // Intentionally-silent cron jobs (watchers that say nothing unless
+          // there is something to report) should not throw empty_response.
+          allowEmptyAssistantReplyAsSilent: true,
           requireExplicitMessageTarget: sourceDelivery.messageTool.requireExplicitTarget,
           disableMessageTool: !sourceDelivery.messageTool.enabled,
           forceMessageTool: sourceDelivery.messageTool.force,
