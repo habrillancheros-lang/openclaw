@@ -29,8 +29,16 @@ const INTERNAL_CHANNEL_TRACE_LINE_RE =
  * This stateful pass hides content from an opening tag through the matching
  * closing tag, or to end-of-string if the stream was truncated mid-tag.
  */
-const TOOL_CALL_QUICK_RE =
-  /<\s*\/?\s*(?:antml:)?(?:tool_call|tool_result|function_calls?|function_response|function|tool_calls|invoke|parameter)\b/i;
+// Some proxies degrade native tool-call blocks into namespaced XML text using a
+// closed set of model prefixes (Anthropic, MiniMax). Accept only these known
+// prefixes so namespaced markup is recognized instead of leaking; do not widen
+// to arbitrary `ns:` tokens, which would swallow ordinary prose tags.
+const TOOL_CALL_TAG_NAMESPACE = "(?:antml:|mm:)";
+const TOOL_CALL_TAG_NAMESPACE_PREFIX_RE = /^(?:antml:|mm:)/i;
+const TOOL_CALL_QUICK_RE = new RegExp(
+  `<\\s*\\/?\\s*${TOOL_CALL_TAG_NAMESPACE}?(?:tool_call|tool_result|function_calls?|function_response|function|tool_calls|invoke|parameter)\\b`,
+  "i",
+);
 const TOOL_CALL_TAG_NAMES = new Set([
   "tool_call",
   "tool_result",
@@ -39,13 +47,18 @@ const TOOL_CALL_TAG_NAMES = new Set([
   "function_response",
   "function",
   "tool_calls",
-  "antml:invoke",
-  "antml:parameter",
+  // Local names for the namespaced Anthropic/MiniMax dialect. These only count
+  // as tool-call tags when they carried a namespace prefix (see
+  // parseToolCallTagAt); a bare `<invoke>`/`<parameter>` is ordinary prose.
+  "invoke",
+  "parameter",
 ]);
 const TOOL_CALL_JSON_PAYLOAD_START_RE =
   /^(?:\s+[A-Za-z_:][-A-Za-z0-9_:.]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))*\s*(?:\r?\n\s*)?[[{]/;
-const TOOL_CALL_XML_PAYLOAD_START_RE =
-  /^\s*(?:\r?\n\s*)?<(?:antml:)?(?:function_call|tool_call|function|invoke|parameters?|arguments?)\b/i;
+const TOOL_CALL_XML_PAYLOAD_START_RE = new RegExp(
+  `^\\s*(?:\\r?\\n\\s*)?<${TOOL_CALL_TAG_NAMESPACE}?(?:function_call|tool_call|function|invoke|parameters?|arguments?)\\b`,
+  "i",
+);
 const NESTED_JSON_TOOL_CALL_PAYLOAD_START_RE = /^\s*(?:\r?\n\s*)?<(?:function_call|tool_call)\b/i;
 
 type ToolCallPayloadKind = "json" | "xml" | null;
@@ -88,6 +101,11 @@ interface ParsedToolCallTag {
   isSelfClosing: boolean;
   tagName: string;
   isTruncated: boolean;
+  // True when a known model namespace prefix (antml:/mm:) preceded the local
+  // tag name. `invoke`/`parameter` only count as tool-call markup when this is
+  // set, so a bare `<invoke>` in prose stays visible while a namespaced one is
+  // recognized as a leaked tool call.
+  hadNamespace: boolean;
 }
 
 function parseXmlTagAt(text: string, start: number): ParsedToolCallTag | null {
@@ -113,12 +131,20 @@ function parseXmlTagAt(text: string, start: number): ParsedToolCallTag | null {
   if (!/[A-Za-z_:]/.test(text[cursor] ?? "")) {
     return null;
   }
-  cursor += 1;
+  // Skip a known model namespace prefix (e.g. `antml:`, `mm:`) so a namespaced
+  // `<invoke>`/`<function_calls>` resolves to its local tag name. The closed
+  // allow-list keeps arbitrary `ns:` tokens from being treated as tool tags.
+  const namespacePrefix = TOOL_CALL_TAG_NAMESPACE_PREFIX_RE.exec(
+    text.slice(nameStart, nameStart + 6),
+  );
+  const hadNamespace = namespacePrefix !== null;
+  const tagNameStart = namespacePrefix ? nameStart + namespacePrefix[0].length : nameStart;
+  cursor = tagNameStart;
   while (cursor < text.length && /[A-Za-z0-9_.:-]/.test(text[cursor])) {
     cursor += 1;
   }
 
-  const tagName = normalizeLowercaseStringOrEmpty(text.slice(nameStart, cursor));
+  const tagName = normalizeLowercaseStringOrEmpty(text.slice(tagNameStart, cursor));
   if (!isToolCallBoundary(text[cursor])) {
     return null;
   }
@@ -132,6 +158,7 @@ function parseXmlTagAt(text: string, start: number): ParsedToolCallTag | null {
       isSelfClosing: false,
       tagName,
       isTruncated: true,
+      hadNamespace,
     };
   }
 
@@ -142,6 +169,7 @@ function parseXmlTagAt(text: string, start: number): ParsedToolCallTag | null {
     isSelfClosing: !isClose && /\/\s*$/.test(text.slice(cursor, closeIndex)),
     tagName,
     isTruncated: false,
+    hadNamespace,
   };
 }
 
@@ -335,7 +363,16 @@ function findAdjacentOpeningToolCallTag(
 
 function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
   const tag = parseXmlTagAt(text, start);
-  return tag && TOOL_CALL_TAG_NAMES.has(tag.tagName) ? tag : null;
+  if (!tag || !TOOL_CALL_TAG_NAMES.has(tag.tagName)) {
+    return null;
+  }
+  // `invoke`/`parameter` are the local names of the namespaced dialect. Without
+  // a namespace prefix they are indistinguishable from prose and must pass
+  // through untouched; only the namespaced form is a leaked tool call.
+  if ((tag.tagName === "invoke" || tag.tagName === "parameter") && !tag.hadNamespace) {
+    return null;
+  }
+  return tag;
 }
 
 function hasMatchingXmlCloseTag(text: string, start: number, tagName: string): boolean {
@@ -542,10 +579,23 @@ export function stripToolCallXmlTags(
         isPluralToolCallWrapper &&
         matchingCloseTag !== null &&
         findAdjacentOpeningToolCallTag(text, matchingCloseTag.end, "function_response") !== null;
+      // A leaked namespaced `<invoke>`/`<mm:invoke>` wraps its parameters as
+      // nested XML. Strip it as an XML block only when it appears inline in
+      // prose: a full-line standalone block is left to the plain-text pass
+      // (which trims its surrounding line), and one nested inside a preserved
+      // plural wrapper stays as part of that wrapper's visible text.
+      const insidePreservedPluralWrapper =
+        (visibleTagBalance.get("function_calls") ?? 0) > 0 ||
+        (visibleTagBalance.get("tool_calls") ?? 0) > 0;
+      const isInlineNamespacedInvoke =
+        tag.tagName === "invoke" &&
+        tag.hadNamespace &&
+        !insidePreservedPluralWrapper &&
+        !isStandaloneOpeningTagLine(text, idx, tag);
       const shouldDetectXmlPayload =
         tag.tagName === "tool_call" ||
         tag.tagName === "function" ||
-        tag.tagName === "antml:invoke" ||
+        isInlineNamespacedInvoke ||
         ((options.stripFunctionCallsXmlPayloads === true ||
           shouldStripPluralWrapperBeforeResponse) &&
           isPluralToolCallWrapper);
@@ -1043,7 +1093,14 @@ function applyAssistantVisibleTextStagePipeline(
       cleaned = stripAssistantInternalTraceLines(cleaned);
     }
     cleaned = stripLegacyBracketToolCallBlocks(cleaned);
-    cleaned = stripPlainTextToolCallBlocks(cleaned);
+    // The code-aware XML pass above leaves a complete `invoke` block inside a
+    // code fence as text; pass the same code regions here so the plain-text
+    // strip does not delete it. Regions are recomputed against the current
+    // `cleaned` because earlier stages may have shifted offsets.
+    const plainTextToolCallCodeRegions = findCodeRegions(cleaned);
+    cleaned = stripPlainTextToolCallBlocks(cleaned, (offset) =>
+      isInsideCode(offset, plainTextToolCallCodeRegions),
+    );
     if (!options.preserveDowngradedToolText) {
       cleaned = stripDowngradedToolCallText(cleaned);
     }
