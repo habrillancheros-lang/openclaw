@@ -421,67 +421,91 @@ function buildRecoveryFailureMessage(params: { attempts: number; error?: string 
   return `${base} (${detail})`;
 }
 
+type OrphanRecoveryScheduleParams = {
+  getActiveRuns: () => Map<string, SubagentRunRecord>;
+  delayMs?: number;
+  maxRetries?: number;
+};
+
+let recoveryScheduleRunning = false;
+let queuedRecoveryParams: OrphanRecoveryScheduleParams | undefined;
+
+function waitForRecoveryDelay(delayMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, delayMs);
+    timer.unref?.();
+  });
+}
+
+async function runOrphanRecoverySchedule(params: OrphanRecoveryScheduleParams): Promise<void> {
+  const maxRetries = params.maxRetries ?? MAX_RECOVERY_RETRIES;
+  const resumedSessionKeys = new Set<string>();
+  let delay = params.delayMs ?? DEFAULT_RECOVERY_DELAY_MS;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    await waitForRecoveryDelay(delay);
+    try {
+      const result = await recoverOrphanedSubagentSessions({
+        ...params,
+        resumedSessionKeys,
+      });
+      if (result.failed > 0 && attempt < maxRetries) {
+        delay *= RETRY_BACKOFF_MULTIPLIER;
+        log.info(
+          `orphan recovery had ${result.failed} failure(s); retrying in ${delay}ms (attempt ${attempt + 1}/${maxRetries})`,
+        );
+        continue;
+      }
+      if (result.failedRuns.length > 0) {
+        const attempts = attempt + 1;
+        await Promise.allSettled(
+          result.failedRuns.map((run) =>
+            finalizeInterruptedSubagentRun({
+              runId: run.runId,
+              childSessionKey: run.childSessionKey,
+              error: buildRecoveryFailureMessage({
+                attempts,
+                error: run.error,
+              }),
+            }),
+          ),
+        );
+      }
+      return;
+    } catch (err) {
+      if (attempt < maxRetries) {
+        delay *= RETRY_BACKOFF_MULTIPLIER;
+        log.warn(
+          `scheduled orphan recovery failed: ${String(err)}; retrying in ${delay}ms (attempt ${attempt + 1}/${maxRetries})`,
+        );
+        continue;
+      }
+      log.warn(`scheduled orphan recovery failed after ${maxRetries} retries: ${String(err)}`);
+      return;
+    }
+  }
+}
+
 /**
  * Schedule orphan recovery after a delay, with retry logic.
  * The delay gives the gateway time to fully bootstrap after restart.
  * If recovery fails (e.g. gateway not yet ready), retries with exponential backoff.
  */
-export function scheduleOrphanRecovery(params: {
-  getActiveRuns: () => Map<string, SubagentRunRecord>;
-  delayMs?: number;
-  maxRetries?: number;
-}): void {
-  const initialDelay = params.delayMs ?? DEFAULT_RECOVERY_DELAY_MS;
-  const maxRetries = params.maxRetries ?? MAX_RECOVERY_RETRIES;
+export function scheduleOrphanRecovery(params: OrphanRecoveryScheduleParams): void {
+  if (recoveryScheduleRunning) {
+    // Startup, restore, and reactive triggers share this lifecycle owner. Keep
+    // one follow-up so work discovered mid-scan is not dropped or resumed twice.
+    queuedRecoveryParams ??= params;
+    return;
+  }
 
-  const resumedSessionKeys = new Set<string>();
-  const attemptRecovery = (attempt: number, delay: number) => {
-    setTimeout(() => {
-      void recoverOrphanedSubagentSessions({
-        ...params,
-        resumedSessionKeys,
-      })
-        .then((result) => {
-          if (result.failed > 0 && attempt < maxRetries) {
-            const nextDelay = delay * RETRY_BACKOFF_MULTIPLIER;
-            log.info(
-              `orphan recovery had ${result.failed} failure(s); retrying in ${nextDelay}ms (attempt ${attempt + 1}/${maxRetries})`,
-            );
-            attemptRecovery(attempt + 1, nextDelay);
-            return;
-          }
-          if (result.failedRuns.length === 0) {
-            return;
-          }
-          const attempts = attempt + 1;
-          void Promise.allSettled(
-            result.failedRuns.map((run) =>
-              finalizeInterruptedSubagentRun({
-                runId: run.runId,
-                childSessionKey: run.childSessionKey,
-                error: buildRecoveryFailureMessage({
-                  attempts,
-                  error: run.error,
-                }),
-              }),
-            ),
-          );
-        })
-        .catch((err: unknown) => {
-          if (attempt < maxRetries) {
-            const nextDelay = delay * RETRY_BACKOFF_MULTIPLIER;
-            log.warn(
-              `scheduled orphan recovery failed: ${String(err)}; retrying in ${nextDelay}ms (attempt ${attempt + 1}/${maxRetries})`,
-            );
-            attemptRecovery(attempt + 1, nextDelay);
-          } else {
-            log.warn(
-              `scheduled orphan recovery failed after ${maxRetries} retries: ${String(err)}`,
-            );
-          }
-        });
-    }, delay).unref?.();
-  };
-
-  attemptRecovery(0, initialDelay);
+  recoveryScheduleRunning = true;
+  void runOrphanRecoverySchedule(params).finally(() => {
+    recoveryScheduleRunning = false;
+    const queued = queuedRecoveryParams;
+    queuedRecoveryParams = undefined;
+    if (queued) {
+      scheduleOrphanRecovery(queued);
+    }
+  });
 }
