@@ -438,11 +438,32 @@ describe("ManagedWorktreeService", () => {
       expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
       expect(await fs.stat(created.path)).toBeTruthy();
     } finally {
-      release?.();
+      await release?.();
     }
 
     expect((await removal)?.removed).toBe(true);
     await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("blocks another service from removing a leased session worktree", async () => {
+    const created = await service.create({
+      repoRoot: repo,
+      name: "cross-process-session",
+      ownerKind: "session",
+      ownerId: "agent:main:cross-process",
+    });
+    const otherService = new ManagedWorktreeService({ env, now: () => now });
+    const release = await service.acquireLeaseByPath(created.path);
+    expect(release).toBeDefined();
+
+    await expect(otherService.remove({ id: created.id, reason: "manual-delete" })).rejects.toThrow(
+      `worktree is locked by live OpenClaw pid ${process.pid}`,
+    );
+
+    await release?.();
+    expect((await otherService.remove({ id: created.id, reason: "manual-delete" })).removed).toBe(
+      true,
+    );
   });
 
   it("protects foreign locks during idle garbage collection", async () => {

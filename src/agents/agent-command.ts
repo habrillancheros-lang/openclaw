@@ -1024,7 +1024,7 @@ async function agentCommandInternal(
     },
   });
 
-  let releaseWorktreeLease: (() => void) | undefined;
+  let releaseWorktreeLease: (() => Promise<void>) | undefined;
   try {
     releaseWorktreeLease = await managedWorktrees.acquireLeaseByPath(cwd);
     return await sessionWorkAdmission.run(async () => {
@@ -2606,7 +2606,7 @@ async function agentCommandInternal(
       }
     });
   } finally {
-    releaseWorktreeLease?.();
+    await releaseWorktreeLease?.();
     sessionWorkAdmission.release();
     if (internalModelRunArtifacts) {
       // Compaction may rotate a private transcript. Clean every owned identity

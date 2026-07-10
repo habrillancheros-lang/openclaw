@@ -347,6 +347,7 @@ export class ManagedWorktreeService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
   private readonly leaseTails = new Map<string, Promise<void>>();
+  private readonly lockCounts = new Map<string, number>();
 
   constructor(options: ServiceOptions = {}) {
     this.env = options.env ?? process.env;
@@ -460,7 +461,9 @@ export class ManagedWorktreeService {
     return findLiveRegistryWorktreeByOwner(this.env, ownerKind, ownerId);
   }
 
-  async acquireLeaseByPath(worktreePath: string | undefined): Promise<(() => void) | undefined> {
+  async acquireLeaseByPath(
+    worktreePath: string | undefined,
+  ): Promise<(() => Promise<void>) | undefined> {
     const record = worktreePath ? this.findLiveRecordContainingPath(worktreePath) : undefined;
     if (!record) {
       return undefined;
@@ -471,7 +474,14 @@ export class ManagedWorktreeService {
       if (!(await pathExists(current.path))) {
         throw new Error(`managed worktree is unavailable: ${current.path}`);
       }
-      return release;
+      await this.acquire(current.id);
+      return async () => {
+        try {
+          await this.release(current.id);
+        } finally {
+          release();
+        }
+      };
     } catch (error) {
       release();
       throw error;
@@ -488,6 +498,13 @@ export class ManagedWorktreeService {
 
   async acquire(id: string): Promise<ManagedWorktreeRecord> {
     const record = this.requireLiveRecord(id);
+    const held = this.lockCounts.get(id) ?? 0;
+    if (held > 0) {
+      this.lockCounts.set(id, held + 1);
+      const lastActiveAt = this.now();
+      updateRegistryWorktree(this.env, id, { lastActiveAt });
+      return { ...record, lastActiveAt };
+    }
     const result = await runGit(record.repoRoot, [
       "worktree",
       "lock",
@@ -502,11 +519,20 @@ export class ManagedWorktreeService {
       }
     }
     const lastActiveAt = this.now();
+    this.lockCounts.set(id, 1);
     updateRegistryWorktree(this.env, id, { lastActiveAt });
     return { ...record, lastActiveAt };
   }
 
   async release(id: string): Promise<void> {
+    const held = this.lockCounts.get(id) ?? 0;
+    if (held > 1) {
+      this.lockCounts.set(id, held - 1);
+      return;
+    }
+    if (held === 1) {
+      this.lockCounts.delete(id);
+    }
     const record = getRegistryWorktree(this.env, id);
     if (!record || record.removedAt !== undefined || !(await pathExists(record.path))) {
       return;
