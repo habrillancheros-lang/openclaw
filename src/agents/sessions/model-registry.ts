@@ -611,11 +611,29 @@ export class ModelRegistry {
    * Get API key for a model.
    */
   hasConfiguredAuth(model: Model): boolean {
-    return (
-      this.authStorage.hasAuth(model.provider) ||
-      this.providerRequestConfigs.get(model.provider)?.auth === "aws-sdk" ||
-      this.providerRequestConfigs.get(model.provider)?.apiKey !== undefined
-    );
+    const provider = model.provider;
+    if (this.authStorage.hasAuth(provider)) {
+      return true;
+    }
+
+    const providerConfig = this.providerRequestConfigs.get(provider);
+    if (providerConfig?.auth === "aws-sdk") {
+      return true;
+    }
+
+    const apiKey = providerConfig?.apiKey;
+    if (!apiKey) {
+      return false;
+    }
+
+    // If apiKey names an env var that is explicitly set to empty, the provider
+    // is not available even though the models.json entry has an apiKey field.
+    // Shell commands ("!..."), literal keys, and absent env vars stay available.
+    if (apiKey in process.env && !process.env[apiKey]) {
+      return false;
+    }
+
+    return true;
   }
 
   private getModelRequestKey(provider: string, modelId: string): string {
@@ -698,6 +716,10 @@ export class ModelRegistry {
         headers = { ...headers, Authorization: `Bearer ${apiKey}` };
       }
 
+      if (apiKey === "") {
+        return { ok: false, error: `No API key found for "${model.provider}"` };
+      }
+
       return {
         ok: true,
         apiKey,
@@ -735,8 +757,12 @@ export class ModelRegistry {
       return { configured: true, source: "models_json_command" };
     }
 
-    if (process.env[providerApiKey]) {
-      return { configured: true, source: "environment", label: providerApiKey };
+    if (providerApiKey in process.env) {
+      const value = process.env[providerApiKey];
+      if (value) {
+        return { configured: true, source: "environment", label: providerApiKey };
+      }
+      return { configured: false };
     }
 
     return { configured: true, source: "models_json_key" };
