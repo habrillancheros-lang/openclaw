@@ -119,7 +119,7 @@ function rewriteModelEntryMap(models: Record<string, unknown> | undefined): {
     if (converted === rawKey) {
       continue;
     }
-    if (!(converted in next)) {
+    if (!Object.hasOwn(next, converted)) {
       next[converted] = value;
     }
     if (normalizeLowercaseStringOrEmpty(rawKey).startsWith(`${CLAUDE_CLI_BACKEND_ID}/`)) {
