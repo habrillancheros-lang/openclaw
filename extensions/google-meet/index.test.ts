@@ -2649,6 +2649,14 @@ describe("google-meet plugin", () => {
       )) as { lines: Array<{ text: string }>; nextIndex: number };
       expect(incremental.lines).toEqual([]);
       expect(incremental.nextIndex).toBe(full.nextIndex);
+
+      // Malformed cursors are rejected, not silently reset to a full read.
+      await expect(
+        invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.transcript", {
+          sessionId: joined.session.id,
+          sinceIndex: -5,
+        }),
+      ).rejects.toThrow("sinceIndex must be a non-negative number");
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform });
     }

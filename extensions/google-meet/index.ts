@@ -979,10 +979,20 @@ export default definePluginEntry({
             return;
           }
           const rawSince = (params as { sinceIndex?: unknown } | undefined)?.sinceIndex;
-          const sinceIndex =
-            typeof rawSince === "number" && Number.isFinite(rawSince) && rawSince >= 0
-              ? Math.trunc(rawSince)
-              : undefined;
+          // Reject malformed cursors instead of silently resetting to a full
+          // read: a poller with a corrupted cursor must not re-process lines.
+          let sinceIndex: number | undefined;
+          if (rawSince !== undefined && rawSince !== null) {
+            if (typeof rawSince !== "number" || !Number.isFinite(rawSince) || rawSince < 0) {
+              sendError(
+                respond,
+                new Error("sinceIndex must be a non-negative number"),
+                ErrorCodes.INVALID_REQUEST,
+              );
+              return;
+            }
+            sinceIndex = Math.trunc(rawSince);
+          }
           const rt = await ensureRuntime();
           respond(
             true,

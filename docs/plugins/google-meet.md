@@ -130,6 +130,8 @@ openclaw googlemeet transcript <session-id> --since <nextIndex> --json
 
 `--since` takes the `nextIndex` from the previous call, so pollers fetch only lines they have not seen. The `google_meet` tool exposes the same data via `action: "transcript"` with an optional `sinceIndex`.
 
+The transcript is runtime memory only: it is lost on gateway restart, and once the 2000-line cap trims older lines they cannot be recovered. A response whose `startIndex` is greater than the requested `sinceIndex` signals that gap — `droppedLines` reports how many head lines were evicted. Malformed `sinceIndex` cursors are rejected rather than treated as a full read.
+
 For a yes/no listen probe:
 
 ```bash
