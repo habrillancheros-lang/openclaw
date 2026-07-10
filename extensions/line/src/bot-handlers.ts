@@ -66,6 +66,27 @@ function isDownloadableLineMessageType(
   return LINE_DOWNLOADABLE_MESSAGE_TYPES.has(messageType);
 }
 
+export type LineUserInFlightGuard = {
+  tryAcquire(key: string): boolean;
+  release(key: string): void;
+};
+
+export function createLineUserInFlightGuard(): LineUserInFlightGuard {
+  const inFlight = new Set<string>();
+  return {
+    tryAcquire(key: string): boolean {
+      if (inFlight.has(key)) {
+        return false;
+      }
+      inFlight.add(key);
+      return true;
+    },
+    release(key: string): void {
+      inFlight.delete(key);
+    },
+  };
+}
+
 interface LineHandlerContext {
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
@@ -75,10 +96,13 @@ interface LineHandlerContext {
   replayCache?: LineWebhookReplayCache;
   groupHistories?: Map<string, HistoryEntry[]>;
   historyLimit?: number;
+  userInFlightGuard?: LineUserInFlightGuard;
 }
 
 const LINE_WEBHOOK_REPLAY_WINDOW_MS = 10 * 60 * 1000;
 const LINE_WEBHOOK_REPLAY_MAX_ENTRIES = 4096;
+const LINE_IN_FLIGHT_BUSY_TEXT =
+  "⏳ Your previous message is still being processed. Please wait a moment before sending another.";
 type LineWebhookReplayCache = ClaimableDedupe;
 
 function normalizeLineIngressEntry(value: string): string | null {
@@ -423,6 +447,68 @@ function hasAnyLineMention(message: MessageEvent["message"]): boolean {
   return getLineMentionees(message).length > 0;
 }
 
+// LINE marks source userId optional: group/room postbacks and non-mobile group
+// senders can arrive senderless. Guarding those would collapse distinct users
+// onto one key and drop unrelated events, so senderless events bypass the guard.
+function buildLineInFlightKey(
+  accountId: string,
+  sourceInfo: { userId?: string; groupId?: string; roomId?: string; isGroup: boolean },
+): string | null {
+  const { userId } = sourceInfo;
+  if (!userId) {
+    return null;
+  }
+  if (sourceInfo.isGroup) {
+    const conversationId = sourceInfo.groupId ?? sourceInfo.roomId;
+    return conversationId ? `${accountId}|${conversationId}|${userId}` : null;
+  }
+  return `${accountId}|${userId}`;
+}
+
+async function sendLineBusyReply(params: {
+  replyToken?: string;
+  sourceInfo: { userId?: string; groupId?: string; roomId?: string; isGroup: boolean };
+  context: LineHandlerContext;
+}): Promise<void> {
+  const { replyToken, sourceInfo, context } = params;
+  const sendOpts = {
+    cfg: context.cfg,
+    accountId: context.account.accountId,
+    channelAccessToken: context.account.channelAccessToken,
+  };
+
+  if (replyToken) {
+    try {
+      await replyMessageLine(
+        replyToken,
+        [{ type: "text", text: LINE_IN_FLIGHT_BUSY_TEXT }],
+        sendOpts,
+      );
+      return;
+    } catch {
+      // Reply token expired or already used; fall through to push.
+    }
+  }
+
+  const target = sourceInfo.isGroup
+    ? sourceInfo.groupId
+      ? `line:group:${sourceInfo.groupId}`
+      : sourceInfo.roomId
+        ? `line:room:${sourceInfo.roomId}`
+        : null
+    : sourceInfo.userId
+      ? `line:${sourceInfo.userId}`
+      : null;
+
+  if (target) {
+    try {
+      await pushMessageLine(target, LINE_IN_FLIGHT_BUSY_TEXT, sendOpts);
+    } catch {
+      logVerbose("line: failed to send busy reply");
+    }
+  }
+}
+
 function resolveEventRawText(event: MessageEvent | PostbackEvent): string {
   if (event.type === "message") {
     const msg = event.message;
@@ -446,13 +532,12 @@ async function handleMessageEvent(event: MessageEvent, context: LineHandlerConte
     return;
   }
 
-  const { isGroup, groupId, roomId } = getLineSourceInfo(event.source);
+  const { isGroup, groupId, roomId, userId } = getLineSourceInfo(event.source);
   if (isGroup && decision.activationAccess.shouldSkip) {
     const rawText = message.type === "text" ? message.text : "";
-    const sourceInfo = getLineSourceInfo(event.source);
     logVerbose(`line: skipping group message (requireMention, not mentioned)`);
     const historyKey = groupId ?? roomId;
-    const senderId = sourceInfo.userId ?? "unknown";
+    const senderId = userId ?? "unknown";
     if (historyKey && context.groupHistories) {
       createChannelHistoryWindow({ historyMap: context.groupHistories }).record({
         historyKey,
@@ -467,56 +552,80 @@ async function handleMessageEvent(event: MessageEvent, context: LineHandlerConte
     return;
   }
 
-  const allMedia: MediaRef[] = [];
-  let mediaUnavailable = false;
+  const sourceInfo = { userId, groupId, roomId, isGroup };
+  const inFlightKey = buildLineInFlightKey(account.accountId, sourceInfo);
 
-  if (isDownloadableLineMessageType(message.type)) {
-    try {
-      const originalFilename =
-        message.type === "file" ? normalizeOptionalString(message.fileName) : undefined;
-      const media = await downloadLineMedia(message.id, account.channelAccessToken, mediaMaxBytes, {
-        originalFilename,
-      });
-      allMedia.push({
-        path: media.path,
-        contentType: media.contentType,
-      });
-    } catch (err) {
-      mediaUnavailable = true;
-      const errMsg = String(err);
-      if (errMsg.includes("exceeds") && errMsg.includes("limit")) {
-        logVerbose(`line: media exceeds size limit for message ${message.id}`);
-      } else {
-        runtime.error?.(danger(`line: failed to download media: ${errMsg}`));
-      }
-    }
-  }
-
-  const messageContext = await buildLineMessageContext({
-    event,
-    allMedia,
-    mediaUnavailable,
-    cfg,
-    account,
-    commandAuthorized: decision.commandAccess.authorized,
-    groupHistories: context.groupHistories,
-    historyLimit: context.historyLimit ?? DEFAULT_GROUP_HISTORY_LIMIT,
-  });
-
-  if (!messageContext) {
-    logVerbose("line: skipping empty message");
+  // Acquire before media download: a busy-skipped message must not persist
+  // private attachment data it will never dispatch.
+  if (
+    inFlightKey &&
+    context.userInFlightGuard &&
+    !context.userInFlightGuard.tryAcquire(inFlightKey)
+  ) {
+    logVerbose(`line: session busy, sending in-flight notice for ${inFlightKey}`);
+    await sendLineBusyReply({ replyToken: event.replyToken, sourceInfo, context });
     return;
   }
 
-  await processMessage(messageContext);
+  try {
+    const allMedia: MediaRef[] = [];
+    let mediaUnavailable = false;
 
-  if (isGroup && context.groupHistories) {
-    const historyKey = groupId ?? roomId;
-    if (historyKey && context.groupHistories.has(historyKey)) {
-      createChannelHistoryWindow({ historyMap: context.groupHistories }).clear({
-        historyKey,
-        limit: context.historyLimit ?? DEFAULT_GROUP_HISTORY_LIMIT,
-      });
+    if (isDownloadableLineMessageType(message.type)) {
+      try {
+        const originalFilename =
+          message.type === "file" ? normalizeOptionalString(message.fileName) : undefined;
+        const media = await downloadLineMedia(
+          message.id,
+          account.channelAccessToken,
+          mediaMaxBytes,
+          { originalFilename },
+        );
+        allMedia.push({
+          path: media.path,
+          contentType: media.contentType,
+        });
+      } catch (err) {
+        mediaUnavailable = true;
+        const errMsg = String(err);
+        if (errMsg.includes("exceeds") && errMsg.includes("limit")) {
+          logVerbose(`line: media exceeds size limit for message ${message.id}`);
+        } else {
+          runtime.error?.(danger(`line: failed to download media: ${errMsg}`));
+        }
+      }
+    }
+
+    const messageContext = await buildLineMessageContext({
+      event,
+      allMedia,
+      mediaUnavailable,
+      cfg,
+      account,
+      commandAuthorized: decision.commandAccess.authorized,
+      groupHistories: context.groupHistories,
+      historyLimit: context.historyLimit ?? DEFAULT_GROUP_HISTORY_LIMIT,
+    });
+
+    if (!messageContext) {
+      logVerbose("line: skipping empty message");
+      return;
+    }
+
+    await processMessage(messageContext);
+
+    if (isGroup && context.groupHistories) {
+      const historyKey = groupId ?? roomId;
+      if (historyKey && context.groupHistories.has(historyKey)) {
+        createChannelHistoryWindow({ historyMap: context.groupHistories }).clear({
+          historyKey,
+          limit: context.historyLimit ?? DEFAULT_GROUP_HISTORY_LIMIT,
+        });
+      }
+    }
+  } finally {
+    if (inFlightKey) {
+      context.userInFlightGuard?.release(inFlightKey);
     }
   }
 }
@@ -566,7 +675,26 @@ async function handlePostbackEvent(
     return;
   }
 
-  await context.processMessage(postbackContext);
+  const sourceInfo = getLineSourceInfo(event.source);
+  const inFlightKey = buildLineInFlightKey(context.account.accountId, sourceInfo);
+
+  if (
+    inFlightKey &&
+    context.userInFlightGuard &&
+    !context.userInFlightGuard.tryAcquire(inFlightKey)
+  ) {
+    logVerbose(`line: session busy, sending in-flight notice for ${inFlightKey}`);
+    await sendLineBusyReply({ replyToken: event.replyToken, sourceInfo, context });
+    return;
+  }
+
+  try {
+    await context.processMessage(postbackContext);
+  } finally {
+    if (inFlightKey) {
+      context.userInFlightGuard?.release(inFlightKey);
+    }
+  }
 }
 
 export async function handleLineWebhookEvents(
