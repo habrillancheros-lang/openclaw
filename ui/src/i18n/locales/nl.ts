@@ -450,6 +450,8 @@ export const nl: TranslationMap = {
       lobsterVisits: "Kreeftbezoeken",
       lobsterVisitsOn: "Komt af en toe langs",
       lobsterVisitsOff: "Komt nooit langs",
+      lobsterdex: "Lobsterdex",
+      lobsterdexSeen: "{seen}/{total} bezocht",
     },
     security: {
       browserEnabled: "Browser enabled",
