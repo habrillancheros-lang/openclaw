@@ -1,10 +1,17 @@
-import fs from "node:fs/promises";
+import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import { readJsonIfExists } from "./json-files.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+
+function readJsonSync<T>(filePath: string): T | undefined {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf-8")) as T;
+  } catch {
+    return undefined;
+  }
+}
 
 type LegacyWebPushState = {
   subscriptionsByEndpointHash: Record<
@@ -34,7 +41,7 @@ function migrateWebPushSubscriptions(
   warnings: string[],
 ): void {
   const subscriptionsPath = path.join(stateDir, WEB_PUSH_SUBDIR, "web-push-subscriptions.json");
-  const legacy = readJsonIfExists<LegacyWebPushState>(subscriptionsPath);
+  const legacy = readJsonSync<LegacyWebPushState>(subscriptionsPath);
   if (!legacy) {
     return;
   }
@@ -69,7 +76,7 @@ function migrateWebPushSubscriptions(
   });
 
   try {
-    fs.rename(subscriptionsPath, `${subscriptionsPath}.migrated`);
+    fs.renameSync(subscriptionsPath, `${subscriptionsPath}.migrated`);
     archived.push(`web-push-subscriptions.json`);
   } catch {
     warnings.push(
@@ -80,7 +87,7 @@ function migrateWebPushSubscriptions(
 
 function migrateVapidKeys(stateDir: string, archived: string[], warnings: string[]): void {
   const vapidPath = path.join(stateDir, WEB_PUSH_SUBDIR, "vapid-keys.json");
-  const legacy = readJsonIfExists<LegacyVapidKeys>(vapidPath);
+  const legacy = readJsonSync<LegacyVapidKeys>(vapidPath);
   if (!legacy?.publicKey || !legacy?.privateKey) {
     return;
   }
@@ -107,16 +114,16 @@ function migrateVapidKeys(stateDir: string, archived: string[], warnings: string
   });
 
   try {
-    fs.rename(vapidPath, `${vapidPath}.migrated`);
+    fs.renameSync(vapidPath, `${vapidPath}.migrated`);
     archived.push(`vapid-keys.json`);
   } catch {
     warnings.push(`Unable to archive ${vapidPath}; VAPID keys have been imported into SQLite`);
   }
 }
 
-export async function migrateLegacyWebPushStore(params?: {
+export function migrateLegacyWebPushStore(params?: {
   log?: { info: (msg: string) => void; warn: (msg: string) => void };
-}): Promise<void> {
+}): void {
   const stateDir = resolveStateDir();
   const archived: string[] = [];
   const warnings: string[] = [];

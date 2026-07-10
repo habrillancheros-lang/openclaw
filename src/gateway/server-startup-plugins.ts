@@ -107,12 +107,13 @@ export async function prepareGatewayPluginBootstrap(params: {
       // Web push migration is independent of device/node pairing and can run
       // alongside other startup tasks.
       startupTasks.push(
-        migrateLegacyWebPushStore({ log: params.log }).then(
-          () => undefined,
-          (error: unknown) => {
+        Promise.resolve()
+          .then(() => {
+            migrateLegacyWebPushStore({ log: params.log });
+          })
+          .catch((error: unknown) => {
             params.log.warn(`web push store migration failed: ${String(error)}`);
-          },
-        ),
+          }),
       );
     }
     await Promise.all(startupTasks);
