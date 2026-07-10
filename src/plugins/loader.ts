@@ -108,6 +108,7 @@ import {
   type PluginManifestRegistry,
 } from "./manifest-registry.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
+import { clearPluginManifestLoadCache } from "./manifest.js";
 import {
   clearMemoryEmbeddingProviders,
   listRegisteredMemoryEmbeddingProviders,
@@ -121,6 +122,7 @@ import {
   restoreMemoryPluginState,
 } from "./memory-state.js";
 import { unwrapDefaultModuleExport } from "./module-export.js";
+import { clearNativeRequireJavaScriptModuleCache } from "./native-module-require.js";
 import {
   fingerprintPluginDiscoveryContext,
   resolvePluginDiscoveryContext,
@@ -385,6 +387,10 @@ const pluginLoaderCacheState = new PluginLoaderCacheState<CachedPluginState>(
 const fullWorkspacePluginLoaderCacheState = new PluginLoaderCacheState<CachedPluginState>(
   MAX_PLUGIN_REGISTRY_CACHE_ENTRIES,
 );
+// Plugin entrypoints imported this process-lifetime; native-required JS lands in
+// Node's shared require.cache, which must be purged at the in-process restart
+// boundary or reloads re-serve stale module exports (#103571).
+const importedPluginModulePathsForRestart = new Set<string>();
 const LAZY_RUNTIME_REFLECTION_KEYS = [
   "version",
   "gateway",
@@ -426,6 +432,26 @@ export function clearPluginLoaderCache(): void {
   pluginLoaderCacheState.clear();
   fullWorkspacePluginLoaderCacheState.clear();
   clearActivatedPluginRuntimeState();
+}
+
+/**
+ * Drops cached plugin registries, activated runtime state, and manifest reads at the
+ * in-process gateway restart boundary (SIGUSR1 / `gateway restart --safe`). Restart is
+ * the explicit reload moment for process-stable plugin state: without this, the next
+ * startup re-runs `register()` from the cached module graph and logs "registered"
+ * while updated workspace plugin source on disk never loads (#103571).
+ */
+export function clearPluginCachesForInProcessRestart(): void {
+  clearPluginLoaderCache();
+  clearPluginManifestLoadCache();
+  // Evict each tracked entrypoint plus its plugin-LOCAL dependency subtree (e.g. a
+  // helper.cjs beside the entry) through the existing native cache-clear owner, so a
+  // fresh entrypoint is never paired with stale local exports while shared OpenClaw
+  // and third-party singleton modules stay untouched.
+  for (const modulePath of importedPluginModulePathsForRestart) {
+    clearNativeRequireJavaScriptModuleCache(modulePath);
+  }
+  importedPluginModulePathsForRestart.clear();
 }
 
 export function clearActivatedPluginRuntimeState(): void {
@@ -672,8 +698,10 @@ function createPluginModuleLoader(options: {
       pluginSdkResolution: options.pluginSdkResolution,
     });
   };
-  return (modulePath: string): unknown =>
-    createLoaderForModule(modulePath)(toSafeImportPath(modulePath));
+  return (modulePath: string): unknown => {
+    importedPluginModulePathsForRestart.add(modulePath);
+    return createLoaderForModule(modulePath)(toSafeImportPath(modulePath));
+  };
 }
 
 function resolveCanonicalDistRuntimeSource(source: string): string {
