@@ -3,6 +3,7 @@
  */
 import fs from "node:fs/promises";
 import os from "node:os";
+import { performance } from "node:perf_hooks";
 import { ensureSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
@@ -137,7 +138,7 @@ import {
   buildBootstrapContextForFiles,
   hasCompletedBootstrapTurn,
   makeBootstrapWarn,
-  resolveBootstrapFilesForRun,
+  resolveBootstrapFilesForRunWithTiming,
   resolveContextInjectionMode,
 } from "../../bootstrap-files.js";
 import { isHeartbeatLifecycleRunKind } from "../../bootstrap-mode.js";
@@ -370,6 +371,7 @@ import { createEmbeddedAgentSessionWithResourceLoader } from "./attempt-session.
 import {
   createEmbeddedRunStageTracker,
   formatEmbeddedRunStageSummary,
+  measureBootstrapSubstage,
   shouldWarnEmbeddedRunStageSummary,
 } from "./attempt-stage-timing.js";
 import { buildAttemptSystemPrompt } from "./attempt-system-prompt.js";
@@ -1478,35 +1480,31 @@ export async function runEmbeddedAttempt(
       completedBootstrapTurn ??= await hasCompletedBootstrapTurn(sessionFile);
       return completedBootstrapTurn;
     };
-    const resolveBootstrapRouting = (bootstrapFiles?: readonly WorkspaceBootstrapFile[]) =>
-      resolveWorkspaceBootstrapRouting({
-        isWorkspaceBootstrapPending,
-        bootstrapFiles,
-        bootstrapContextRunKind: params.bootstrapContextRunKind,
-        trigger: params.trigger,
-        sessionKey: params.sessionKey,
-        isPrimaryRun: isPrimaryBootstrapRun(params.sessionKey),
-        isCanonicalWorkspace: params.isCanonicalWorkspace,
-        effectiveWorkspace,
-        resolvedWorkspace,
-        hasBootstrapFileAccess: bootstrapHasFileAccess,
+    const bootstrapContextStartedAt = performance.now();
+    const bootstrapContextSubstageTimings: Array<{ name: string; durationMs: number }> = [];
+    const recordBootstrapContextSubstage = (name: string, durationMs: number) => {
+      bootstrapContextSubstageTimings.push({
+        name,
+        durationMs: Math.max(0, durationMs),
       });
-    const shouldProbeContinuationSkip =
-      !isRawModelRun &&
-      contextInjectionMode === "continuation-skip" &&
-      !isHeartbeatLifecycleRunKind(params.bootstrapContextRunKind) &&
-      (await hasCompletedBootstrapTurnForAttempt(params.sessionFile));
-    let preloadedBootstrapFiles: WorkspaceBootstrapFile[] | undefined;
-    let bootstrapRouting =
-      shouldProbeContinuationSkip || isRawModelRun || contextInjectionMode === "never"
-        ? await resolveBootstrapRouting()
-        : undefined;
-    if (
-      !isRawModelRun &&
-      contextInjectionMode !== "never" &&
-      (bootstrapRouting === undefined || bootstrapRouting.bootstrapMode === "full")
-    ) {
-      preloadedBootstrapFiles = await resolveBootstrapFilesForRun({
+    };
+    const resolveBootstrapRouting = (bootstrapFiles?: readonly WorkspaceBootstrapFile[]) =>
+      measureBootstrapSubstage(recordBootstrapContextSubstage, "bootstrap-routing", () =>
+        resolveWorkspaceBootstrapRouting({
+          isWorkspaceBootstrapPending,
+          bootstrapFiles,
+          bootstrapContextRunKind: params.bootstrapContextRunKind,
+          trigger: params.trigger,
+          sessionKey: params.sessionKey,
+          isPrimaryRun: isPrimaryBootstrapRun(params.sessionKey),
+          isCanonicalWorkspace: params.isCanonicalWorkspace,
+          effectiveWorkspace,
+          resolvedWorkspace,
+          hasBootstrapFileAccess: bootstrapHasFileAccess,
+        }),
+      );
+    const resolveBootstrapFilesForAttempt = () =>
+      resolveBootstrapFilesForRunWithTiming({
         workspaceDir: resolvedWorkspace,
         config: params.config,
         sessionKey: params.sessionKey,
@@ -1515,7 +1513,28 @@ export async function runEmbeddedAttempt(
         warn: bootstrapWarn,
         contextMode: params.bootstrapContextMode,
         runKind: params.bootstrapContextRunKind,
+        onBootstrapSubstageTiming: recordBootstrapContextSubstage,
       });
+    const shouldProbeContinuationSkip =
+      !isRawModelRun &&
+      contextInjectionMode === "continuation-skip" &&
+      !isHeartbeatLifecycleRunKind(params.bootstrapContextRunKind);
+    const shouldSkipForCompletedContinuation = shouldProbeContinuationSkip
+      ? await measureBootstrapSubstage(recordBootstrapContextSubstage, "continuation-scan", () =>
+          hasCompletedBootstrapTurnForAttempt(params.sessionFile),
+        )
+      : false;
+    let preloadedBootstrapFiles: WorkspaceBootstrapFile[] | undefined;
+    let bootstrapRouting =
+      shouldSkipForCompletedContinuation || isRawModelRun || contextInjectionMode === "never"
+        ? await resolveBootstrapRouting()
+        : undefined;
+    if (
+      !isRawModelRun &&
+      contextInjectionMode !== "never" &&
+      (bootstrapRouting === undefined || bootstrapRouting.bootstrapMode === "full")
+    ) {
+      preloadedBootstrapFiles = await resolveBootstrapFilesForAttempt();
       bootstrapRouting = await resolveBootstrapRouting(preloadedBootstrapFiles);
     }
     bootstrapRouting ??= await resolveBootstrapRouting(preloadedBootstrapFiles);
@@ -1534,28 +1553,32 @@ export async function runEmbeddedAttempt(
       sessionFile: params.sessionFile,
       hasCompletedBootstrapTurn: hasCompletedBootstrapTurnForAttempt,
       resolveBootstrapContextForRun: async () => {
-        const bootstrapFiles =
-          preloadedBootstrapFiles ??
-          (await resolveBootstrapFilesForRun({
-            workspaceDir: resolvedWorkspace,
-            config: params.config,
-            sessionKey: params.sessionKey,
-            sessionId: params.sessionId,
-            agentId: sessionAgentId,
-            warn: bootstrapWarn,
-            contextMode: params.bootstrapContextMode,
-            runKind: params.bootstrapContextRunKind,
-          }));
+        const bootstrapFiles = preloadedBootstrapFiles ?? (await resolveBootstrapFilesForAttempt());
+        const contextBuildStartedAt = performance.now();
+        const contextFiles = buildBootstrapContextForFiles(bootstrapFiles, {
+          config: params.config,
+          agentId: sessionAgentId,
+          warn: bootstrapWarn,
+        });
+        recordBootstrapContextSubstage("context-build", performance.now() - contextBuildStartedAt);
         return {
           bootstrapFiles,
-          contextFiles: buildBootstrapContextForFiles(bootstrapFiles, {
-            config: params.config,
-            agentId: sessionAgentId,
-            warn: bootstrapWarn,
-          }),
+          contextFiles,
         };
       },
     });
+    const bootstrapContextTotalMs = performance.now() - bootstrapContextStartedAt;
+    if (bootstrapContextTotalMs > 2_000) {
+      const substages =
+        bootstrapContextSubstageTimings.length > 0
+          ? bootstrapContextSubstageTimings
+              .map((stage) => `${stage.name}:${stage.durationMs.toFixed(1)}ms`)
+              .join(",")
+          : "none";
+      log.debug(
+        `[trace:embedded-run] bootstrap-context substages: runId=${params.runId} sessionId=${params.sessionId} totalMs=${bootstrapContextTotalMs.toFixed(1)} substages=${substages}`,
+      );
+    }
     prepStages.mark("bootstrap-context");
     const remappedContextFiles = remapInjectedContextFilesToWorkspace({
       files: resolvedContextFiles,
