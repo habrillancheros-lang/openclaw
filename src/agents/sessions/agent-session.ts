@@ -39,6 +39,7 @@ import type {
   PersistedUserTurnMessage,
   UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.types.js";
+import { isCompactionTimeoutResultAccepted } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import type {
   Agent,
   AgentEvent,
@@ -337,6 +338,10 @@ const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "hi
 
 function estimateMessagesFromContent(messages: AgentMessage[]): number {
   return messages.reduce((total, message) => total + estimateTokens(message), 0);
+}
+
+function isCompactionTimeoutAbortReason(reason: unknown): boolean {
+  return isCompactionTimeoutResultAccepted(reason);
 }
 
 // ============================================================================
@@ -1904,9 +1909,9 @@ export class AgentSession {
   /**
    * Cancel in-progress compaction (manual or auto).
    */
-  abortCompaction(): void {
-    this.compactionAbortController?.abort();
-    this.autoCompactionAbortController?.abort();
+  abortCompaction(reason?: unknown): void {
+    this.compactionAbortController?.abort(reason);
+    this.autoCompactionAbortController?.abort(reason);
   }
 
   /**
@@ -2003,7 +2008,7 @@ export class AgentSession {
       ),
     );
 
-    if (options.signal.aborted) {
+    if (options.signal.aborted && !isCompactionTimeoutAbortReason(options.signal.reason)) {
       return { status: "aborted" };
     }
 
