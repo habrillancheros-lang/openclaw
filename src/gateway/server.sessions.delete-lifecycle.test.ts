@@ -743,7 +743,7 @@ test("sessions.patch limits plugin-runtime mutations to sessions owned by that p
 });
 
 test("sessions.patch rejects plugin-runtime patches on legacy ownerless sessions", async () => {
-  const { storePath } = await createSessionStoreDir();
+  await createSessionStoreDir();
   await writeSessionStore({
     entries: {
       "agent:main:dreaming-narrative-ownerless": sessionStoreEntry("sess-ownerless"),
