@@ -329,6 +329,7 @@ describe("mcp cli", () => {
         serverName: "docs",
         serverUrl: "https://mcp.example.com",
         config: undefined,
+        fetchTimeoutMs: 9_000,
         fetchFn: expect.any(Function),
         authorizationCode: "abc123",
         onAuthorizationUrl: expect.any(Function),

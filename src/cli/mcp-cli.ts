@@ -1254,6 +1254,7 @@ export function registerMcpCli(program: Command) {
         serverUrl: resolved.url,
         config: server.oauth as Record<string, string> | undefined,
         authorizationCode: opts.code,
+        fetchTimeoutMs: resolved.requestTimeoutMs,
         fetchFn: withSameOriginMcpHttpHeaders({
           fetchFn: buildMcpHttpFetch({
             sslVerify: resolved.sslVerify,
