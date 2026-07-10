@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { createWriteTool, type WriteOperations } from "./write.js";
+import { createWriteTool, createWriteToolDefinition, type WriteOperations } from "./write.js";
 
 describe("write tool", () => {
   let tmpDir = "";
@@ -154,5 +154,91 @@ describe("write tool", () => {
     const tc1 = result.content[0];
     expect("text" in tc1 ? tc1.text : "").toContain("Successfully wrote");
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("new\n");
+  });
+
+  it("advertises append mode in write tool description", () => {
+    const definition = createWriteToolDefinition(tmpDir);
+
+    expect(definition.description).toContain("append");
+    expect(definition.promptSnippet).toContain("append");
+    expect((definition.promptGuidelines ?? []).join("\n")).toContain("append: true");
+  });
+
+  it("appends content when append mode is enabled", async () => {
+    const filePath = await createTempPath("append.txt");
+    await fs.writeFile(filePath, "alpha\n", "utf-8");
+    const tool = createWriteTool(tmpDir);
+
+    const result = await tool.execute(
+      "call-1",
+      { path: filePath, content: "beta\n", append: true },
+      undefined,
+    );
+
+    expect("text" in (result.content[0] ?? {}) ? (result.content[0] as any).text : "").toContain(
+      "Successfully appended",
+    );
+    await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("alpha\nbeta\n");
+  });
+
+  it("creates a new file when appending to a non-existent path", async () => {
+    const filePath = await createTempPath("append-new.txt");
+    const tool = createWriteTool(tmpDir);
+
+    const result = await tool.execute(
+      "call-1",
+      { path: filePath, content: "first line\n", append: true },
+      undefined,
+    );
+
+    expect("text" in (result.content[0] ?? {}) ? (result.content[0] as any).text : "").toContain(
+      "Successfully appended",
+    );
+    await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("first line\n");
+  });
+
+  it("rejects malformed append parameter", async () => {
+    const tool = createWriteTool(tmpDir);
+
+    await expect(
+      tool.execute("call-1", { path: "/tmp/test.txt", content: "hello", append: "true" as any }),
+    ).rejects.toThrow("Invalid append parameter");
+  });
+
+  it("appends content identical to the existing tail without short-circuiting to no-op", async () => {
+    // Append mode must execute even when appended bytes match what is already
+    // at the end of the file; the overwrite short-circuit only applies to
+    // non-append so intentional duplicate content is preserved.
+    const filePath = await createTempPath("duplicate.txt");
+    await fs.writeFile(filePath, "alpha\n", "utf-8");
+    const tool = createWriteTool(tmpDir);
+
+    const result = await tool.execute(
+      "call-1",
+      { path: filePath, content: "alpha\n", append: true },
+      undefined,
+    );
+
+    expect("text" in (result.content[0] ?? {}) ? (result.content[0] as any).text : "").toContain(
+      "Successfully appended",
+    );
+    await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("alpha\nalpha\n");
+  });
+
+  it("rejects append when the custom backend omits appendFile", async () => {
+    // Custom backends (for example remote SSH transports) may not implement
+    // appendFile; the tool must surface a structured error rather than
+    // silently falling back to overwrite, which would destroy existing data.
+    const filePath = await createTempPath("backend-no-append.txt");
+    await fs.writeFile(filePath, "seed\n", "utf-8");
+    const writeOnlyOps: WriteOperations = createRecoverableOperations(async (absolutePath, content) => {
+      await fs.writeFile(absolutePath, content, "utf-8");
+    });
+    delete writeOnlyOps.appendFile;
+    const tool = createWriteTool(tmpDir, { operations: writeOnlyOps });
+
+    await expect(
+      tool.execute("call-1", { path: filePath, content: "extra\n", append: true }, undefined),
+    ).rejects.toThrow("Append mode is not supported by this write tool backend");
   });
 });
