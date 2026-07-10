@@ -236,6 +236,7 @@ class StdioCodexJsonRpcConnection extends BaseCodexJsonRpcConnection {
   private buffer = "";
   private readonly proc: ChildProcessWithoutNullStreams;
   private readonly stderrTail: string[] = [];
+  private closing = false;
 
   constructor(endpoint: Extract<CodexSupervisorEndpoint, { transport: "stdio-proxy" }>) {
     super();
@@ -251,6 +252,15 @@ class StdioCodexJsonRpcConnection extends BaseCodexJsonRpcConnection {
     this.proc.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
     this.proc.stderr.on("data", (chunk: string) => {
       this.stderrTail.push(...chunk.split(/\r?\n/).filter(Boolean));
+      this.stderrTail.splice(0, Math.max(0, this.stderrTail.length - 40));
+    });
+    this.proc.stdout.once("error", (error) => {
+      this.fail(error);
+      void this.close();
+    });
+    // Codex JSON-RPC is stdout-only; stderr is diagnostics and must not tear down the session.
+    this.proc.stderr.once("error", (error) => {
+      this.stderrTail.push(`stderr stream error: ${error.message}`);
       this.stderrTail.splice(0, Math.max(0, this.stderrTail.length - 40));
     });
     this.proc.stdin.once("error", (error) => this.fail(error));
@@ -273,6 +283,10 @@ class StdioCodexJsonRpcConnection extends BaseCodexJsonRpcConnection {
   }
 
   async close(): Promise<void> {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
     this.proc.stdin.end();
     this.proc.kill("SIGTERM");
   }
