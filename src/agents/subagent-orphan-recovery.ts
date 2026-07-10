@@ -19,6 +19,7 @@ import {
   updateSessionStore,
   type SessionEntry,
 } from "../config/sessions.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { callGateway } from "../gateway/call.js";
 import { readSessionMessagesAsync } from "../gateway/session-transcript-readers.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -187,6 +188,14 @@ async function resumeOrphanedSession(params: {
  * 1. Clear the `abortedLastRun` flag
  * 2. Send a synthetic resume message to trigger a new LLM turn
  */
+// Child sessions with a resume dispatch currently in flight, shared across ALL
+// concurrent scans (registry-triggered and startup-sidecar schedules build private
+// de-dupe sets, so without this two overlapping scans double-resume the same
+// orphan and double its side effects/cost, #103724). Entries are removed once the
+// dispatch settles: on success the store's abortedLastRun=false is the durable
+// guard, on failure the retry chain must stay allowed to try again.
+const inFlightOrphanResumes = new Set<string>();
+
 export async function recoverOrphanedSubagentSessions(params: {
   getActiveRuns: () => Map<string, SubagentRunRecord>;
   /** Persisted across retries so already-resumed sessions are not resumed again. */
@@ -221,7 +230,7 @@ export async function recoverOrphanedSubagentSessions(params: {
         continue;
       }
       const now = Date.now();
-      if (resumedSessionKeys.has(childSessionKey)) {
+      if (resumedSessionKeys.has(childSessionKey) || inFlightOrphanResumes.has(childSessionKey)) {
         result.skipped++;
         continue;
       }
@@ -325,56 +334,78 @@ export async function recoverOrphanedSubagentSessions(params: {
           return typeof text === "string" && configChangePattern.test(text);
         });
 
-        // Resume the session with the original task context.
-        // We intentionally do NOT clear abortedLastRun before attempting
-        // the resume — if callGateway fails (e.g. gateway still booting),
-        // the flag stays true so the next restart can retry.
-        const resumeResult = await resumeOrphanedSession({
-          sessionKey: childSessionKey,
-          task: runRecord.task,
-          lastHumanMessage: extractMessageText(lastHumanMessage),
-          configChangeHint: configChangeDetected
-            ? "\n\n[config changes from your previous run were already applied — do not re-modify openclaw.json or restart the gateway]"
-            : undefined,
-          originalRunId: runId,
-          originalRun: runRecord,
-        });
-
-        if (resumeResult.resumed) {
-          resumedSessionKeys.add(childSessionKey);
-          // Only clear the aborted flag after confirmed successful resume.
-          try {
-            await updateSessionStore(storePath, (currentStore) => {
-              const current = currentStore[childSessionKey];
-              if (current) {
-                current.abortedLastRun = false;
-                markSubagentRecoveryAttempt({
-                  entry: current,
-                  now: Date.now(),
-                  runId,
-                  attempt: recoveryGate.nextAttempt,
-                });
-                current.updatedAt = Date.now();
-                currentStore[childSessionKey] = current;
-              }
-            });
-          } catch (err) {
-            log.warn(
-              `resume succeeded but failed to update session store for ${childSessionKey}: ${String(err)}`,
-            );
-          }
-          result.recovered++;
-        } else {
-          // Flag stays as abortedLastRun=true so next restart can retry
-          log.warn(
-            `resume failed for ${childSessionKey}; abortedLastRun flag preserved for retry on next restart`,
-          );
-          result.failed++;
-          result.failedRuns.push({
-            runId,
-            childSessionKey,
-            error: resumeResult.error,
+        // Claim the session before the final store check so a concurrent scan
+        // cannot slip in between; re-read the entry uncached because this scan's
+        // storeCache snapshot may predate another scan's successful resume.
+        if (inFlightOrphanResumes.has(childSessionKey)) {
+          result.skipped++;
+          continue;
+        }
+        inFlightOrphanResumes.add(childSessionKey);
+        try {
+          const freshEntry = loadSessionEntry({
+            sessionKey: childSessionKey,
+            agentId,
+            readConsistency: "latest",
           });
+          if (!freshEntry?.abortedLastRun) {
+            result.skipped++;
+            continue;
+          }
+
+          // Resume the session with the original task context.
+          // We intentionally do NOT clear abortedLastRun before attempting
+          // the resume — if callGateway fails (e.g. gateway still booting),
+          // the flag stays true so the next restart can retry.
+          const resumeResult = await resumeOrphanedSession({
+            sessionKey: childSessionKey,
+            task: runRecord.task,
+            lastHumanMessage: extractMessageText(lastHumanMessage),
+            configChangeHint: configChangeDetected
+              ? "\n\n[config changes from your previous run were already applied — do not re-modify openclaw.json or restart the gateway]"
+              : undefined,
+            originalRunId: runId,
+            originalRun: runRecord,
+          });
+
+          if (resumeResult.resumed) {
+            resumedSessionKeys.add(childSessionKey);
+            // Only clear the aborted flag after confirmed successful resume.
+            try {
+              await updateSessionStore(storePath, (currentStore) => {
+                const current = currentStore[childSessionKey];
+                if (current) {
+                  current.abortedLastRun = false;
+                  markSubagentRecoveryAttempt({
+                    entry: current,
+                    now: Date.now(),
+                    runId,
+                    attempt: recoveryGate.nextAttempt,
+                  });
+                  current.updatedAt = Date.now();
+                  currentStore[childSessionKey] = current;
+                }
+              });
+            } catch (err) {
+              log.warn(
+                `resume succeeded but failed to update session store for ${childSessionKey}: ${String(err)}`,
+              );
+            }
+            result.recovered++;
+          } else {
+            // Flag stays as abortedLastRun=true so next restart can retry
+            log.warn(
+              `resume failed for ${childSessionKey}; abortedLastRun flag preserved for retry on next restart`,
+            );
+            result.failed++;
+            result.failedRuns.push({
+              runId,
+              childSessionKey,
+              error: resumeResult.error,
+            });
+          }
+        } finally {
+          inFlightOrphanResumes.delete(childSessionKey);
         }
       } catch (err) {
         const error = formatErrorMessage(err);
