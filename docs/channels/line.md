@@ -159,6 +159,7 @@ LINE IDs are case-sensitive. Valid IDs look like:
 - Streaming responses are buffered; LINE receives full chunks with a loading
   animation while the agent works.
 - Media downloads are capped by `channels.line.mediaMaxMb` (default 10).
+- `channels.line.responsePrefix` — optional string prepended to every outbound reply.
 - Inbound media is saved under `~/.openclaw/media/inbound/` before it is passed
   to the agent, matching the shared media store used by other channel plugins.
 
@@ -212,6 +213,33 @@ LINE supports ACP (Agent Communication Protocol) conversation bindings:
 - Configured ACP bindings and active conversation-bound ACP sessions work on LINE like other conversation channels.
 
 See [ACP agents](/tools/acp-agents) for details.
+
+## Thread bindings
+
+Control how LINE conversations bind to agent sessions over time:
+
+```json5
+{
+  channels: {
+    line: {
+      threadBindings: {
+        enabled: true,
+        idleHours: 24,
+        maxAgeHours: 168, // 7 days
+        spawnSessions: true,
+        defaultSpawnContext: "fork",
+      },
+    },
+  },
+}
+```
+
+- `enabled` — when `true`, thread bindings are active for LINE conversations.
+- `idleHours` — hours of inactivity before the binding is considered idle.
+- `maxAgeHours` — maximum binding lifetime. After this, a new session is spawned.
+- `spawnSessions` — when `true`, a new session is spawned on first message.
+- `defaultSpawnContext`: `"fork"` (default) or `"isolated"` — session context mode for spawned sessions.
+- Deprecated `spawnSubagentSessions`/`spawnAcpSessions` keys are migrated by `openclaw doctor --fix`.
 
 ## Outbound media
 
