@@ -315,6 +315,46 @@ describe("createChannelProgressDraftCompositor", () => {
     expect(update).toHaveBeenLastCalledWith("Shelling\n\n🛠️ Exec\n🛠️ Wc", expect.anything());
   });
 
+  it("deletes a narration-only draft when narration stops with no fallback lines", async () => {
+    const update = vi.fn();
+    const deleteCurrent = vi.fn();
+    const progress = createChannelProgressDraftCompositor({
+      entry: { streaming: { mode: "progress", progress: { label: "Shelling" } } },
+      mode: "progress",
+      active: true,
+      seed: "test",
+      update,
+      deleteCurrent,
+    });
+
+    await progress.pushNarrationProgress("Looking at the repository.");
+    expect(update).toHaveBeenLastCalledWith(
+      "Shelling\n\nLooking at the repository.",
+      expect.anything(),
+    );
+
+    await progress.pushNarrationProgress("");
+
+    expect(deleteCurrent).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to a label-only draft when deletion is unavailable", async () => {
+    const update = vi.fn();
+    const progress = createChannelProgressDraftCompositor({
+      entry: { streaming: { mode: "progress", progress: { label: "Shelling" } } },
+      mode: "progress",
+      active: true,
+      seed: "test",
+      update,
+    });
+
+    await progress.pushNarrationProgress("Looking at the repository.");
+    await progress.pushNarrationProgress("");
+
+    expect(update).toHaveBeenLastCalledWith("Shelling", { lines: [] });
+  });
+
   it("ignores narration once the final reply started and resets it per turn", async () => {
     const update = vi.fn();
     const progress = createChannelProgressDraftCompositor({
