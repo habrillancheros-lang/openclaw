@@ -19,6 +19,8 @@ private enum WebChatSwiftUILayout {
 }
 
 struct MacGatewayChatTransport: OpenClawChatTransport {
+    private static let agentRunTimeoutMs = 300_000
+
     /// Shared across transport value copies so the live view model and its
     /// snapshot observer cannot diverge on the owner of the bare global alias.
     private final class RoutingIdentity: @unchecked Sendable {
@@ -206,7 +208,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
-            agentRunTimeoutMs: 300_000)
+            agentRunTimeoutMs: Self.agentRunTimeoutMs)
     }
 
     func sendMessage(
@@ -241,6 +243,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
+            agentRunTimeoutMs: Self.agentRunTimeoutMs,
             ifCurrentRoute: route,
             distinguishPreDispatchRouteChange: true)
     }
@@ -273,6 +276,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
                     thinking: thinking,
                     idempotencyKey: idempotencyKey,
                     attachments: attachments,
+                    agentRunTimeoutMs: Self.agentRunTimeoutMs,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
@@ -398,7 +402,7 @@ struct MacGatewayChatTransport: OpenClawChatTransport {
                 webChatSwiftLogger.warning(
                     "agent.wait status \(status, privacy: .public) runId=\(runId, privacy: .public)")
             }
-            return completion.completed
+            return completion.shouldReconcile
         } catch {
             webChatSwiftLogger.warning("agent.wait failed \(error.localizedDescription, privacy: .public)")
             return false

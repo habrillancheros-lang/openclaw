@@ -239,6 +239,28 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
         #expect(identity.contract == "global|primary|work")
     }
 
+    @Test func `agent wait reconciles terminal failures but not active wait deadlines`() throws {
+        let error = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(#"{"runId":"run-error","status":"error","error":"provider failed"}"#.utf8))
+        let terminalTimeout = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(#"{"runId":"run-timeout","status":"timeout","endedAt":123}"#.utf8))
+        let activeTimeout = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(#"{"runId":"run-active","status":"timeout"}"#.utf8))
+        let pendingError = try JSONDecoder().decode(
+            GatewayConnection.AgentWaitCompletion.self,
+            from: Data(
+                #"{"runId":"run-pending","status":"timeout","pendingError":true,"timeoutPhase":"provider"}"#
+                    .utf8))
+
+        #expect(error.shouldReconcile)
+        #expect(terminalTimeout.shouldReconcile)
+        #expect(!activeTimeout.shouldReconcile)
+        #expect(!pendingError.shouldReconcile)
+    }
+
     @Test func `agent wait sends run id and timeout`() async throws {
         let recorder = WebSocketMessageRecorder()
         let session = GatewayTestWebSocketSession(taskFactory: {
@@ -387,7 +409,7 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
         #expect(transport.pendingRunTimeoutMs == 300_000)
     }
 
-    @Test func `mac chat transport opts into first-run sized agent timeout`() async throws {
+    @Test func `mac chat transport keeps first-run budget for direct and targeted sends`() async throws {
         let recorder = WebSocketMessageRecorder()
         let session = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
@@ -413,26 +435,27 @@ private func makeTestGatewayConnection() -> (GatewayConnection, FakeWebSocketSes
             thinking: "off",
             idempotencyKey: "chat-1",
             attachments: [])
+        _ = try await transport.sendMessage(
+            sessionKey: "main",
+            agentID: "agent-a",
+            expectedSessionRoutingContract: "per-sender|main|agent-a",
+            message: "targeted hello",
+            thinking: "off",
+            idempotencyKey: "chat-2",
+            attachments: [])
         await connection.shutdown()
 
-        guard let chatMessage = recorder.snapshot().reversed().first(where: { message in
+        let chatParams = recorder.snapshot().compactMap { message -> [String: Any]? in
             guard let data = Self.messageData(message),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return false }
-            return json["method"] as? String == "chat.send"
-        }) else {
-            Issue.record("expected chat.send websocket payload")
-            return
+            else { return nil }
+            guard json["method"] as? String == "chat.send" else { return nil }
+            return json["params"] as? [String: Any]
         }
 
-        guard let payloadData = Self.messageData(chatMessage) else {
-            Issue.record("unexpected chat.send websocket message type")
-            return
-        }
-
-        let json = try JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
-        let params = json?["params"] as? [String: Any]
-        #expect(params?["timeoutMs"] as? Int == 300_000)
+        #expect(chatParams.count == 2)
+        #expect(chatParams.map { $0["timeoutMs"] as? Int } == [300_000, 300_000])
+        #expect(chatParams.last?["agentId"] as? String == "agent-a")
     }
 
     private static func messageData(_ message: URLSessionWebSocketTask.Message) -> Data? {

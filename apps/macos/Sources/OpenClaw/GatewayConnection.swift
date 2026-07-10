@@ -750,14 +750,48 @@ extension GatewayConnection {
         let runId: String?
         let status: String?
         let error: String?
+        let endedAt: Double?
+        let stopReason: String?
+        let timeoutPhase: String?
+        let providerStarted: Bool?
+        let pendingError: Bool?
+        let livenessState: String?
+        let yielded: Bool?
+        let aborted: Bool?
 
         var completed: Bool {
-            switch (self.status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            switch Self.normalized(self.status) {
             case "ok", "completed", "success", "succeeded":
                 true
             default:
                 false
             }
+        }
+
+        var shouldReconcile: Bool {
+            let status = Self.normalized(self.status)
+            if self.completed || ["error", "failed", "aborted", "cancelled", "canceled", "killed", "timed_out"]
+                .contains(status)
+            {
+                return true
+            }
+            guard status == "timeout", self.pendingError != true else { return false }
+
+            let stopReason = Self.normalized(self.stopReason)
+            let timeoutPhase = Self.normalized(self.timeoutPhase)
+            let terminalTimeoutPhase = ["preflight", "provider", "post_turn"].contains(timeoutPhase)
+            let hasTerminalMetadata = self.endedAt != nil ||
+                !Self.normalized(self.error).isEmpty ||
+                !stopReason.isEmpty ||
+                !Self.normalized(self.livenessState).isEmpty ||
+                self.yielded == true ||
+                self.aborted == true
+            let providerTimeout = self.providerStarted == true && stopReason != "restart"
+            return terminalTimeoutPhase || hasTerminalMetadata || providerTimeout
+        }
+
+        private static func normalized(_ value: String?) -> String {
+            (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
     }
 
