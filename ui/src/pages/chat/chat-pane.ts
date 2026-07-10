@@ -1192,7 +1192,7 @@ class ChatPane extends OpenClawLightDomElement {
         state.chatAttachments = next;
         state.requestUpdate?.();
       },
-      onSend: () => void state.handleSendChat(),
+      onSend: (messageOverride) => void state.handleSendChat(messageOverride),
       onCompact: () => void state.handleSendChat("/compact"),
       onOpenSessionCheckpoints: () => {
         const search = new URLSearchParams({ session: state.sessionKey });
