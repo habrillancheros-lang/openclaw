@@ -908,4 +908,75 @@ describe("resolveStreamingCardSendMode", () => {
       }),
     ).toBe("create");
   });
+
+  it("releases guarded-fetch on non-JSON card create response and preserves HTTP status (#97295)", async () => {
+    const deps = createMemoryFetch((url) => {
+      if (url.pathname.includes("/auth/")) {
+        return jsonResponse({
+          code: 0,
+          msg: "ok",
+          tenant_access_token: "token",
+          expire: 7200,
+        });
+      }
+      return new Response("<html>502 Bad Gateway</html>", {
+        status: 502,
+        headers: { "content-type": "text/html" },
+      });
+    });
+
+    await expect(
+      new FeishuStreamingSession(
+        {} as never,
+        {
+          appId: "app_non_json_card",
+          appSecret: "secret",
+        },
+        undefined,
+        deps,
+      ).start("chat_id", "open_id"),
+    ).rejects.toThrow("502");
+  });
+
+  it("retries card create on token-invalid error JSON body (#97295)", async () => {
+    let cardCreateCount = 0;
+    const deps = createMemoryFetch((url) => {
+      if (url.pathname.includes("/auth/")) {
+        return jsonResponse({
+          code: 0,
+          msg: "ok",
+          tenant_access_token: "tk_retry",
+          expire: 7200,
+        });
+      }
+      cardCreateCount += 1;
+      // First card create returns token-invalid; second succeeds
+      const jsonBody =
+        cardCreateCount === 1
+          ? { code: 99991663, msg: "Invalid access token" }
+          : { code: 0, msg: "ok", data: { card_id: "card_retried" } };
+      return jsonResponse(jsonBody);
+    });
+    const client = {
+      im: {
+        message: {
+          create: vi.fn(async () => ({ code: 0, msg: "ok", data: { message_id: "om_retried" } })),
+        },
+      },
+    } as unknown as ConstructorParameters<typeof FeishuStreamingSession>[0];
+
+    await expect(
+      new FeishuStreamingSession(
+        client,
+        {
+          appId: "app_token_invalid_card",
+          appSecret: "secret",
+        },
+        undefined,
+        deps,
+      ).start("chat_id", "open_id"),
+    ).resolves.not.toThrow();
+    // Card create was called twice (first returned token-invalid)
+    expect(cardCreateCount).toBe(2);
+  });
 });
