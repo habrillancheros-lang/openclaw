@@ -135,6 +135,13 @@ const cardRenderConfig: ClawdbotConfig = {
     },
   },
 };
+const rawRenderConfig: ClawdbotConfig = {
+  channels: {
+    feishu: {
+      renderMode: "raw",
+    },
+  },
+};
 
 afterAll(() => {
   vi.doUnmock("./media.js");
@@ -441,6 +448,99 @@ describe("feishuOutbound.sendText local-image auto-convert", () => {
     expect(sendMessageCall()?.replyToMessageId).toBe("om_thread_2");
     expect(sendMessageCall()?.replyInThread).toBe(true);
     expect(sendMessageCall()?.accountId).toBe("main");
+  });
+});
+
+describe("feishuOutbound.sendText post-md normalization", () => {
+  beforeEach(() => {
+    resetOutboundMocks();
+  });
+
+  it("keeps markdown table routing on raw text before post normalization", async () => {
+    await sendText({
+      cfg: emptyConfig,
+      to: "chat_1",
+      text: "| A | B |\n|---|---|\n| 1 | 2 |",
+      accountId: "main",
+    });
+
+    expect(sendStructuredCardFeishuMock).toHaveBeenCalled();
+    expect(sendMessageFeishuMock).not.toHaveBeenCalled();
+  });
+
+  it("normalizes single newlines when falling back to post text", async () => {
+    await sendText({
+      cfg: emptyConfig,
+      to: "chat_1",
+      text: "line one\nline two",
+      accountId: "main",
+    });
+
+    expect(sendMessageFeishuMock).toHaveBeenCalledTimes(1);
+    expect(sendMessageCall()?.text).toBe("line one\n\nline two");
+  });
+
+  it("rechunks normalized post text so no chunk exceeds the 4000-character limit", async () => {
+    const line = "x".repeat(1000);
+    const text = [line, line, line, line, line].join("\n");
+    await sendText({
+      cfg: emptyConfig,
+      to: "chat_1",
+      text,
+      accountId: "main",
+    });
+
+    expect(sendMessageFeishuMock).toHaveBeenCalled();
+    for (const call of sendMessageFeishuMock.mock.calls) {
+      expect((call[0] as { text: string }).text.length).toBeLessThanOrEqual(4000);
+    }
+  });
+
+  it("marks pre-normalized chunks so sendMessageFeishu does not normalize again", async () => {
+    await sendText({
+      cfg: emptyConfig,
+      to: "chat_1",
+      text: "line one\nline two",
+      accountId: "main",
+    });
+
+    expect(sendMessageCall()?.text).toBe("line one\n\nline two");
+    expect(sendMessageCall()?.textIsNormalized).toBe(true);
+  });
+
+  it("uses replyToId only on the first post subchunk", async () => {
+    const line = "x".repeat(1000);
+    const text = [line, line, line, line, line].join("\n");
+    await sendText({
+      cfg: emptyConfig,
+      to: "chat_1",
+      text,
+      accountId: "main",
+      replyToId: "om_reply_target",
+    });
+
+    expect(sendMessageFeishuMock).toHaveBeenCalledTimes(2);
+    expect(sendMessageFeishuMock.mock.calls[0]?.[0]).toMatchObject({
+      replyToMessageId: "om_reply_target",
+      replyInThread: false,
+    });
+    expect(sendMessageFeishuMock.mock.calls[1]?.[0]).toMatchObject({
+      replyToMessageId: undefined,
+      replyInThread: false,
+    });
+  });
+
+  it("converts markdown tables before normalizing plain post text", async () => {
+    await sendText({
+      cfg: rawRenderConfig,
+      to: "chat_1",
+      text: "| A | B |\n|---|---|\n| 1 | 2 |",
+      accountId: "main",
+    });
+
+    const sentText = sendMessageCall()?.text as string;
+    expect(sentText).toContain("```");
+    expect(sendMessageCall()?.textIsNormalized).toBe(true);
   });
 });
 

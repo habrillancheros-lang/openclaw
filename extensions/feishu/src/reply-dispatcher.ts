@@ -17,6 +17,7 @@ import { createFeishuClient } from "./client.js";
 import { resolveFeishuIdentityEmoji } from "./identity-header.js";
 import { sendMediaFeishu, shouldSuppressFeishuTextForVoiceMedia } from "./media.js";
 import type { MentionTarget } from "./mention-target.types.js";
+import { normalizeFeishuPostMarkdownNewlines } from "./post-markdown.js";
 import {
   createReplyPrefixContext,
   type ClawdbotConfig,
@@ -495,15 +496,22 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     infoKind?: string;
     sendChunk: (params: { chunk: string; isFirst: boolean }) => Promise<void>;
   }) => {
-    const chunkSource = paramsLocal.useCard
+    // Convert tables before newline normalization so the table output is also
+    // normalized, and so chunking is measured against the exact post text Feishu
+    // will receive. This matches the ordering in sendOutboundText and avoids
+    // double-processing inside sendMessageFeishu when textIsNormalized is true.
+    const tableConvertedText = paramsLocal.useCard
       ? paramsLocal.text
       : core.channel.text.convertMarkdownTables(paramsLocal.text, tableMode);
+    const normalizedText = paramsLocal.useCard
+      ? tableConvertedText
+      : normalizeFeishuPostMarkdownNewlines(tableConvertedText);
     const chunkText = paramsLocal.useCard
       ? core.channel.text.chunkMarkdownTextWithMode
       : core.channel.text.chunkTextWithMode;
     const chunks = resolveTextChunksWithFallback(
-      chunkSource,
-      chunkText(chunkSource, textChunkLimit, chunkMode),
+      normalizedText,
+      chunkText(normalizedText, textChunkLimit, chunkMode),
     );
     for (const [index, chunk] of chunks.entries()) {
       await paramsLocal.sendChunk({
@@ -540,15 +548,16 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             text: options.fallbackText,
             useCard: false,
             infoKind: "final",
-            sendChunk: async ({ chunk }) => {
+            sendChunk: async ({ chunk, isFirst }) => {
               await sendMessageFeishu({
                 cfg,
                 to: sendTarget,
                 text: chunk,
-                replyToMessageId: sendReplyToMessageId,
-                replyInThread: effectiveReplyInThread,
+                replyToMessageId: isFirst ? sendReplyToMessageId : undefined,
+                replyInThread: isFirst ? effectiveReplyInThread : false,
                 allowTopLevelReplyFallback,
                 accountId,
+                textIsNormalized: true,
               });
             },
           });
@@ -567,15 +576,16 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
                 text: fallbackText,
                 useCard: false,
                 infoKind: "final",
-                sendChunk: async ({ chunk }) => {
+                sendChunk: async ({ chunk, isFirst }) => {
                   await sendMessageFeishu({
                     cfg,
                     to: sendTarget,
                     text: chunk,
-                    replyToMessageId: sendReplyToMessageId,
-                    replyInThread: effectiveReplyInThread,
+                    replyToMessageId: isFirst ? sendReplyToMessageId : undefined,
+                    replyInThread: isFirst ? effectiveReplyInThread : false,
                     allowTopLevelReplyFallback,
                     accountId,
+                    textIsNormalized: true,
                   });
                 },
               });
@@ -734,10 +744,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
                       cfg,
                       to: sendTarget,
                       text: chunk,
-                      replyToMessageId: sendReplyToMessageId,
-                      replyInThread: effectiveReplyInThread,
+                      replyToMessageId: isFirst ? sendReplyToMessageId : undefined,
+                      replyInThread: isFirst ? effectiveReplyInThread : false,
                       allowTopLevelReplyFallback,
                       accountId,
+                      textIsNormalized: true,
                       ...(isFirstBlock && isFirst && mentionTargets?.length
                         ? { mentions: mentionTargets }
                         : {}),
@@ -818,10 +829,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
                   cfg,
                   to: sendTarget,
                   text: chunk,
-                  replyToMessageId: sendReplyToMessageId,
-                  replyInThread: effectiveReplyInThread,
+                  replyToMessageId: isFirst ? sendReplyToMessageId : undefined,
+                  replyInThread: isFirst ? effectiveReplyInThread : false,
                   allowTopLevelReplyFallback,
                   accountId,
+                  textIsNormalized: true,
                   ...(info?.kind === "final" && isFirst && mentionTargets?.length
                     ? { mentions: mentionTargets }
                     : {}),

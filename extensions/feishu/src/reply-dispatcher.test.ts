@@ -456,6 +456,72 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     });
   });
 
+  it("normalizes single newlines before chunking plain text replies", async () => {
+    useNonStreamingAutoAccount();
+    const { options } = createDispatcherHarness({
+      chatId: "oc_p2p_chat",
+      sendTarget: "user:ou_sender",
+    });
+
+    await options.deliver({ text: "line one\nline two" }, { kind: "final" });
+
+    expectMockArgFields(sendMessageFeishuMock, "message send params", {
+      to: "user:ou_sender",
+      text: "line one\n\nline two",
+      textIsNormalized: true,
+    });
+  });
+
+  it("uses replyToMessageId only on the first plain-text subchunk", async () => {
+    const runtime = getFeishuRuntimeMock();
+    runtime.channel.text.resolveTextChunkLimit.mockReturnValue(10);
+    runtime.channel.text.chunkTextWithMode.mockReturnValue(["0123456789", "abcdefghij"]);
+    useNonStreamingAutoAccount();
+
+    const { options } = createDispatcherHarness({
+      chatId: "oc_p2p_chat",
+      sendTarget: "user:ou_sender",
+      replyToMessageId: "om_reply_target",
+    });
+    await options.deliver({ text: "0123456789abcdefghij" }, { kind: "final" });
+
+    expect(sendMessageFeishuMock).toHaveBeenCalledTimes(2);
+    expectMockArgFields(sendMessageFeishuMock, "first message send params", {
+      replyToMessageId: "om_reply_target",
+    });
+    expectMockArgFields(
+      sendMessageFeishuMock,
+      "second message send params",
+      {
+        replyToMessageId: undefined,
+        replyInThread: false,
+      },
+      1,
+    );
+  });
+
+  it("converts markdown tables before normalizing newlines for plain text", async () => {
+    const runtime = getFeishuRuntimeMock();
+    runtime.channel.text.convertMarkdownTables.mockImplementation(
+      (text: string) => `${text}\nconverted`,
+    );
+    useNonStreamingAutoAccount();
+
+    const { options } = createDispatcherHarness({
+      chatId: "oc_p2p_chat",
+      sendTarget: "user:ou_sender",
+    });
+    await options.deliver({ text: "line one" }, { kind: "final" });
+
+    expect(runtime.channel.text.convertMarkdownTables).toHaveBeenCalledWith("line one", "preserve");
+    expectMockArgFields(sendMessageFeishuMock, "message send params", {
+      // The appended single newline from table conversion is normalized to a
+      // paragraph break, proving normalization ran after table conversion.
+      text: "line one\n\nconverted",
+      textIsNormalized: true,
+    });
+  });
+
   it("streams auto mode plain final text when streaming is enabled", async () => {
     const { options } = createDispatcherHarness();
     await options.deliver({ text: "plain text" }, { kind: "final" });

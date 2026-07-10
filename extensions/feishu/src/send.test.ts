@@ -105,6 +105,64 @@ describe("buildFeishuPostMessagePayload", () => {
       },
     });
   });
+
+  it("upgrades single newlines outside code blocks to paragraph breaks", () => {
+    const payload = buildFeishuPostMessagePayload({
+      messageText: "line one\nline two\n\nline three",
+    });
+
+    expect(JSON.parse(payload.content)).toEqual({
+      zh_cn: {
+        content: [
+          [
+            {
+              tag: "md",
+              text: "line one\n\nline two\n\nline three",
+            },
+          ],
+        ],
+      },
+    });
+  });
+
+  it("preserves caller-normalized text when textIsNormalized is true", () => {
+    const payload = buildFeishuPostMessagePayload({
+      messageText: "line one\nline two",
+      textIsNormalized: true,
+    });
+
+    expect(JSON.parse(payload.content)).toEqual({
+      zh_cn: {
+        content: [
+          [
+            {
+              tag: "md",
+              text: "line one\nline two",
+            },
+          ],
+        ],
+      },
+    });
+  });
+
+  it("preserves fenced code block newlines when upgrading paragraph breaks", () => {
+    const payload = buildFeishuPostMessagePayload({
+      messageText: "intro\n```\ncode line one\ncode line two\n```\noutro",
+    });
+
+    expect(JSON.parse(payload.content)).toEqual({
+      zh_cn: {
+        content: [
+          [
+            {
+              tag: "md",
+              text: "intro\n\n```\ncode line one\ncode line two\n```\n\noutro",
+            },
+          ],
+        ],
+      },
+    });
+  });
 });
 
 describe("getMessageFeishu", () => {
@@ -291,6 +349,37 @@ describe("getMessageFeishu", () => {
         ],
       },
     });
+  });
+
+  it("chunks direct send when newline expansion exceeds the post limit", async () => {
+    const create = vi.fn().mockResolvedValue({ code: 0, data: { message_id: "om_chunk_1" } });
+    mockCreateFeishuClient.mockReturnValue({
+      im: {
+        message: {
+          create,
+          reply: vi.fn(),
+          get: mockClientGet,
+          list: mockClientList,
+          patch: mockClientPatch,
+        },
+      },
+    });
+
+    const text = Array.from({ length: 2500 }, () => "x").join("\n");
+
+    const result = await sendMessageFeishu({
+      cfg: {} as ClawdbotConfig,
+      to: "oc_send",
+      text,
+    });
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(result.messageId).toBe("om_chunk_1");
+    for (const call of create.mock.calls) {
+      const payload = (call[0] as { data: { content: string } }).data.content;
+      const textElement = JSON.parse(payload).zh_cn.content[0][0].text as string;
+      expect(textElement.length).toBeLessThanOrEqual(4000);
+    }
   });
 
   it("extracts text content from interactive card elements", async () => {
@@ -730,6 +819,18 @@ describe("editMessageFeishu", () => {
       },
     });
     expect(result).toEqual({ messageId: "om_card", contentType: "interactive" });
+  });
+
+  it("rejects text edits when expanded content exceeds the post limit", async () => {
+    const text = Array.from({ length: 2500 }, () => "x").join("\n");
+
+    await expect(
+      editMessageFeishu({
+        cfg: {} as ClawdbotConfig,
+        messageId: "om_edit",
+        text,
+      }),
+    ).rejects.toThrow("expanded text exceeds 4000 characters");
   });
 });
 

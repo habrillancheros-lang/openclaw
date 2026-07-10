@@ -12,6 +12,7 @@ import {
   renderMessagePresentationFallbackText,
   resolveInteractiveTextFallback,
 } from "openclaw/plugin-sdk/interactive-runtime";
+import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import {
   resolvePayloadMediaUrls,
   sendPayloadMediaSequenceAndFinalize,
@@ -23,6 +24,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { convertMarkdownTables } from "openclaw/plugin-sdk/text-chunking";
 import { resolveFeishuAccount } from "./accounts.js";
 import { createFeishuClient } from "./client.js";
 import { cleanupAmbientCommentTypingReaction } from "./comment-reaction.js";
@@ -40,6 +42,7 @@ import {
   sanitizeNativeFeishuCard,
 } from "./native-card.js";
 import { chunkTextForOutbound, type ChannelOutboundAdapter } from "./outbound-runtime-api.js";
+import { normalizeFeishuPostMarkdownNewlines } from "./post-markdown.js";
 import { buildFeishuPresentationCardElements } from "./presentation-card.js";
 import {
   sendCardFeishu,
@@ -49,6 +52,7 @@ import {
 } from "./send.js";
 
 const RENDERED_FEISHU_CARD = Symbol("openclaw.renderedFeishuCard");
+const FEISHU_TEXT_CHUNK_LIMIT = 4000;
 
 function normalizePossibleLocalImagePath(text: string | undefined): string | null {
   const raw = text?.trim();
@@ -341,14 +345,36 @@ async function sendOutboundText(params: {
     });
   }
 
-  return sendMessageFeishu({ cfg, to, text, accountId, replyToMessageId, replyInThread });
+  // Post-md newline expansion and markdown-table conversion happen only after
+  // card/table routing has run on the original text. Rechunk the normalized text
+  // so no chunk exceeds Feishu's 4000-character post limit.
+  const tableMode = resolveMarkdownTableMode({ cfg, channel: "feishu" });
+  const tableConvertedText = convertMarkdownTables(text, tableMode);
+  const normalizedText = normalizeFeishuPostMarkdownNewlines(tableConvertedText);
+  const chunks = chunkTextForOutbound(normalizedText, FEISHU_TEXT_CHUNK_LIMIT);
+  let lastResult: Awaited<ReturnType<typeof sendMessageFeishu>> | undefined;
+  for (const [index, chunk] of chunks.entries()) {
+    const isFirstChunk = index === 0;
+    // Only the first subchunk should carry the reply target; later subchunks are
+    // continuations of the same message and must not create additional replies.
+    lastResult = await sendMessageFeishu({
+      cfg,
+      to,
+      text: chunk,
+      accountId,
+      replyToMessageId: isFirstChunk ? replyToMessageId : undefined,
+      replyInThread: isFirstChunk ? replyInThread : false,
+      textIsNormalized: true,
+    });
+  }
+  return lastResult!;
 }
 
 export const feishuOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
   chunker: chunkTextForOutbound,
   chunkerMode: "markdown",
-  textChunkLimit: 4000,
+  textChunkLimit: FEISHU_TEXT_CHUNK_LIMIT,
   presentationCapabilities: {
     supported: true,
     buttons: true,
