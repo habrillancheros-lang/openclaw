@@ -51,6 +51,10 @@ function isSlackProgressChromePayload(payload: ReplyPayload): boolean {
   );
 }
 
+function resolveSlackProgressChromeReaction(payload: ReplyPayload): string | undefined {
+  return isFastModeAutoProgressPayload(payload) ? "dash" : undefined;
+}
+
 function resolveSlackMediaHookSpokenText(payload: ReplyPayload): string | undefined {
   const spokenText = getReplyPayloadTtsSupplement(payload)?.spokenText ?? payload.spokenText;
   return spokenText?.trim() || undefined;
@@ -107,6 +111,7 @@ export async function deliverReplies(params: {
     mediaUrl?: string | undefined;
     blocks?: (Block | KnownBlock)[] | undefined;
     progressChrome?: true | undefined;
+    progressChromeReaction?: string | undefined;
   }): Promise<SlackSendResult> => {
     return await sendMessageSlack(params.target, input.text, {
       cfg: params.cfg,
@@ -116,6 +121,9 @@ export async function deliverReplies(params: {
       mediaUrl: input.mediaUrl,
       blocks: input.blocks,
       ...(input.progressChrome ? { progressChrome: true } : {}),
+      ...(input.progressChromeReaction
+        ? { progressChromeReaction: input.progressChromeReaction }
+        : {}),
       ...(params.eventScope
         ? {
             client: params.eventScope.client,
@@ -187,12 +195,16 @@ export async function deliverReplies(params: {
         continue;
       }
       let result: SlackSendResult;
+      const progressChrome = isSlackProgressChromePayload(payload);
       try {
         result = await sendReply({
           text: trimmed,
           threadTs,
           ...(slackBlocks?.length ? { blocks: slackBlocks } : {}),
-          ...(isSlackProgressChromePayload(payload) ? { progressChrome: true } : {}),
+          ...(progressChrome ? { progressChrome: true } : {}),
+          ...(progressChrome
+            ? { progressChromeReaction: resolveSlackProgressChromeReaction(payload) }
+            : {}),
         });
       } catch (error) {
         emitFailed(trimmed, error);
@@ -212,6 +224,7 @@ export async function deliverReplies(params: {
     const hookContent = reply.hasMedia ? mediaHookContent : reply.trimmedText;
     let lastResult: SlackSendResult | undefined;
     let delivered: Awaited<ReturnType<typeof deliverTextOrMediaReply>>;
+    const progressChrome = isSlackProgressChromePayload(payload);
     try {
       delivered = await deliverTextOrMediaReply({
         payload,
@@ -229,7 +242,10 @@ export async function deliverReplies(params: {
           lastResult = await sendReply({
             text: trimmed,
             threadTs,
-            ...(isSlackProgressChromePayload(payload) ? { progressChrome: true } : {}),
+            ...(progressChrome ? { progressChrome: true } : {}),
+            ...(progressChrome
+              ? { progressChromeReaction: resolveSlackProgressChromeReaction(payload) }
+              : {}),
           });
         },
         sendMedia: async ({ mediaUrl, caption }) => {

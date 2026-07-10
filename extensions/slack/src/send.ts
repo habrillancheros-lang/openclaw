@@ -141,6 +141,8 @@ type SlackSendOpts = {
   onDeliveryResult?: (result: SlackSendResult) => Promise<void> | void;
   /** Internal typed signal: this payload is tool/progress chrome, not arbitrary user-facing text. */
   progressChrome?: true;
+  /** Internal typed reaction for progress chrome whose rendered text is not classifier-owned. */
+  progressChromeReaction?: string;
 };
 
 type SlackWebApiErrorData = {
@@ -1167,9 +1169,12 @@ async function sendMessageSlackQueuedInner(params: {
     return result;
   };
   if (!blocks && !opts.mediaUrl) {
-    const progressReaction = detectSlackProgressChromeReaction(trimmedMessage, {
-      progressChrome: opts.progressChrome === true,
-    });
+    const progressReaction =
+      opts.progressChrome === true && opts.progressChromeReaction
+        ? opts.progressChromeReaction
+        : detectSlackProgressChromeReaction(trimmedMessage, {
+            progressChrome: opts.progressChrome === true,
+          });
     if (progressReaction) {
       if (opts.threadTs) {
         try {

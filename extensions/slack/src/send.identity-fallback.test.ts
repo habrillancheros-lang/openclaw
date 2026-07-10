@@ -251,6 +251,30 @@ describe("sendMessageSlack customize-scope fallback", () => {
     expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
   });
 
+  it("converts typed fast-mode auto progress to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", "💨Fast: auto-on", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      progressChromeReaction: "dash",
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "dash",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
   it("converts read progress chrome text to a thread reaction", async () => {
     const client = createSlackSendTestClient();
 

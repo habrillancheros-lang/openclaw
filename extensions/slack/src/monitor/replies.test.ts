@@ -757,6 +757,34 @@ describe("deliverReplies message_sent hook", () => {
     expect(triggerInternalHook).not.toHaveBeenCalled();
   });
 
+  it("maps canonical fast-mode auto progress payloads to a typed Slack reaction", async () => {
+    messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
+    sendMock.mockResolvedValue({ messageId: "suppressed", channelId: "C123", suppressed: true });
+
+    const result = await deliverReplies(
+      baseParams({
+        replyThreadTs: "171234.000",
+        replies: [
+          {
+            text: "💨Fast: auto-off(6s>=5s)",
+            channelData: { openclawProgressKind: "fast-mode-auto" },
+          },
+        ],
+      }),
+    );
+
+    expect(sendMock).toHaveBeenCalledOnce();
+    const options = requireSendCall()[2];
+    expect(options).toMatchObject({
+      progressChrome: true,
+      progressChromeReaction: "dash",
+      threadTs: "171234.000",
+    });
+    expect(result).toBeUndefined();
+    expect(messageHookRunner.runMessageSent).not.toHaveBeenCalled();
+    expect(triggerInternalHook).not.toHaveBeenCalled();
+  });
+
   it("preserves final reply delivery after a suppressed progress reply", async () => {
     messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
     sendMock
