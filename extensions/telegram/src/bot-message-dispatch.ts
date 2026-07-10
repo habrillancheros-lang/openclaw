@@ -54,7 +54,10 @@ import {
   appendAssistantMirrorMessageByIdentity,
   readLatestAssistantTextByIdentity,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { stripInlineDirectiveTagsForDelivery } from "openclaw/plugin-sdk/text-chunking";
+import {
+  stripInlineDirectiveTagsForDelivery,
+  stripMarkdown,
+} from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveTelegramConfigReasoningDefault } from "./agent-config.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
@@ -1589,7 +1592,7 @@ export const dispatchTelegramMessage = async ({
   const resolveCurrentTurnTranscriptFinalText = async (): Promise<string | undefined> =>
     (await resolveCurrentTurnTranscriptFinal())?.text;
   const normalizePromptContextTimestampText = (text: string): string =>
-    stripInlineDirectiveTagsForDelivery(text).text.trim();
+    stripMarkdown(stripInlineDirectiveTagsForDelivery(text).text).trim();
   const resolvePromptContextTimestampMs = async (text: string): Promise<number | undefined> => {
     const final = await resolveCurrentTurnTranscriptFinal();
     if (

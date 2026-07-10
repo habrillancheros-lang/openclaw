@@ -53,6 +53,44 @@ A blockquote with code
 Some deleted content.`);
   });
 
+  it("preserves literal triple backticks that are not fenced code blocks", () => {
+    // Inline triple backticks in the middle of a line should NOT be treated
+    // as fenced code block markers — only ``` at the start of a line (with
+    // optional leading whitespace) followed by a newline is a real fence.
+    // The inner `` `literal` `` is still stripped by the inline-code pattern
+    // (that is correct stripMarkdown behavior); what matters is that the
+    // entire span is NOT consumed by the fence regex.
+    expect(stripMarkdown("Use the string ```literal``` in your code.")).toBe(
+      "Use the string ``literal`` in your code.",
+    );
+    expect(stripMarkdown("The ```prefix and suffix are preserved.```")).toBe(
+      "The ``prefix and suffix are preserved.``",
+    );
+    // A real fenced block at line start is still handled correctly.
+    expect(
+      stripMarkdown(
+        "A ```inline``` block, then a real fenced block:\n\n```js\nreal code;\n```",
+      ),
+    ).toBe(
+      "A ``inline`` block, then a real fenced block:\n\nreal code;",
+    );
+  });
+
+  it("preserves literal tilde triples that are not fenced code blocks", () => {
+    // Inline ~~~ is not at line start so the fence regex does not match it.
+    // The inner ~~in the middle~~ is still stripped by the strikethrough
+    // pattern (that is correct stripMarkdown behavior).
+    expect(
+      stripMarkdown("Tilde triple ~~~in the middle~~~ of text."),
+    ).toBe("Tilde triple ~in the middle~ of text.");
+    // A real tilde fence at line start is still handled correctly.
+    expect(
+      stripMarkdown(
+        "A ~~~inline~~~ tilde, then a real fenced block:\n\n~~~bash\necho hi;\n~~~",
+      ),
+    ).toBe("A ~inline~ tilde, then a real fenced block:\n\necho hi;");
+  });
+
   it("handles markdown-heavy system design explanation", () => {
     const input = `### B-tree vs LSM-tree
 
