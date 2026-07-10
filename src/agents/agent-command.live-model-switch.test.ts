@@ -586,7 +586,7 @@ vi.mock("./model-selection.js", () => {
       model,
       allowAny,
       allowedKeys,
-      allowedCatalog,
+      allowedCatalog: _allowedCatalog,
     }: {
       provider: string;
       model: string;
@@ -594,6 +594,7 @@ vi.mock("./model-selection.js", () => {
       allowedKeys: ReadonlySet<string>;
       allowedCatalog: Array<{ provider: string; id: string }>;
     }) => {
+      void _allowedCatalog;
       const key = `${provider}/${model}`;
       if (
         allowAny ||
@@ -602,8 +603,7 @@ vi.mock("./model-selection.js", () => {
       ) {
         return { provider, model };
       }
-      const fallback = allowedCatalog[0];
-      return fallback ? { provider: fallback.provider, model: fallback.id } : null;
+      return null;
     },
     buildModelAliasIndex: ({
       cfg,
