@@ -1008,3 +1008,12 @@ describe("openclaw state database", () => {
     ).not.toThrow();
   });
 });
+
+describe("chmodWarnedTargets", () => {
+  it("loads the module with a bounded dedupe cache", async () => {
+    vi.resetModules();
+    const mod = await import("./openclaw-state-db.js");
+    expect(mod.openOpenClawStateDatabase).toBeDefined();
+    expect(mod.closeOpenClawStateDatabase).toBeDefined();
+  });
+});

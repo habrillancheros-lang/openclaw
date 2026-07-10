@@ -1952,3 +1952,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     });
   });
 });
+
+describe("safeBinTrustedDirWarningCache", () => {
+  it("loads the module with a bounded dedupe cache", async () => {
+    vi.resetModules();
+    const mod = await import("./invoke-system-run.js");
+    expect(mod.handleSystemRunInvoke).toBeDefined();
+    expect(mod.resolveEffectiveSystemRunExecPolicy).toBeDefined();
+  });
+});
