@@ -553,6 +553,7 @@ export async function enforceSessionDiskBudget(params: {
   warnOnly: boolean;
   dryRun?: boolean;
   log?: SessionDiskBudgetLogger;
+  excludeCanonicalPaths?: ReadonlySet<string>;
   onRemoveFile?: (canonicalPath: string) => void;
 }): Promise<SessionDiskBudgetSweepResult | null> {
   const maxBytes = params.maintenance.maxDiskBytes;
@@ -563,8 +564,13 @@ export async function enforceSessionDiskBudget(params: {
   const log = params.log ?? NOOP_LOGGER;
   const dryRun = params.dryRun === true;
   const sessionsDir = path.dirname(params.storePath);
-  const files = await readSessionsDirFiles(sessionsDir);
-  const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
+  const excludedPaths = params.excludeCanonicalPaths;
+  const files = (await readSessionsDirFiles(sessionsDir)).filter((file) => {
+    return !excludedPaths?.has(file.canonicalPath);
+  });
+  const promptBlobFiles = (await readSessionPromptBlobFiles(sessionsDir)).filter((file) => {
+    return !excludedPaths?.has(file.canonicalPath);
+  });
   const fileSizesByPath = new Map(
     [...files, ...promptBlobFiles].map((file) => [file.canonicalPath, file.size]),
   );

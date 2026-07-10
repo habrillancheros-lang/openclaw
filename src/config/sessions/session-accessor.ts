@@ -678,6 +678,20 @@ export type {
   SessionEntryLifecycleUpsert,
 };
 
+export type SessionArchivedTranscriptFileCleanupParams = {
+  directories: string[];
+  rules: SessionArchivedTranscriptCleanupRule[];
+  nowMs?: number;
+  dryRun?: boolean;
+  excludeCanonicalPaths?: ReadonlySet<string>;
+  onRemoveFile?: (canonicalPath: string) => void;
+};
+
+export type SessionArchivedTranscriptFileCleanupResult = {
+  removed: number;
+  scanned: number;
+};
+
 export type ResetSessionEntryLifecycleParams = {
   /** Runs after the persisted entry rotates and before transcript artifacts move. */
   afterEntryMutation?: (mutation: ResetSessionEntryLifecycleMutation) => Promise<void> | void;
@@ -2093,6 +2107,14 @@ export async function cleanupSessionLifecycleArtifacts(
   params: SessionLifecycleArtifactCleanupParams,
 ): Promise<SessionLifecycleArtifactCleanupResult> {
   return await cleanupFileSessionLifecycleArtifacts(params);
+}
+
+/** Cleans archived transcript files through the session storage boundary. */
+export async function cleanupSessionArchivedTranscriptFiles(
+  params: SessionArchivedTranscriptFileCleanupParams,
+): Promise<SessionArchivedTranscriptFileCleanupResult> {
+  const { cleanupArchivedSessionTranscripts } = await loadSessionArchiveRuntime();
+  return await cleanupArchivedSessionTranscripts(params);
 }
 
 /** Resets one persisted session entry and transitions its transcript state. */

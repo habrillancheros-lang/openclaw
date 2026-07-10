@@ -22,11 +22,17 @@ import {
 } from "./paths.js";
 import {
   applySessionEntryLifecycleMutation,
+  cleanupSessionArchivedTranscriptFiles,
   purgeDeletedAgentSessionEntries,
   type SessionEntryLifecycleRemoval,
   type SessionEntryLifecycleUpsert,
 } from "./session-accessor.js";
 import { cloneSessionStoreRecord } from "./store-cache.js";
+import {
+  EMPTY_SESSION_ARCHIVE_CLEANUP_REPORT,
+  resolveSessionArchiveCleanupRules,
+  type SessionArchiveCleanupReport,
+} from "./store-maintenance-operations.js";
 import { collectSessionMaintenancePreserveKeys } from "./store-maintenance-preserve.js";
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import {
@@ -76,6 +82,7 @@ export type SessionCleanupSummary = {
   modelRunPruned: number;
   pruned: number;
   capped: number;
+  archiveCleanup: SessionArchiveCleanupReport;
   unreferencedArtifacts: SessionUnreferencedArtifactSweepResult;
   diskBudget: Awaited<ReturnType<typeof enforceSessionDiskBudget>>;
   wouldMutate: boolean;
@@ -109,6 +116,26 @@ export type SessionsCleanupRunResult = {
 };
 
 const EMPTY_TRANSCRIPT_MAX_BYTES = 4096;
+
+async function cleanupArchivedTranscriptsForSummary(params: {
+  storePath: string;
+  maintenance: ResolvedSessionMaintenanceConfig;
+  dryRun: boolean;
+  excludeCanonicalPaths?: ReadonlySet<string>;
+  onRemoveFile?: (canonicalPath: string) => void;
+}): Promise<SessionArchiveCleanupReport> {
+  const result = await cleanupSessionArchivedTranscriptFiles({
+    directories: [path.dirname(path.resolve(params.storePath))],
+    rules: resolveSessionArchiveCleanupRules(params.maintenance),
+    dryRun: params.dryRun,
+    excludeCanonicalPaths: params.excludeCanonicalPaths,
+    onRemoveFile: params.onRemoveFile,
+  });
+  return {
+    scannedFiles: result.scanned,
+    removedFiles: result.removed,
+  };
+}
 
 function isTranscriptMessageRole(role: unknown): boolean {
   return (
@@ -492,6 +519,15 @@ async function previewStoreCleanup(params: {
     storePath: params.target.storePath,
     keys: dmScopeRetiredKeys,
   });
+  const archiveCleanupFilePaths = new Set<string>();
+  const archiveCleanup = await cleanupArchivedTranscriptsForSummary({
+    storePath: params.target.storePath,
+    maintenance: params.maintenance,
+    dryRun: true,
+    onRemoveFile: (canonicalPath) => {
+      archiveCleanupFilePaths.add(canonicalPath);
+    },
+  });
   const beforeBudgetStore = cloneSessionStoreRecord(previewStore);
   const budgetRemovedFilePaths = new Set<string>();
   const diskBudget = await enforceSessionDiskBudget({
@@ -502,6 +538,7 @@ async function previewStoreCleanup(params: {
     maintenance: params.maintenance,
     warnOnly: false,
     dryRun: true,
+    excludeCanonicalPaths: archiveCleanupFilePaths,
     onRemoveFile: (canonicalPath) => {
       budgetRemovedFilePaths.add(canonicalPath);
     },
@@ -511,7 +548,11 @@ async function previewStoreCleanup(params: {
     storePath: params.target.storePath,
     olderThanMs: params.maintenance.pruneAfterMs,
     dryRun: true,
-    excludeCanonicalPaths: new Set([...budgetRemovedFilePaths, ...entryCleanupArtifactPaths]),
+    excludeCanonicalPaths: new Set([
+      ...archiveCleanupFilePaths,
+      ...budgetRemovedFilePaths,
+      ...entryCleanupArtifactPaths,
+    ]),
   });
   const budgetEvictedKeys = new Set<string>();
   for (const key of Object.keys(beforeBudgetStore)) {
@@ -539,6 +580,7 @@ async function previewStoreCleanup(params: {
     modelRunPruned > 0 ||
     pruned > 0 ||
     capped > 0 ||
+    archiveCleanup.removedFiles > 0 ||
     unreferencedArtifacts.removedFiles > 0 ||
     (diskBudget?.removedEntries ?? 0) > 0 ||
     (diskBudget?.removedFiles ?? 0) > 0;
@@ -556,6 +598,7 @@ async function previewStoreCleanup(params: {
     modelRunPruned,
     pruned,
     capped,
+    archiveCleanup,
     unreferencedArtifacts,
     diskBudget,
     wouldMutate,
@@ -728,12 +771,16 @@ export async function runSessionsCleanup(params: {
                 modelRunPruned: 0,
                 pruned: 0,
                 capped: 0,
+                archiveCleanup: { ...EMPTY_SESSION_ARCHIVE_CLEANUP_REPORT },
                 unreferencedArtifacts,
                 diskBudget: null,
                 wouldMutate: false,
               }),
               dryRun: false,
               unreferencedArtifacts,
+              archiveCleanup: preview?.summary.archiveCleanup ?? {
+                ...EMPTY_SESSION_ARCHIVE_CLEANUP_REPORT,
+              },
               wouldMutate:
                 (preview?.summary.wouldMutate ?? false) || unreferencedArtifacts.removedFiles > 0,
               repaired: repairedApplied,
@@ -753,6 +800,7 @@ export async function runSessionsCleanup(params: {
               modelRunPruned: appliedReport.modelRunPruned,
               pruned: appliedReport.pruned,
               capped: appliedReport.capped,
+              archiveCleanup: appliedReport.archiveCleanup,
               unreferencedArtifacts,
               diskBudget: appliedReport.diskBudget,
               wouldMutate:
@@ -762,6 +810,7 @@ export async function runSessionsCleanup(params: {
                 appliedReport.modelRunPruned > 0 ||
                 appliedReport.pruned > 0 ||
                 appliedReport.capped > 0 ||
+                appliedReport.archiveCleanup.removedFiles > 0 ||
                 unreferencedArtifacts.removedFiles > 0 ||
                 (appliedReport.diskBudget?.removedEntries ?? 0) > 0 ||
                 (appliedReport.diskBudget?.removedFiles ?? 0) > 0,
