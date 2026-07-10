@@ -1,16 +1,11 @@
 {
-  "fallbackKeys": [
-    "workboard.allBoards",
-    "workboard.boardFilter",
-    "workboard.boardFilterNone",
-    "workboard.boardFilterNoneHelp"
-  ],
-  "generatedAt": "2026-07-08T14:16:40.627Z",
+  "fallbackKeys": [],
+  "generatedAt": "2026-07-10T03:14:33.545Z",
   "locale": "ar",
   "model": "gpt-5.5",
   "provider": "openai",
   "sourceHash": "1ab24cf913ac5f737d0f09a73a45e95a3b287e7d1ad6c8d72c301272bb8ee639",
   "totalKeys": 1673,
-  "translatedKeys": 1669,
+  "translatedKeys": 1673,
   "workflow": 1
 }
