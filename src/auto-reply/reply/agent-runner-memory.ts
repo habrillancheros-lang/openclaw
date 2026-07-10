@@ -214,6 +214,32 @@ function isPreflightCompactionSkipReason(reason?: string): boolean {
   );
 }
 
+/** Returns true when a compaction failure is a transient error (timeout,
+ * rate-limit, provider 5xx) that should degrade gracefully rather than
+ * terminating the run. Non-retryable failures (auth, guard, summary,
+ * 400/401/403, unknown) remain terminal. (#100778) */
+function isTransientCompactionError(reason?: string): boolean {
+  const classification = classifyCompactionReason(reason);
+  if (classification === "timeout" || classification === "provider_error_5xx") {
+    return true;
+  }
+  // Only rate-limit (429) among 4xx is transient; 400/401/403 mask auth or
+  // request-shape problems that should remain terminal.
+  if (classification === "provider_error_4xx") {
+    const text = normalizeOptionalString(reason)?.toLowerCase() ?? "";
+    return (
+      text.includes("429") || text.includes("rate limit") || text.includes("too many requests")
+    );
+  }
+  // Catch rate-limit references not matched by the 4xx classifier
+  // (e.g. "rate limit exceeded" without an HTTP status code).
+  const text = normalizeOptionalString(reason)?.toLowerCase() ?? "";
+  if (text.includes("rate limit") || text.includes("too many requests") || text.includes("429")) {
+    return true;
+  }
+  return false;
+}
+
 function resolveMemoryFlushModelFallbackOptions(
   run: FollowupRun["run"],
   model?: string,
@@ -998,6 +1024,16 @@ export async function runPreflightCompactionIfNeeded(params: {
         logVerbose(`preflightCompaction skipped: sessionKey=${params.sessionKey} reason=${reason}`);
         return entry ?? params.sessionEntry;
       }
+      // Transient errors (timeout, provider error) degrade gracefully;
+      // non-retryable errors (auth, guard, summary) remain terminal. (#100778)
+      if (isTransientCompactionError(reason)) {
+        await notifyTerminalCompaction("skipped");
+        logVerbose(
+          `preflightCompaction failed: sessionKey=${params.sessionKey} reason=${reason} — ` +
+            `degrading gracefully, compaction is a guardrail not a hard dependency (#100778)`,
+        );
+        return entry ?? params.sessionEntry;
+      }
       await notifyTerminalCompaction("incomplete");
       logVerbose(`preflightCompaction failed: sessionKey=${params.sessionKey} reason=${reason}`);
       throw new Error(`Preflight compaction required but failed: ${reason}`);
@@ -1008,6 +1044,14 @@ export async function runPreflightCompactionIfNeeded(params: {
       if (isPreflightCompactionSkipReason(reason)) {
         await notifyTerminalCompaction("skipped");
         logVerbose(`preflightCompaction skipped: sessionKey=${params.sessionKey} reason=${reason}`);
+        return entry ?? params.sessionEntry;
+      }
+      if (isTransientCompactionError(reason)) {
+        await notifyTerminalCompaction("skipped");
+        logVerbose(
+          `preflightCompaction incomplete: sessionKey=${params.sessionKey} reason=${reason} — ` +
+            `degrading gracefully, compaction is a guardrail not a hard dependency (#100778)`,
+        );
         return entry ?? params.sessionEntry;
       }
       await notifyTerminalCompaction("incomplete");
