@@ -207,20 +207,23 @@ describe("monitorIMessageProvider throttled drop diagnostics", () => {
             String(message).includes('reason="from me"'),
           );
 
-        for (let index = 0; index < 256; index += 1) {
-          emitFromMe(index + 1, index + 1);
-        }
-        await vi.waitFor(() => expect(diagnostics()).toHaveLength(256), { timeout: 10_000 });
+        emitFromMe(1, 1);
+        await vi.waitFor(() => expect(diagnostics()).toHaveLength(1), { timeout: 10_000 });
 
-        for (let index = 256; index < 513; index += 1) {
+        for (let index = 1; index < 512; index += 1) {
           emitFromMe(index + 1, index + 1);
         }
+        await vi.waitFor(() => expect(diagnostics()).toHaveLength(512), { timeout: 10_000 });
+
+        emitFromMe(513, 513);
         await vi.waitFor(() => expect(diagnostics()).toHaveLength(513), { timeout: 10_000 });
 
         emitFromMe(1, 10_000);
         await vi.waitFor(() => expect(diagnostics()).toHaveLength(514), { timeout: 10_000 });
         emitFromMe(513, 10_001);
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
 
         expect(diagnostics()).toHaveLength(514);
         expect(
@@ -232,6 +235,9 @@ describe("monitorIMessageProvider throttled drop diagnostics", () => {
       },
     });
     createIMessageRpcClientMock.mockImplementation(async (params) => {
+      if (!params?.onNotification) {
+        throw new Error("expected iMessage notification handler");
+      }
       onNotification = params.onNotification;
       return client;
     });
