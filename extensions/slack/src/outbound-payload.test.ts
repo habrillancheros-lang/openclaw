@@ -121,6 +121,24 @@ describe("slackOutbound sendPayload", () => {
     ]);
   });
 
+  it("sends an exact mirrored portable control row once", async () => {
+    const buttons = [{ label: "Approve", value: "approve" }];
+    const { run, sendMock } = createHarness({
+      payload: {
+        text: "Deploy?",
+        presentation: { blocks: [{ type: "buttons", buttons }] },
+        interactive: { blocks: [{ type: "buttons", buttons }] },
+      },
+    });
+
+    await run();
+
+    const actions = sendOptions(sendCall(sendMock, 0)).blocks?.filter(
+      (block) => block.type === "actions",
+    );
+    expect(actions).toHaveLength(1);
+  });
+
   it("keeps the full portable fallback when any control cannot render natively", async () => {
     const payload: ReplyPayload = {
       text: "Fallback",
@@ -326,6 +344,29 @@ describe("slackOutbound sendPayload", () => {
       blocks: Array.from({ length: 48 }, () => ({ type: "divider" })),
       presentationFallbackText: "Deploy status",
     });
+  });
+
+  it("budgets an exact mirrored portable control row once", async () => {
+    const buttons = [{ label: "Approve", value: "approve" }];
+    const payload: ReplyPayload = {
+      channelData: {
+        slack: { blocks: Array.from({ length: 49 }, () => ({ type: "divider" })) },
+      },
+      presentation: { blocks: [{ type: "buttons", buttons }] },
+      interactive: { blocks: [{ type: "buttons", buttons }] },
+    };
+
+    const rendered = await slackOutbound.renderPresentation?.({
+      payload,
+      presentation: payload.presentation!,
+      ctx: { cfg: {}, to: "C12345", text: "", payload },
+    });
+    const slackData = rendered?.channelData?.slack as
+      | { presentationBlocks?: unknown[]; presentationFallbackText?: string }
+      | undefined;
+
+    expect(slackData?.presentationBlocks).toHaveLength(1);
+    expect(slackData?.presentationFallbackText).toBeUndefined();
   });
 
   it("does not duplicate text compiled around inline legacy controls", async () => {
