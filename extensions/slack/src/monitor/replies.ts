@@ -12,6 +12,8 @@ import {
 import {
   deliverTextOrMediaReply,
   getReplyPayloadTtsSupplement,
+  isCodexToolProgressPayload,
+  isFastModeAutoProgressPayload,
   resolveSendableOutboundReplyParts,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
@@ -28,10 +30,31 @@ import { emitSlackMessageSentHooks } from "../message-sent-hook.js";
 import { resolveSlackReplyBlocks, resolveSlackReplyText } from "../reply-blocks.js";
 import { truncateSlackText } from "../truncate.js";
 import type { SlackEventScope } from "./event-scope.js";
-import { sendMessageSlack, type SlackSendIdentity, type SlackSendResult } from "./send.runtime.js";
+import {
+  isSuppressedSlackSendResult,
+  sendMessageSlack,
+  type SlackSendIdentity,
+  type SlackSendResult,
+} from "./send.runtime.js";
 
 export function readSlackReplyBlocks(payload: ReplyPayload) {
   return resolveSlackReplyBlocks(payload);
+}
+
+function isSlackProgressChromePayload(payload: ReplyPayload): boolean {
+  const slackData = payload.channelData?.slack;
+  return (
+    isFastModeAutoProgressPayload(payload) ||
+    isCodexToolProgressPayload(payload) ||
+    (Boolean(slackData) &&
+      typeof slackData === "object" &&
+      !Array.isArray(slackData) &&
+      (slackData as { progressChrome?: unknown }).progressChrome === true)
+  );
+}
+
+function resolveSlackProgressChromeReaction(payload: ReplyPayload): string | undefined {
+  return isFastModeAutoProgressPayload(payload) ? "dash" : undefined;
 }
 
 function resolveSlackMediaHookSpokenText(payload: ReplyPayload): string | undefined {
@@ -89,6 +112,8 @@ export async function deliverReplies(params: {
     threadTs?: string | undefined;
     mediaUrl?: string | undefined;
     blocks?: (Block | KnownBlock)[] | undefined;
+    progressChrome?: true | undefined;
+    progressChromeReaction?: string | undefined;
   }): Promise<SlackSendResult> => {
     return await sendMessageSlack(params.target, input.text, {
       cfg: params.cfg,
@@ -97,6 +122,10 @@ export async function deliverReplies(params: {
       accountId: params.accountId,
       mediaUrl: input.mediaUrl,
       blocks: input.blocks,
+      ...(input.progressChrome ? { progressChrome: true } : {}),
+      ...(input.progressChromeReaction
+        ? { progressChromeReaction: input.progressChromeReaction }
+        : {}),
       ...(params.eventScope
         ? {
             client: params.eventScope.client,
@@ -168,15 +197,23 @@ export async function deliverReplies(params: {
         continue;
       }
       let result: SlackSendResult;
+      const progressChrome = isSlackProgressChromePayload(payload);
       try {
         result = await sendReply({
           text: trimmed,
           threadTs,
           ...(slackBlocks?.length ? { blocks: slackBlocks } : {}),
+          ...(progressChrome ? { progressChrome: true } : {}),
+          ...(progressChrome
+            ? { progressChromeReaction: resolveSlackProgressChromeReaction(payload) }
+            : {}),
         });
       } catch (error) {
         emitFailed(trimmed, error);
         throw error;
+      }
+      if (isSuppressedSlackSendResult(result)) {
+        continue;
       }
       emitSent(trimmed, result);
       latestResult = result;
@@ -189,6 +226,7 @@ export async function deliverReplies(params: {
     const hookContent = reply.hasMedia ? mediaHookContent : reply.trimmedText;
     let lastResult: SlackSendResult | undefined;
     let delivered: Awaited<ReturnType<typeof deliverTextOrMediaReply>>;
+    const progressChrome = isSlackProgressChromePayload(payload);
     try {
       delivered = await deliverTextOrMediaReply({
         payload,
@@ -206,6 +244,10 @@ export async function deliverReplies(params: {
           lastResult = await sendReply({
             text: trimmed,
             threadTs,
+            ...(progressChrome ? { progressChrome: true } : {}),
+            ...(progressChrome
+              ? { progressChromeReaction: resolveSlackProgressChromeReaction(payload) }
+              : {}),
           });
         },
         sendMedia: async ({ mediaUrl, caption }) => {
@@ -230,7 +272,7 @@ export async function deliverReplies(params: {
       emitFailed(hookContent, error);
       throw error;
     }
-    if (delivered !== "empty") {
+    if (delivered !== "empty" && !isSuppressedSlackSendResult(lastResult)) {
       // Preserve the media hook contract even when a trailing block send has a
       // message `ts`; the logical payload still spans multiple Slack objects.
       emitSent(hookContent, reply.hasMedia ? undefined : lastResult);

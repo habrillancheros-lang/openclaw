@@ -14,8 +14,10 @@ export type ReplyPayload = Omit<InternalReplyPayload, "trustedLocalMedia">;
 export type { ReplyPayloadTtsSupplement } from "../auto-reply/reply-payload.js";
 export {
   buildTtsSupplementMediaPayload,
+  CODEX_TOOL_PROGRESS_KIND,
   FAST_MODE_AUTO_PROGRESS_KIND,
   getReplyPayloadTtsSupplement,
+  isCodexToolProgressPayload,
   isFastModeAutoProgressPayload,
   isReplyPayloadNonTerminalToolErrorWarning,
   isReplyPayloadTtsSupplement,

@@ -112,6 +112,13 @@ export function isFastModeAutoProgressPayload(payload: Pick<ReplyPayload, "chann
   return payload.channelData?.openclawProgressKind === FAST_MODE_AUTO_PROGRESS_KIND;
 }
 
+/** Metadata for Codex-native tool progress notices. */
+export const CODEX_TOOL_PROGRESS_KIND = "codex-tool-progress";
+
+export function isCodexToolProgressPayload(payload: Pick<ReplyPayload, "channelData">): boolean {
+  return payload.channelData?.openclawProgressKind === CODEX_TOOL_PROGRESS_KIND;
+}
+
 /** Metadata for audio-only media that supplements already-visible assistant text. */
 export type ReplyPayloadTtsSupplement = {
   spokenText: string;

@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sendMock = vi.fn();
 vi.mock("../send.js", () => ({
+  isSuppressedSlackSendResult: (result?: { suppressed?: boolean }) => result?.suppressed === true,
   sendMessageSlack: (...args: unknown[]) => sendMock(...args),
 }));
 
@@ -733,6 +734,111 @@ describe("deliverReplies message_sent hook", () => {
     });
     const context = messageHookRunner.runMessageSent.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(context).toMatchObject({ channelId: "slack" });
+  });
+
+  it("does not emit message_sent or return delivery state for suppressed replies", async () => {
+    messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
+    sendMock.mockResolvedValue({ messageId: "suppressed", channelId: "C123", suppressed: true });
+
+    const result = await deliverReplies(
+      baseParams({
+        replies: [
+          {
+            text: ":hammer_and_wrench: `pnpm test`",
+            channelData: { slack: { progressChrome: true } },
+          },
+        ],
+      }),
+    );
+
+    expect(sendMock).toHaveBeenCalledOnce();
+    expect(result).toBeUndefined();
+    expect(messageHookRunner.runMessageSent).not.toHaveBeenCalled();
+    expect(triggerInternalHook).not.toHaveBeenCalled();
+  });
+
+  it("maps canonical fast-mode auto progress payloads to a typed Slack reaction", async () => {
+    messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
+    sendMock.mockResolvedValue({ messageId: "suppressed", channelId: "C123", suppressed: true });
+
+    const result = await deliverReplies(
+      baseParams({
+        replyThreadTs: "171234.000",
+        replies: [
+          {
+            text: "💨Fast: auto-off(6s>=5s)",
+            channelData: { openclawProgressKind: "fast-mode-auto" },
+          },
+        ],
+      }),
+    );
+
+    expect(sendMock).toHaveBeenCalledOnce();
+    const options = requireSendCall()[2];
+    expect(options).toMatchObject({
+      progressChrome: true,
+      progressChromeReaction: "dash",
+      threadTs: "171234.000",
+    });
+    expect(result).toBeUndefined();
+    expect(messageHookRunner.runMessageSent).not.toHaveBeenCalled();
+    expect(triggerInternalHook).not.toHaveBeenCalled();
+  });
+
+  it("maps canonical Codex tool progress payloads to typed Slack suppression", async () => {
+    messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
+    sendMock.mockResolvedValue({ messageId: "suppressed", channelId: "C123", suppressed: true });
+
+    const result = await deliverReplies(
+      baseParams({
+        replyThreadTs: "171234.000",
+        replies: [
+          {
+            text: "🛠️ `run tests (workspace)`",
+            channelData: { openclawProgressKind: "codex-tool-progress" },
+          },
+        ],
+      }),
+    );
+
+    expect(sendMock).toHaveBeenCalledOnce();
+    const options = requireSendCall()[2];
+    expect(options).toMatchObject({
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+    expect(result).toBeUndefined();
+    expect(messageHookRunner.runMessageSent).not.toHaveBeenCalled();
+    expect(triggerInternalHook).not.toHaveBeenCalled();
+  });
+
+  it("preserves final reply delivery after a suppressed progress reply", async () => {
+    messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
+    sendMock
+      .mockResolvedValueOnce({ messageId: "suppressed", channelId: "C123", suppressed: true })
+      .mockResolvedValueOnce({ messageId: "final-ts", channelId: "C123" });
+
+    const result = await deliverReplies(
+      baseParams({
+        replies: [
+          {
+            text: ":hammer_and_wrench: `pnpm test`",
+            channelData: { slack: { progressChrome: true } },
+          },
+          { text: "final answer" },
+        ],
+      }),
+    );
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ messageId: "final-ts", channelId: "C123" });
+    expect(messageHookRunner.runMessageSent).toHaveBeenCalledOnce();
+    const event = messageHookRunner.runMessageSent.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(event).toMatchObject({
+      content: "final answer",
+      success: true,
+      messageId: "final-ts",
+    });
   });
 
   it("reports the trimmed content sent for text-only replies", async () => {

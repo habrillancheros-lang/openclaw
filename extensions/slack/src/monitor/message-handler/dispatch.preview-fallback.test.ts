@@ -7,8 +7,12 @@ const SAME_TEXT = "same reply";
 
 const createSlackDraftStreamMock = vi.fn();
 const deliverRepliesMock = vi.fn(
-  async () => undefined as { messageId?: string; channelId?: string } | undefined,
+  async () =>
+    ({ messageId: "delivered", channelId: "C123" }) as
+      | { messageId?: string; channelId?: string }
+      | undefined,
 );
+const replyPlanMarkSentMock = vi.fn();
 const finalizeSlackPreviewEditMock = vi.fn(async () => {});
 const postMessageMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
 const chatUpdateMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
@@ -911,7 +915,7 @@ vi.mock("../replies.js", () => ({
       mockedReplyThreadTsSequence ? mockedReplyThreadTsSequence[0] : mockedReplyThreadTs,
     nextThreadTs: () =>
       mockedReplyThreadTsSequence ? mockedReplyThreadTsSequence.shift() : mockedReplyThreadTs,
-    markSent: () => {},
+    markSent: replyPlanMarkSentMock,
   }),
   deliverReplies: deliverRepliesMock,
   readSlackReplyBlocks: () => mockedSlackReplyBlocks,
@@ -1244,6 +1248,8 @@ describe("dispatchPreparedSlackMessage preview fallback", () => {
   beforeEach(() => {
     createSlackDraftStreamMock.mockReset();
     deliverRepliesMock.mockReset();
+    deliverRepliesMock.mockResolvedValue({ messageId: "delivered", channelId: "C123" });
+    replyPlanMarkSentMock.mockReset();
     finalizeSlackPreviewEditMock.mockReset();
     postMessageMock.mockClear();
     chatUpdateMock.mockClear();
@@ -1341,6 +1347,25 @@ describe("dispatchPreparedSlackMessage preview fallback", () => {
 
     expect(deliverRepliesMock).toHaveBeenCalledTimes(1);
     expectDeliverReplyCall(0, FINAL_REPLY_TEXT, { replyThreadTs: THREAD_TS });
+  });
+
+  it("does not mark a suppressed progress reply as delivered before the final reply", async () => {
+    mockedSlackStreamingMode = "off";
+    mockedReplyThreadTsSequence = [THREAD_TS, undefined];
+    mockedDispatchSequence = [
+      { kind: "tool", payload: { text: ":hammer_and_wrench: `pnpm test`" } },
+      { kind: "final", payload: { text: FINAL_REPLY_TEXT } },
+    ];
+    deliverRepliesMock
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ messageId: "final-ts", channelId: "C123" });
+
+    await dispatchPreparedSlackMessage(createPreparedSlackMessage({ replyToMode: "first" }));
+
+    expect(deliverRepliesMock).toHaveBeenCalledTimes(2);
+    expectDeliverReplyCall(0, ":hammer_and_wrench: `pnpm test`");
+    expectDeliverReplyCall(1, FINAL_REPLY_TEXT, { replyThreadTs: THREAD_TS });
+    expect(replyPlanMarkSentMock).toHaveBeenCalledTimes(1);
   });
 
   it("passes accepted Slack bot messages through the shared bot loop guard", async () => {
@@ -3852,6 +3877,34 @@ describe("dispatchPreparedSlackMessage preview fallback", () => {
       THREAD_TS,
       expect.any(Object),
     );
+  });
+
+  it("treats suppressed native stream fallback text as non-delivery", async () => {
+    mockedNativeStreaming = true;
+    const session = {
+      channel: "C123",
+      threadTs: THREAD_TS,
+      stopped: false,
+      delivered: false,
+      pendingText: ":hammer_and_wrench: `pnpm test`",
+    };
+    startSlackStreamMock.mockResolvedValueOnce(session);
+    stopSlackStreamMock.mockRejectedValueOnce(
+      new TestSlackStreamNotDeliveredError(
+        ":hammer_and_wrench: `pnpm test`",
+        "method_not_supported_for_channel_type",
+      ),
+    );
+    deliverRepliesMock.mockResolvedValueOnce(undefined);
+
+    await expect(dispatchPreparedSlackMessage(createPreparedSlackMessage())).rejects.toThrowError(
+      "slack-stream not delivered: method_not_supported_for_channel_type",
+    );
+
+    expectDeliverReplyCall(0, ":hammer_and_wrench: `pnpm test`");
+    expect(stopSlackStreamMock).toHaveBeenCalledTimes(1);
+    expect(session.pendingText).toBe(":hammer_and_wrench: `pnpm test`");
+    expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
   });
 
   it("routes all pending native stream text through chunked sender when an append flush fails", async () => {

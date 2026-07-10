@@ -2,6 +2,10 @@
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSlackSendTestClient } from "./blocks.test-helpers.js";
+import {
+  clearSlackThreadParticipationCache,
+  hasSlackThreadParticipation,
+} from "./sent-thread-cache.js";
 
 vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
   logVerbose: vi.fn(),
@@ -9,8 +13,12 @@ vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
   shouldLogVerbose: () => false,
 }));
 
-const { clearSlackDefaultSendIdentitiesForTest, sendMessageSlack, setSlackDefaultSendIdentity } =
-  await import("./send.js");
+const {
+  clearSlackDefaultSendIdentitiesForTest,
+  detectSlackProgressChromeReaction,
+  sendMessageSlack,
+  setSlackDefaultSendIdentity,
+} = await import("./send.js");
 const { slackPlugin } = await import("./channel.js");
 const SLACK_TEST_CFG = { channels: { slack: { botToken: "xoxb-test" } } };
 
@@ -49,6 +57,12 @@ function buildInvalidIdentityError(): SlackMissingScopeError {
   return err;
 }
 
+function buildSlackPlatformError(code: string): SlackMissingScopeError {
+  const err = new Error(`An API error occurred: ${code}`) as SlackMissingScopeError;
+  err.data = { error: code };
+  return err;
+}
+
 function readPostMessagePayload(
   client: ReturnType<typeof createSlackSendTestClient>,
   index: number,
@@ -68,6 +82,7 @@ describe("sendMessageSlack customize-scope fallback", () => {
   beforeEach(() => {
     vi.mocked(logVerbose).mockClear();
     clearSlackDefaultSendIdentitiesForTest();
+    clearSlackThreadParticipationCache();
   });
 
   it("uses the relay-provided default identity", async () => {
@@ -188,6 +203,352 @@ describe("sendMessageSlack customize-scope fallback", () => {
       icon_emoji: ":robot_face:",
       unfurl_links: false,
     });
+  });
+
+  it("converts progress chrome text to a thread reaction instead of chat.postMessage", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", ":hammer_and_wrench: `pnpm test`", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "hammer_and_wrench",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts current unicode progress chrome text to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", "✍️ Write: to /tmp/demo/index.html", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "writing_hand",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts typed fast-mode auto progress to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", "💨Fast: auto-on", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      progressChromeReaction: "dash",
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "dash",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts read progress chrome text to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", "📖 Read: /tmp/demo/index.html", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "open_book",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts compact command progress chrome text to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack(
+      "channel:C123",
+      "🛠️ print lines 1-80 from extensions/discord/src/draft-stream.ts",
+      {
+        token: "xoxb-test",
+        cfg: SLACK_TEST_CFG,
+        client,
+        progressChrome: true,
+        threadTs: "171234.000",
+      },
+    );
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "hammer_and_wrench",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts status-only command progress chrome text to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", "🛠️ Exec", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "hammer_and_wrench",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts plain generated exec progress chrome text to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", "🛠️ Exec: run tests", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "hammer_and_wrench",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts documented exec progress chrome summaries to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", "🛠️ Exec: checking JS syntax", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "hammer_and_wrench",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts apply-patch progress chrome text to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack(
+      "channel:C123",
+      "🩹 Apply Patch: /tmp/demo/{index.html, style.css}",
+      {
+        token: "xoxb-test",
+        cfg: SLACK_TEST_CFG,
+        client,
+        progressChrome: true,
+        threadTs: "171234.000",
+      },
+    );
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "adhesive_bandage",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("converts web-search progress chrome text to a thread reaction", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack(
+      "channel:C123",
+      '🔎 Web Search: for "Codex OAuth API key"',
+      {
+        token: "xoxb-test",
+        cfg: SLACK_TEST_CFG,
+        client,
+        progressChrome: true,
+        threadTs: "171234.000",
+      },
+    );
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "mag",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(false);
+  });
+
+  it("records thread participation only after a real Slack post", async () => {
+    const client = createSlackSendTestClient();
+    vi.mocked(client.chat.postMessage).mockResolvedValueOnce({ ts: "171234.567" });
+
+    const result = await sendMessageSlack("channel:C123", "done", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      threadTs: "171234.000",
+    });
+
+    expect(result.messageId).toBe("171234.567");
+    expect(result.suppressed).toBeUndefined();
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(true);
+  });
+
+  it("fails closed on progress chrome text without a reaction target", async () => {
+    const client = createSlackSendTestClient();
+
+    const result = await sendMessageSlack("channel:C123", ":writing_hand: Write: MEMORY.md", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).not.toHaveBeenCalled();
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+  });
+
+  it("suppresses progress chrome text when the thread reaction fails", async () => {
+    const client = createSlackSendTestClient();
+    vi.mocked(client.reactions.add).mockRejectedValueOnce(buildSlackPlatformError("missing_scope"));
+
+    const result = await sendMessageSlack("channel:C123", ":hammer_and_wrench: `pnpm test`", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+
+    expect(client.chat.postMessage).not.toHaveBeenCalled();
+    expect(client.reactions.add).toHaveBeenCalledWith({
+      channel: "C123",
+      timestamp: "171234.000",
+      name: "hammer_and_wrench",
+    });
+    expect(result.messageId).toBe("suppressed");
+    expect(result.suppressed).toBe(true);
+    expect(result.channelId).toBe("C123");
+  });
+
+  it("does not classify semantic Slack replies as progress chrome", () => {
+    expect(
+      detectSlackProgressChromeReaction(
+        ":hammer_and_wrench: I fixed the deployment issue and verified production.",
+      ),
+    ).toBeUndefined();
+    expect(
+      detectSlackProgressChromeReaction(":email: Message sent to the client."),
+    ).toBeUndefined();
+    expect(detectSlackProgressChromeReaction(":email: Message: invoice sent")).toBeUndefined();
+    expect(
+      detectSlackProgressChromeReaction(":hammer_and_wrench: I ran `pnpm test` and it passed."),
+    ).toBeUndefined();
+    expect(
+      detectSlackProgressChromeReaction(":hammer_and_wrench: I ran `pnpm test` and it passed"),
+    ).toBeUndefined();
+    expect(
+      detectSlackProgressChromeReaction("✍️ I wrote the summary and verified production."),
+    ).toBeUndefined();
+    expect(detectSlackProgressChromeReaction("🔍 Search: #general")).toBeUndefined();
+    expect(detectSlackProgressChromeReaction("✍️ Write: README.md")).toBeUndefined();
+    expect(detectSlackProgressChromeReaction("📧 Message: @alice")).toBeUndefined();
+  });
+
+  it("posts ordinary direct-send backtick messages without typed progress intent", async () => {
+    const client = createSlackSendTestClient();
+    vi.mocked(client.chat.postMessage).mockResolvedValueOnce({ ts: "171234.567" });
+
+    const result = await sendMessageSlack("channel:C123", ":mag: `Codex OAuth API key`", {
+      token: "xoxb-test",
+      cfg: SLACK_TEST_CFG,
+      client,
+      threadTs: "171234.000",
+    });
+
+    expect(client.reactions.add).not.toHaveBeenCalled();
+    expect(client.chat.postMessage).toHaveBeenCalledTimes(1);
+    expect(readPostMessagePayload(client, 0)).toMatchObject({
+      channel: "C123",
+      text: ":mag: `Codex OAuth API key`",
+      thread_ts: "171234.000",
+    });
+    expect(result.messageId).toBe("171234.567");
+    expect(result.suppressed).toBeUndefined();
+    expect(hasSlackThreadParticipation("default", "C123", "171234.000")).toBe(true);
   });
 
   it("retries without identity when needed contains chat:write.customize", async () => {
