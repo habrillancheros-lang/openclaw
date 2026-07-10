@@ -160,6 +160,7 @@ export async function createGatewaySession(params: {
   label?: string;
   model?: string;
   parentSessionKey?: string;
+  pluginRuntimeOwnerId?: string;
   spawnedCwd?: string;
   /** Managed worktree bound to the new session; persisted alongside spawnedCwd. */
   worktree?: { id: string; branch: string; repoRoot: string };
@@ -246,6 +247,18 @@ export async function createGatewaySession(params: {
     }
     canonicalParentSessionKey = parent.canonicalKey;
     parentSessionEntry = parent.entry;
+    if (
+      params.pluginRuntimeOwnerId &&
+      params.pluginRuntimeOwnerId !== parentSessionEntry.pluginOwnerId
+    ) {
+      return {
+        ok: false,
+        error: errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          `Plugin "${params.pluginRuntimeOwnerId}" cannot use session "${parentSessionKey}" as parent because it did not create it.`,
+        ),
+      };
+    }
     parentSessionTarget = resolveGatewaySessionStoreTarget({
       cfg: params.cfg,
       key: parentSessionKey,
@@ -423,6 +436,24 @@ export async function createGatewaySession(params: {
           sessionEntries[target.canonicalKey] = patched.entry;
         }
         if (!patched.ok || !canonicalParentSessionKey) {
+          if (
+            patched.ok &&
+            params.pluginRuntimeOwnerId &&
+            patched.entry.pluginOwnerId &&
+            params.pluginRuntimeOwnerId !== patched.entry.pluginOwnerId
+          ) {
+            return {
+              ok: false,
+              error: errorShape(
+                ErrorCodes.INVALID_REQUEST,
+                `Plugin "${params.pluginRuntimeOwnerId}" cannot take over session "${target.canonicalKey}" because it did not create it.`,
+              ),
+            };
+          }
+          if (patched.ok && params.pluginRuntimeOwnerId) {
+            patched.entry.pluginOwnerId = params.pluginRuntimeOwnerId;
+            sessionEntries[target.canonicalKey] = patched.entry;
+          }
           return patched;
         }
         const inheritedSelection = normalizeOptionalString(params.model)
@@ -432,6 +463,7 @@ export async function createGatewaySession(params: {
           ...patched.entry,
           ...inheritedSelection,
           parentSessionKey: canonicalParentSessionKey,
+          ...(params.pluginRuntimeOwnerId ? { pluginOwnerId: params.pluginRuntimeOwnerId } : {}),
         };
         if (params.fork !== true) {
           return { ...patched, entry };

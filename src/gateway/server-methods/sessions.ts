@@ -1383,6 +1383,7 @@ export const sessionsHandlers: GatewayRequestHandlers = {
       label: p.label,
       model: p.model,
       parentSessionKey: p.parentSessionKey,
+      pluginRuntimeOwnerId: client?.internal?.pluginRuntimeOwnerId,
       spawnedCwd: sessionCwd,
       worktree: sessionWorktree
         ? {

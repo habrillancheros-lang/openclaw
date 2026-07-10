@@ -1357,3 +1357,166 @@ test("sessions.create rejects replacing its parent key", async () => {
     message: "sessions.create key must differ from parentSessionKey",
   });
 });
+
+test("sessions.create rejects cross-plugin or ownerless parent session", async () => {
+  const { dir } = await createSessionStoreDir();
+  testState.sessionConfig = { scope: "per-sender" };
+
+  // Seed sessions: pluginA-owned, ownerless (user), and pluginB-owned
+  const pluginAParent = await createCheckpointFixture(dir);
+  await writeSessionStore({
+    entries: {
+      main: sessionStoreEntry(pluginAParent.sessionId, {
+        sessionFile: pluginAParent.sessionFile,
+        pluginOwnerId: "pluginA",
+        totalTokens: 123,
+        totalTokensFresh: true,
+      }),
+      user: sessionStoreEntry("sess-user", {
+        sessionFile: pluginAParent.sessionFile,
+        // no pluginOwnerId — ownerless user session
+      }),
+      self: sessionStoreEntry("sess-self", {
+        sessionFile: pluginAParent.sessionFile,
+        pluginOwnerId: "pluginB",
+      }),
+    },
+  });
+
+  const pluginBClient = {
+    connect: { scopes: ["operator.write"] },
+    internal: { pluginRuntimeOwnerId: "pluginB" },
+  } as never;
+
+  // 1) Plugin B forks Plugin A's session — rejected (cross-plugin fork)
+  const deniedForkCross = await directSessionReq(
+    "sessions.create",
+    { agentId: "main", parentSessionKey: "main", fork: true },
+    { client: pluginBClient },
+  );
+  expect(deniedForkCross.ok).toBe(false);
+  expect(deniedForkCross.error?.message).toContain("cannot use session");
+
+  // 2) Non-plugin client (no pluginRuntimeOwnerId) forks — allowed
+  const allowedForkNonPlugin = await directSessionReq("sessions.create", {
+    agentId: "main",
+    parentSessionKey: "main",
+    fork: true,
+  });
+  expect(allowedForkNonPlugin.ok, JSON.stringify(allowedForkNonPlugin.error)).toBe(true);
+
+  // 3) Plugin B forks ownerless session — rejected
+  const deniedForkOwnerless = await directSessionReq(
+    "sessions.create",
+    { agentId: "main", parentSessionKey: "user", fork: true },
+    { client: pluginBClient },
+  );
+  expect(deniedForkOwnerless.ok).toBe(false);
+  expect(deniedForkOwnerless.error?.message).toContain("cannot use session");
+
+  // 4) Plugin B non-fork parent → Plugin A's session — rejected
+  const deniedParentCross = await directSessionReq(
+    "sessions.create",
+    { agentId: "main", parentSessionKey: "main", fork: false },
+    { client: pluginBClient },
+  );
+  expect(deniedParentCross.ok).toBe(false);
+  expect(deniedParentCross.error?.message).toContain("cannot use session");
+
+  // 5) Plugin B non-fork parent → ownerless session — rejected
+  const deniedParentOwnerless = await directSessionReq(
+    "sessions.create",
+    { agentId: "main", parentSessionKey: "user", fork: false },
+    { client: pluginBClient },
+  );
+  expect(deniedParentOwnerless.ok).toBe(false);
+  expect(deniedParentOwnerless.error?.message).toContain("cannot use session");
+
+  // 6) Plugin B non-fork parent → own session — allowed, child is owned by pluginB
+  const allowedParentSelf = await directSessionReq<{
+    key: string;
+    entry: { pluginOwnerId?: string };
+  }>(
+    "sessions.create",
+    { agentId: "main", parentSessionKey: "self", fork: false },
+    { client: pluginBClient },
+  );
+  expect(allowedParentSelf.ok, JSON.stringify(allowedParentSelf.error)).toBe(true);
+  expect(allowedParentSelf.payload?.entry?.pluginOwnerId).toBe("pluginB");
+
+  // 7) Non-plugin client non-fork parent — allowed, child is ownerless
+  const allowedParentNonPlugin = await directSessionReq<{
+    key: string;
+    entry: { pluginOwnerId?: string };
+  }>("sessions.create", {
+    agentId: "main",
+    parentSessionKey: "self",
+    fork: false,
+  });
+  expect(allowedParentNonPlugin.ok, JSON.stringify(allowedParentNonPlugin.error)).toBe(true);
+  expect(allowedParentNonPlugin.payload?.entry?.pluginOwnerId).toBeUndefined();
+
+  // 8) Plugin B can reuse its own child as parent — allowed (child persisted pluginOwnerId)
+  const childKey = allowedParentSelf.payload?.key;
+  if (childKey) {
+    const reuseChild = await directSessionReq(
+      "sessions.create",
+      { agentId: "main", parentSessionKey: childKey, fork: false },
+      { client: pluginBClient },
+    );
+    expect(reuseChild.ok, JSON.stringify(reuseChild.error)).toBe(true);
+  }
+
+  // 9) Plugin A cannot use Plugin B's child as parent — rejected
+  const pluginAClient = {
+    connect: { scopes: ["operator.write"] },
+    internal: { pluginRuntimeOwnerId: "pluginA" },
+  } as never;
+  if (childKey) {
+    const crossPluginChild = await directSessionReq(
+      "sessions.create",
+      { agentId: "main", parentSessionKey: childKey, fork: false },
+      { client: pluginAClient },
+    );
+    expect(crossPluginChild.ok).toBe(false);
+    expect(crossPluginChild.error?.message).toContain("cannot use session");
+  }
+
+  // 10) Plugin B fork from own session → child is owned by pluginB
+  const selfForkChild = await directSessionReq<{
+    key: string;
+    entry: { pluginOwnerId?: string };
+  }>(
+    "sessions.create",
+    { agentId: "main", parentSessionKey: "self", fork: true },
+    { client: pluginBClient },
+  );
+  expect(selfForkChild.ok, JSON.stringify(selfForkChild.error)).toBe(true);
+  expect(selfForkChild.payload?.entry?.pluginOwnerId).toBe("pluginB");
+
+  // 11) Plugin B parentless create → child is also owned by pluginB
+  const parentlessChild = await directSessionReq<{
+    key: string;
+    entry: { pluginOwnerId?: string };
+  }>("sessions.create", { agentId: "main" }, { client: pluginBClient });
+  expect(parentlessChild.ok, JSON.stringify(parentlessChild.error)).toBe(true);
+  expect(parentlessChild.payload?.entry?.pluginOwnerId).toBe("pluginB");
+
+  // 12) Plugin B cannot take over existing foreign session via explicit key — rejected
+  const takeoverForeign = await directSessionReq<{
+    key: string;
+    entry: { pluginOwnerId?: string };
+  }>("sessions.create", { key: "main", agentId: "main" }, { client: pluginBClient });
+  expect(takeoverForeign.ok).toBe(false);
+  expect(takeoverForeign.error?.message).toContain("cannot take over session");
+
+  // 13) Plugin B can create at non-existent explicit key (new target, no takeover)
+  const newTarget = await directSessionReq<{
+    key: string;
+    entry: { pluginOwnerId?: string };
+  }>("sessions.create", { key: "pluginB-new", agentId: "main" }, { client: pluginBClient });
+  expect(newTarget.ok, JSON.stringify(newTarget.error)).toBe(true);
+  expect(newTarget.payload?.entry?.pluginOwnerId).toBe("pluginB");
+
+  testState.sessionConfig = undefined;
+});
