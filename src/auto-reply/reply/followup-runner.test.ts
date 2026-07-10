@@ -3099,6 +3099,172 @@ describe("createFollowupRunner progress forwarding", () => {
     expect(routeReplyMock).not.toHaveBeenCalled();
   });
 
+  it("keeps queued regular-verbose failed tool result payloads hidden", async () => {
+    const queued = createQueuedRun({
+      originatingChannel: "discord",
+      originatingTo: "channel:C1",
+      originatingAccountId: "acct-1",
+      originatingThreadId: "thread-1",
+      run: {
+        messageProvider: "discord",
+        sourceReplyDeliveryMode: "message_tool_only",
+        verboseLevel: "on",
+      },
+    });
+
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (args: {
+        onToolResult?: (payload: { text: string; isError?: boolean }) => Promise<void>;
+      }) => {
+        await args.onToolResult?.({
+          text: "🛠️ Exec: failing queued helper",
+          isError: true,
+        });
+        return { payloads: [], meta: { agentMeta: {} } };
+      },
+    );
+
+    const runner = createFollowupRunner({
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      defaultModel: "claude",
+    });
+
+    await runner(queued);
+
+    expect(routeReplyMock).not.toHaveBeenCalled();
+  });
+
+  it("drops queued regular-verbose failed tool payloads after a visible final success", async () => {
+    const queued = createQueuedRun({
+      originatingChannel: "discord",
+      originatingTo: "channel:C1",
+      originatingAccountId: "acct-1",
+      originatingThreadId: "thread-1",
+      run: {
+        messageProvider: "discord",
+        verboseLevel: "on",
+      },
+    });
+
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (args: {
+        onToolResult?: (payload: { text: string; isError?: boolean }) => Promise<void>;
+      }) => {
+        await args.onToolResult?.({
+          text: "🛠️ Exec: recovered helper failure",
+          isError: true,
+        });
+        return { payloads: [{ text: "final reply" }], meta: { agentMeta: {} } };
+      },
+    );
+
+    const runner = createFollowupRunner({
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      defaultModel: "claude",
+    });
+
+    await runner(queued);
+
+    expect(routeReplyMock).toHaveBeenCalledTimes(1);
+    expect(routeReplyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replyKind: "final",
+        payload: expect.objectContaining({ text: "final reply" }),
+      }),
+    );
+  });
+
+  it("flushes queued regular-verbose failed tool payloads when final routing is suppressed", async () => {
+    routeReplyMock.mockResolvedValueOnce({ ok: true, suppressed: true });
+    const queued = createQueuedRun({
+      originatingChannel: "discord",
+      originatingTo: "channel:C1",
+      originatingAccountId: "acct-1",
+      originatingThreadId: "thread-1",
+      run: {
+        messageProvider: "discord",
+        verboseLevel: "on",
+      },
+    });
+
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (args: {
+        onToolResult?: (payload: { text: string; isError?: boolean }) => Promise<void>;
+      }) => {
+        await args.onToolResult?.({
+          text: "🛠️ Exec: recovered helper failure",
+          isError: true,
+        });
+        return { payloads: [{ text: "suppressed final reply" }], meta: { agentMeta: {} } };
+      },
+    );
+
+    const runner = createFollowupRunner({
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      defaultModel: "claude",
+    });
+
+    await runner(queued);
+
+    expect(routeReplyMock).toHaveBeenCalledTimes(2);
+    expect(requireMockCallArg(routeReplyMock, 0).payload).toEqual(
+      expect.objectContaining({ text: "suppressed final reply" }),
+    );
+    expect(requireMockCallArg(routeReplyMock, 1).payload).toEqual(
+      expect.objectContaining({
+        text: "🛠️ Exec: recovered helper failure",
+        isError: true,
+      }),
+    );
+  });
+
+  it("flushes queued regular-verbose failed tool payloads when no final payload is visible", async () => {
+    const queued = createQueuedRun({
+      originatingChannel: "discord",
+      originatingTo: "channel:C1",
+      originatingAccountId: "acct-1",
+      originatingThreadId: "thread-1",
+      run: {
+        messageProvider: "discord",
+        verboseLevel: "on",
+      },
+    });
+
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (args: {
+        onToolResult?: (payload: { text: string; isError?: boolean }) => Promise<void>;
+      }) => {
+        await args.onToolResult?.({
+          text: "🛠️ Exec: terminal helper failure",
+          isError: true,
+        });
+        return { payloads: [], meta: { agentMeta: {} } };
+      },
+    );
+
+    const runner = createFollowupRunner({
+      typing: createMockTypingController(),
+      typingMode: "instant",
+      defaultModel: "claude",
+    });
+
+    await runner(queued);
+
+    expect(routeReplyMock).toHaveBeenCalledTimes(1);
+    expect(routeReplyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replyKind: "tool",
+        payload: expect.objectContaining({
+          text: "🛠️ Exec: terminal helper failure",
+          isError: true,
+        }),
+      }),
+    );
+  });
+
   it("delivers queued fast auto progress for non-room-event message-tool-only turns", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -3244,7 +3410,7 @@ describe("createFollowupRunner progress forwarding", () => {
       originatingThreadId: "thread-1",
       run: {
         messageProvider: "discord",
-        verboseLevel: "on",
+        verboseLevel: "full",
       },
     });
     let releaseProgressRoute: (() => void) | undefined;
@@ -3460,7 +3626,7 @@ describe("createFollowupRunner progress forwarding", () => {
       originatingThreadId: "thread-1",
       run: {
         messageProvider: "discord",
-        verboseLevel: "on",
+        verboseLevel: "full",
       },
     });
 
@@ -3819,7 +3985,7 @@ describe("createFollowupRunner progress forwarding", () => {
               exitCode: 1,
             },
           });
-          expect(shouldSuppress()).toBe(true);
+          expect(shouldSuppress()).toBeUndefined();
           return { payloads: [], meta: { agentMeta: {} } };
         },
       )
@@ -3857,7 +4023,7 @@ describe("createFollowupRunner progress forwarding", () => {
       }),
     );
 
-    expect(onCommandOutput).toHaveBeenCalledTimes(1);
+    expect(onCommandOutput).not.toHaveBeenCalled();
   });
 
   it("keeps queued tool-error fallbacks when the channel declines failed progress", async () => {
@@ -3898,7 +4064,7 @@ describe("createFollowupRunner progress forwarding", () => {
         run: {
           messageProvider: "discord",
           sourceReplyDeliveryMode: "message_tool_only",
-          verboseLevel: "on",
+          verboseLevel: "full",
         },
       }),
     );

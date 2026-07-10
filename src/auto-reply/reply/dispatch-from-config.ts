@@ -2008,15 +2008,15 @@ export async function dispatchReplyFromConfig(
     abortSignal?: AbortSignal,
     mirror?: boolean,
     kind: ReplyDispatchKind = "tool",
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     // Keep the runtime guard explicit because this helper is called from nested
     // reply callbacks where TypeScript cannot narrow shouldRouteToOriginating.
     if (!routeReplyRuntime || !routeReplyChannel || !routeReplyTo) {
-      return;
+      return false;
     }
     const effectiveAbortSignal = abortSignal ?? getDispatchAbortSignal();
     if (effectiveAbortSignal?.aborted) {
-      return;
+      return false;
     }
     const result = await routeReplyToOriginating(payload, {
       abortSignal: effectiveAbortSignal,
@@ -2026,6 +2026,7 @@ export async function dispatchReplyFromConfig(
     if (result && !result.ok) {
       logVerbose(`dispatch-from-config: route-reply failed: ${result.error ?? "unknown error"}`);
     }
+    return result ? isRoutedReplyDelivered(result) : false;
   };
 
   const deliverBindingPayload = async (
@@ -3045,6 +3046,15 @@ export async function dispatchReplyFromConfig(
     let accumulatedBlockText = "";
     let accumulatedBlockTtsText = "";
     let blockCount = 0;
+    let cleanBlockDeliverySucceeded = false;
+    let queuedCleanBlockDeliveryCount = 0;
+    let unsuccessfulBlockDeliveryCountBefore: number | undefined;
+    const blockOutcomeCounts: DispatcherOutcomeCountsView = dispatcher;
+    const getUnsuccessfulBlockDeliveryCount = () => {
+      const cancelled = blockOutcomeCounts.getCancelledCounts?.();
+      const failed = blockOutcomeCounts.getFailedCounts?.();
+      return cancelled && failed ? cancelled.block + failed.block : undefined;
+    };
     const cleanBlockTtsDirectiveText = shouldCleanTtsDirectiveText({
       cfg,
       ttsAuto: sessionTtsAuto,
@@ -3119,6 +3129,33 @@ export async function dispatchReplyFromConfig(
       payload.status === "failed" ||
       payload.status === "error" ||
       (typeof payload.exitCode === "number" && payload.exitCode !== 0);
+    const shouldForwardFailedProgress = (options?: { force?: boolean }) =>
+      options?.force === true || shouldEmitFullVerboseProgress();
+    const shouldBufferFailedProgress = (options?: { force?: boolean }) =>
+      sourceReplyDeliveryMode !== "message_tool_only" &&
+      !shouldForwardFailedProgress(options) &&
+      hasVisibleRegularVerboseToolProgress();
+    const shouldForwardFailedProgressStatus = (payload: {
+      phase?: string;
+      status?: string;
+      exitCode?: number | null;
+    }) => shouldForwardFailedProgress() || !hasFailedProgressStatus(payload);
+    const pendingFailedProgressDeliveries: Array<() => Promise<void>> = [];
+    const enqueuePendingFailedProgressDelivery = (deliver: () => Promise<void>) => {
+      pendingFailedProgressDeliveries.push(deliver);
+    };
+    const discardPendingFailedProgressDeliveries = () => {
+      pendingFailedProgressDeliveries.length = 0;
+    };
+    const flushPendingFailedProgressDeliveries = async () => {
+      const deliveries = pendingFailedProgressDeliveries.splice(0);
+      for (const deliver of deliveries) {
+        if (isDispatchOperationAborted()) {
+          return;
+        }
+        await deliver();
+      }
+    };
     const shouldSuppressToolErrorWarnings = () => {
       if (params.replyOptions?.suppressToolErrorWarnings !== undefined) {
         return params.replyOptions.suppressToolErrorWarnings;
@@ -3141,7 +3178,7 @@ export async function dispatchReplyFromConfig(
       const text = normalizeOptionalString(payload.text);
       return Boolean(text?.startsWith("🛠️") || text?.startsWith("🔧"));
     };
-    const shouldForwardToolResultProgressCallback = (
+    const shouldForwardToolResultProgressCallbackBase = (
       payload: ReplyPayload,
       isFastModeAutoProgress: boolean,
     ) => {
@@ -3156,6 +3193,13 @@ export async function dispatchReplyFromConfig(
       }
       return shouldSendToolSummaries() && shouldForwardProgressCallback();
     };
+    const shouldForwardToolResultProgressCallback = (
+      payload: ReplyPayload,
+      isFastModeAutoProgress: boolean,
+      isForcedToolProgress: boolean,
+    ) =>
+      (payload.isError !== true || shouldForwardFailedProgress({ force: isForcedToolProgress })) &&
+      shouldForwardToolResultProgressCallbackBase(payload, isFastModeAutoProgress);
     const shouldAllowQuietChannelOwnedProgressCallbacks = (options?: {
       allowWhenToolSummariesHidden?: boolean;
       requiresToolSummaryVisibility?: boolean;
@@ -3215,6 +3259,8 @@ export async function dispatchReplyFromConfig(
         requiresToolSummaryVisibility?: boolean;
         onForward?: (...args: Args) => Promise<void> | void;
         onVisible?: (...args: Args) => Promise<void> | void;
+        deferWhenShouldForwardFalse?: boolean;
+        shouldForward?: (...args: Args) => boolean;
         waitForDirectBlockReplyDelivery?: boolean;
       },
     ): ((...args: Args) => Promise<Result | undefined>) | undefined => {
@@ -3236,6 +3282,21 @@ export async function dispatchReplyFromConfig(
             if (isDispatchOperationAborted()) {
               return undefined;
             }
+          }
+          if (options?.shouldForward?.(...args) === false) {
+            if (options.deferWhenShouldForwardFalse === true && shouldBufferFailedProgress()) {
+              enqueuePendingFailedProgressDelivery(async () => {
+                if (shouldForwardProgressCallback(options)) {
+                  await options?.onForward?.(...args);
+                  const result = await callback(...args);
+                  if (result === false) {
+                    return;
+                  }
+                  await options?.onVisible?.(...args);
+                }
+              });
+            }
+            return undefined;
           }
           if (shouldForwardProgressCallback(options)) {
             if (preserveProgressCallbackStartOrder && options?.onForward) {
@@ -3290,6 +3351,8 @@ export async function dispatchReplyFromConfig(
       ? wrapProgressCallback(params.replyOptions?.onItemEvent, {
           ...itemEventForwardingOptions,
           waitForDirectBlockReplyDelivery: true,
+          deferWhenShouldForwardFalse: true,
+          shouldForward: shouldForwardFailedProgressStatus,
           onForward: (payload) =>
             preserveProgressCallbackStartOrder &&
             deliverStandaloneCommentaryProgress &&
@@ -3394,6 +3457,8 @@ export async function dispatchReplyFromConfig(
                     forwardWhenSourceDeliverySuppressed: true,
                     requiresToolSummaryVisibility: true,
                     waitForDirectBlockReplyDelivery: true,
+                    deferWhenShouldForwardFalse: true,
+                    shouldForward: shouldForwardFailedProgressStatus,
                     onVisible: (payload) => {
                       if (hasFailedProgressStatus(payload)) {
                         markVisibleToolErrorProgress();
@@ -3449,9 +3514,20 @@ export async function dispatchReplyFromConfig(
                       const progressCallbackForwarded = shouldForwardToolResultProgressCallback(
                         payload,
                         isFastModeAutoProgress,
+                        isForcedToolProgress,
                       );
                       if (progressCallbackForwarded) {
                         await onToolResultFromReplyOptions?.(payload);
+                      } else if (
+                        onToolResultFromReplyOptions &&
+                        payload.isError === true &&
+                        shouldBufferFailedProgress({ force: isForcedToolProgress }) &&
+                        shouldForwardToolResultProgressCallbackBase(payload, isFastModeAutoProgress)
+                      ) {
+                        enqueuePendingFailedProgressDelivery(async () => {
+                          markVisibleToolErrorProgress();
+                          await onToolResultFromReplyOptions?.(payload);
+                        });
                       }
                       if (isDispatchOperationAborted()) {
                         return;
@@ -3507,6 +3583,26 @@ export async function dispatchReplyFromConfig(
                         return;
                       }
                       if (shouldSuppressMessageToolOnlyTextErrorProgress(deliveryPayload)) {
+                        return;
+                      }
+                      if (
+                        deliveryPayload.isError === true &&
+                        !shouldForwardFailedProgress({ force: isForcedToolProgress })
+                      ) {
+                        if (shouldBufferFailedProgress({ force: isForcedToolProgress })) {
+                          enqueuePendingFailedProgressDelivery(async () => {
+                            if (isDispatchOperationAborted()) {
+                              return;
+                            }
+                            markVisibleToolErrorProgress();
+                            if (shouldRouteToOriginating) {
+                              await sendPayloadAsync(deliveryPayload, undefined, false);
+                            } else {
+                              markInboundDedupeReplayUnsafe();
+                              dispatcher.sendToolResult(deliveryPayload);
+                            }
+                          });
+                        }
                         return;
                       }
                       if (
@@ -3742,18 +3838,32 @@ export async function dispatchReplyFromConfig(
                       if (isDispatchOperationAborted()) {
                         return;
                       }
+                      const isCleanBlockDelivery =
+                        payload.isError !== true &&
+                        payload.isReasoning !== true &&
+                        payload.isCommentary !== true &&
+                        !isStatusNotice;
                       if (shouldRouteToOriginating) {
-                        await sendPayloadAsync(
+                        const delivered = await sendPayloadAsync(
                           normalizedPayload,
                           context?.abortSignal,
                           false,
                           "block",
                         );
+                        cleanBlockDeliverySucceeded =
+                          (isCleanBlockDelivery && delivered) || cleanBlockDeliverySucceeded;
                       } else {
                         markInboundDedupeReplayUnsafe();
-                        const delivered = dispatcher.sendBlockReply(normalizedPayload);
-                        if (delivered) {
+                        if (isCleanBlockDelivery) {
+                          unsuccessfulBlockDeliveryCountBefore ??=
+                            getUnsuccessfulBlockDeliveryCount();
+                        }
+                        const queued = dispatcher.sendBlockReply(normalizedPayload);
+                        if (queued) {
                           hasPendingDirectBlockReplyDelivery = true;
+                          if (isCleanBlockDelivery) {
+                            queuedCleanBlockDeliveryCount += 1;
+                          }
                         }
                       }
                     };
@@ -3765,7 +3875,11 @@ export async function dispatchReplyFromConfig(
             ),
           trackDispatchLifecycleWork,
         ),
-    );
+    ).catch(async (err: unknown) => {
+      await flushPendingCommentaryProgress();
+      await flushPendingFailedProgressDeliveries();
+      throw err;
+    });
     const sessionMetadataChanges = takeCommandSessionMetadataChanges(ctx);
     notifySessionMetadataChanges(sessionMetadataChanges);
     const finalDispatchAcquisition = await ensureDispatchReplyOperation("dispatch");
@@ -3856,7 +3970,9 @@ export async function dispatchReplyFromConfig(
     let queuedFinal = false;
     let routedFinalCount = 0;
     let attemptedFinalDelivery = false;
+    let attemptedCleanFinalDelivery = false;
     let finalDeliveryFailed = false;
+    let cleanFinalDeliverySucceeded = false;
     // Explicit command turns (native or authorized text-slash like /compact) are
     // user-initiated, so a marked terminal reply for the command bypasses
     // room_event suppression. Ambient marked notices (no CommandTurn) stay
@@ -3902,12 +4018,18 @@ export async function dispatchReplyFromConfig(
       }
       sentFinalPayloadDedupeKeys.add(finalPayloadDedupeKey);
       attemptedFinalDelivery = true;
+      if (reply.isError !== true && hasOutboundReplyContent(reply, { trimText: true })) {
+        attemptedCleanFinalDelivery = true;
+      }
       const finalReply = await sendFinalPayload(reply, { deliveryId: String(replyIndex) });
       queuedFinal = finalReply.queuedFinal || queuedFinal;
       routedFinalCount += finalReply.routedFinalCount;
       if (!finalReply.queuedFinal && finalReply.routedFinalCount === 0) {
         finalDeliveryFailed = true;
       }
+    }
+    if (attemptedCleanFinalDelivery && !finalDeliveryFailed) {
+      cleanFinalDeliverySucceeded = true;
     }
 
     if (attemptedFinalDelivery && !finalDeliveryFailed) {
@@ -3980,12 +4102,15 @@ export async function dispatchReplyFromConfig(
                 logVerbose(
                   `dispatch-from-config: route-reply (tts-only) failed: ${result.error ?? "unknown error"}`,
                 );
+              } else {
+                cleanFinalDeliverySucceeded = true;
               }
             } else {
               throwIfDispatchOperationAborted();
               markInboundDedupeReplayUnsafe();
               const didQueue = dispatcher.sendFinalReply(normalizedTtsOnlyPayload);
               queuedFinal = didQueue || queuedFinal;
+              cleanFinalDeliverySucceeded = didQueue || cleanFinalDeliverySucceeded;
             }
           }
         } catch (err) {
@@ -4000,6 +4125,23 @@ export async function dispatchReplyFromConfig(
     }
 
     await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
+    if (unsuccessfulBlockDeliveryCountBefore !== undefined) {
+      const unsuccessfulBlockDeliveryCountAfter = getUnsuccessfulBlockDeliveryCount();
+      if (unsuccessfulBlockDeliveryCountAfter !== undefined) {
+        // All settled block failures are a conservative upper bound for failures among
+        // clean blocks: this may flush extra diagnostics, but never hides an unconfirmed one.
+        const unsuccessfulQueuedBlockCount = Math.max(
+          0,
+          unsuccessfulBlockDeliveryCountAfter - unsuccessfulBlockDeliveryCountBefore,
+        );
+        cleanBlockDeliverySucceeded = queuedCleanBlockDeliveryCount > unsuccessfulQueuedBlockCount;
+      }
+    }
+    if (cleanFinalDeliverySucceeded || observedReplyDelivery || cleanBlockDeliverySucceeded) {
+      discardPendingFailedProgressDeliveries();
+    } else {
+      await flushPendingFailedProgressDeliveries();
+    }
     const counts = dispatcher.getQueuedCounts();
     counts.final += routedFinalCount;
     commitInboundDedupeIfClaimed();

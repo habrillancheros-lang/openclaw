@@ -769,6 +769,56 @@ function setNoAbort() {
   mocks.tryFastAbortFromMessage.mockResolvedValue(noAbortResult);
 }
 
+async function dispatchFailedCommandProgressBeforeBlock(params: {
+  dispatcher: ReplyDispatcher;
+  ctx?: DispatchReplyArgs["ctx"];
+}) {
+  setNoAbort();
+  const previousSessionEntry = sessionStoreMocks.currentEntry;
+  sessionStoreMocks.currentEntry = {
+    sessionId: "s1",
+    updatedAt: 0,
+    sendPolicy: "allow",
+    verboseLevel: "on",
+  };
+  const failedCommand = {
+    phase: "end",
+    name: "exec",
+    status: "failed",
+    exitCode: 1,
+  } as const;
+  const onCommandOutput = vi.fn();
+  const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    await opts?.onCommandOutput?.(failedCommand);
+    await opts?.onBlockReply?.({ text: "visible answer" });
+    return undefined;
+  };
+
+  try {
+    try {
+      await dispatchReplyFromConfig({
+        ctx:
+          params.ctx ??
+          buildTestCtx({
+            Provider: "telegram",
+            ChatType: "direct",
+            SessionKey: "agent:main:telegram:direct:U1",
+          }),
+        cfg: emptyConfig,
+        dispatcher: params.dispatcher,
+        replyResolver,
+        replyOptions: { onCommandOutput },
+      });
+    } finally {
+      await settleReplyDispatcher({ dispatcher: params.dispatcher });
+    }
+  } finally {
+    sessionStoreMocks.currentEntry = previousSessionEntry;
+  }
+
+  return { failedCommand, onCommandOutput };
+}
+
 type MockAcpRuntime = AcpRuntime & {
   ensureSession: Mock<(input: AcpRuntimeEnsureInput) => Promise<AcpRuntimeHandle>>;
   runTurn: Mock<(input: AcpRuntimeTurnInput) => AsyncIterable<AcpRuntimeEvent>>;
@@ -5054,13 +5104,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
-    expect(onCommandOutput).toHaveBeenCalledWith({
-      phase: "end",
-      title: "Exec",
-      name: "exec",
-      status: "failed",
-      exitCode: 1,
-    });
+    expect(onCommandOutput).not.toHaveBeenCalled();
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
@@ -5107,6 +5151,7 @@ describe("dispatchReplyFromConfig", () => {
       verboseLevel: "on",
     };
     const onCommandOutput = vi.fn();
+    const onToolResult = vi.fn();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -5143,17 +5188,13 @@ describe("dispatchReplyFromConfig", () => {
         sourceReplyDeliveryMode: "message_tool_only",
         allowProgressCallbacksWhenSourceDeliverySuppressed: true,
         onCommandOutput,
+        onToolResult,
       },
     });
 
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
-    expect(onCommandOutput).toHaveBeenCalledWith({
-      phase: "end",
-      title: "Exec",
-      name: "exec",
-      status: "failed",
-      exitCode: 2,
-    });
+    expect(onCommandOutput).not.toHaveBeenCalled();
+    expect(onToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
@@ -5245,7 +5286,7 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
 
-  it("suppresses terminal tool-error fallbacks when regular verbose progress is visible", async () => {
+  it("keeps terminal tool-error fallbacks available when regular verbose failed command progress is hidden", async () => {
     setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "s1",
@@ -5281,24 +5322,19 @@ describe("dispatchReplyFromConfig", () => {
       replyOptions: { onCommandOutput },
     });
 
-    expect(onCommandOutput).toHaveBeenCalledWith({
-      phase: "end",
-      name: "exec",
-      status: "failed",
-      exitCode: 1,
-    });
+    expect(onCommandOutput).not.toHaveBeenCalled();
     expect(receivedOptions?.suppressToolErrorWarnings).toBeUndefined();
-    expect(receivedOptions?.shouldSuppressToolErrorWarnings?.()).toBe(true);
+    expect(receivedOptions?.shouldSuppressToolErrorWarnings?.()).toBeUndefined();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "done" });
   });
 
-  it("keeps tool-error fallbacks eligible when a channel declines failed progress", async () => {
+  it("keeps tool-error fallbacks eligible when a channel declines full-verbose failed progress", async () => {
     setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "s1",
       updatedAt: 0,
       sendPolicy: "allow",
-      verboseLevel: "on",
+      verboseLevel: "full",
     };
     const dispatcher = createDispatcher();
     const onCommandOutput = vi.fn(async () => false as const);
@@ -5344,7 +5380,168 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "done" });
   });
 
-  it("suppresses terminal tool-error fallbacks in group sessions when verbose progress is visible", async () => {
+  it("flushes buffered regular-verbose failed command progress when no final reply is visible", async () => {
+    setNoAbort();
+    sessionStoreMocks.currentEntry = {
+      sessionId: "s1",
+      updatedAt: 0,
+      sendPolicy: "allow",
+      verboseLevel: "on",
+    };
+    const dispatcher = createDispatcher();
+    const onCommandOutput = vi.fn();
+    const failedCommand = {
+      phase: "end",
+      name: "exec",
+      status: "failed",
+      exitCode: 1,
+    } as const;
+    const ctx = buildTestCtx({
+      Provider: "telegram",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:direct:U1",
+    });
+    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      await opts?.onCommandOutput?.(failedCommand);
+      return undefined;
+    });
+
+    await dispatchReplyFromConfig({
+      ctx,
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver,
+      replyOptions: { onCommandOutput },
+    });
+
+    expect(onCommandOutput).toHaveBeenCalledWith(failedCommand);
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      outcome: "delivered",
+      result: { ok: true, messageId: "mock" },
+      shouldFlush: false,
+    },
+    {
+      outcome: "suppressed",
+      result: {
+        ok: true,
+        messageId: "mock",
+        suppressed: true,
+        reason: "cancelled_by_reply_payload_sending_hook",
+      },
+      shouldFlush: true,
+    },
+    {
+      outcome: "failed",
+      result: { ok: false, messageId: "mock", error: "delivery failed" },
+      shouldFlush: true,
+    },
+  ])(
+    "handles buffered failed progress when routed block delivery is $outcome",
+    async ({ result, shouldFlush }) => {
+      mocks.routeReply.mockResolvedValue(result);
+      const { failedCommand, onCommandOutput } = await dispatchFailedCommandProgressBeforeBlock({
+        dispatcher: createDispatcher(),
+        ctx: buildTestCtx({
+          Provider: "discord",
+          Surface: "discord",
+          OriginatingChannel: "slack",
+          OriginatingTo: "channel:C123",
+          ChatType: "direct",
+          SessionKey: "agent:main:slack:direct:U1",
+        }),
+      });
+
+      if (shouldFlush) {
+        expect(onCommandOutput).toHaveBeenCalledWith(failedCommand);
+      } else {
+        expect(onCommandOutput).not.toHaveBeenCalled();
+      }
+      expect(mocks.routeReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: { text: "visible answer" },
+          replyKind: "block",
+        }),
+      );
+    },
+  );
+
+  it("flushes buffered failed progress when a dispatcher cancels block delivery", async () => {
+    const deliver = vi.fn(async () => undefined);
+    const dispatcher = createReplyDispatcher({
+      deliver,
+      beforeDeliver: (payload, info) => (info.kind === "block" ? null : payload),
+    });
+
+    const { failedCommand, onCommandOutput } = await dispatchFailedCommandProgressBeforeBlock({
+      dispatcher,
+    });
+
+    expect(onCommandOutput).toHaveBeenCalledWith(failedCommand);
+    expect(dispatcher.getCancelledCounts?.().block).toBe(1);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it("flushes buffered failed progress when a dispatcher declines the block", async () => {
+    const dispatcher = createDispatcher();
+    vi.mocked(dispatcher.sendBlockReply).mockReturnValue(false);
+
+    const { failedCommand, onCommandOutput } = await dispatchFailedCommandProgressBeforeBlock({
+      dispatcher,
+    });
+
+    expect(onCommandOutput).toHaveBeenCalledWith(failedCommand);
+    expect(dispatcher.sendBlockReply).toHaveBeenCalledWith({ text: "visible answer" });
+  });
+
+  it("discards buffered failed progress after confirmed dispatcher block delivery", async () => {
+    const deliver = vi.fn(async () => undefined);
+    const dispatcher = createReplyDispatcher({ deliver });
+
+    const { onCommandOutput } = await dispatchFailedCommandProgressBeforeBlock({ dispatcher });
+
+    expect(onCommandOutput).not.toHaveBeenCalled();
+    expect(deliver).toHaveBeenCalledWith({ text: "visible answer" }, { kind: "block" });
+  });
+
+  it("flushes buffered regular-verbose failed tool payloads when no final reply is visible", async () => {
+    setNoAbort();
+    sessionStoreMocks.currentEntry = {
+      sessionId: "s1",
+      updatedAt: 0,
+      sendPolicy: "allow",
+      verboseLevel: "on",
+    };
+    const dispatcher = createDispatcher();
+    const failedPayload = {
+      text: "⚠️ 🛠️ Exec failed",
+      isError: true,
+    } satisfies ReplyPayload;
+    const ctx = buildTestCtx({
+      Provider: "telegram",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:direct:U1",
+    });
+    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      await opts?.onToolResult?.(failedPayload);
+      return undefined;
+    });
+
+    await dispatchReplyFromConfig({
+      ctx,
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver,
+    });
+
+    expect(dispatcher.sendToolResult).toHaveBeenCalledWith(failedPayload);
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
+  it("keeps terminal tool-error fallbacks available when regular verbose failed item progress is hidden", async () => {
     setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "s1",
@@ -5382,14 +5579,56 @@ describe("dispatchReplyFromConfig", () => {
       replyOptions: { onItemEvent },
     });
 
-    expect(onItemEvent).toHaveBeenCalledWith({
-      itemId: "item-1",
-      kind: "tool",
+    expect(onItemEvent).not.toHaveBeenCalled();
+    expect(receivedOptions?.suppressToolErrorWarnings).toBeUndefined();
+    expect(receivedOptions?.shouldSuppressToolErrorWarnings?.()).toBeUndefined();
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "done" });
+  });
+
+  it("keeps full verbose failed command progress visible", async () => {
+    setNoAbort();
+    sessionStoreMocks.currentEntry = {
+      sessionId: "s1",
+      updatedAt: 0,
+      sendPolicy: "allow",
+      verboseLevel: "full",
+    };
+    const dispatcher = createDispatcher();
+    const onCommandOutput = vi.fn();
+    const ctx = buildTestCtx({
+      Provider: "telegram",
+      ChatType: "direct",
+      SessionKey: "agent:main:telegram:direct:U1",
+    });
+    let receivedOptions: GetReplyOptions | undefined;
+    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      receivedOptions = opts;
+      expect(opts?.shouldSuppressToolErrorWarnings?.()).toBeUndefined();
+      await opts?.onCommandOutput?.({
+        phase: "end",
+        name: "exec",
+        status: "failed",
+        exitCode: 1,
+      });
+      return { text: "done" } satisfies ReplyPayload;
+    });
+
+    await dispatchReplyFromConfig({
+      ctx,
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver,
+      replyOptions: { onCommandOutput },
+    });
+
+    expect(onCommandOutput).toHaveBeenCalledWith({
+      phase: "end",
       name: "exec",
       status: "failed",
+      exitCode: 1,
     });
     expect(receivedOptions?.suppressToolErrorWarnings).toBeUndefined();
-    expect(receivedOptions?.shouldSuppressToolErrorWarnings?.()).toBe(true);
+    expect(receivedOptions?.shouldSuppressToolErrorWarnings?.()).toBeUndefined();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "done" });
   });
 
