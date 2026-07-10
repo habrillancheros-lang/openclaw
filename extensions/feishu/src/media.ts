@@ -901,10 +901,24 @@ export function shouldSuppressFeishuTextForVoiceMedia(params: {
   fileName?: string;
   contentType?: string;
   audioAsVoice?: boolean;
+  ttsSupplement?: ReplyPayloadTtsSupplement;
 }): boolean {
+  // Priority 1: TTS supplement metadata (precise control)
+  // If this is a TTS supplement payload, suppress text only when
+  // text already delivered via streaming/block/preview.
+  // For fresh TTS supplement replies, send text separately from voice.
+  if (params.ttsSupplement?.spokenText) {
+    // Only suppress if text already delivered; otherwise send both
+    return params.ttsSupplement.visibleTextAlreadyDelivered === true;
+  }
+
+  // Priority 2: Explicit audioAsVoice flag (backward compat)
+  // Keep native voice-only semantics for payloads without TTS supplement
   if (params.audioAsVoice === true) {
     return true;
   }
+
+  // Priority 3: Native voice audio detection (backward compat)
   if (
     params.fileName &&
     isFeishuNativeVoiceAudio({
