@@ -168,6 +168,81 @@ describe("monitorIMessageProvider watch.subscribe startup retry", () => {
   });
 });
 
+describe("monitorIMessageProvider throttled drop diagnostics", () => {
+  beforeEach(() => {
+    clearIMessageRuntime();
+    waitForTransportReadyMock.mockReset().mockResolvedValue(undefined);
+    createIMessageRpcClientMock.mockReset();
+    attachIMessageMonitorAbortHandlerMock.mockReset().mockReturnValue(() => {});
+  });
+
+  it("evicts old conversations while retaining recent diagnostic suppression", async () => {
+    const runtime = createRuntime();
+    let onNotification: ((message: { method: string; params: unknown }) => void) | undefined;
+    const client = createRpcClient({
+      waitForClose: async () => {
+        if (!onNotification) {
+          throw new Error("expected iMessage notification handler");
+        }
+        const emitFromMe = (chatId: number, messageId: number) => {
+          onNotification?.({
+            method: "message",
+            params: {
+              message: {
+                id: messageId,
+                chat_id: chatId,
+                sender: "+15550001111",
+                is_from_me: true,
+                text: `outbound ${messageId}`,
+                is_group: true,
+                guid: `guid-${messageId}`,
+                created_at: new Date().toISOString(),
+              },
+            },
+          });
+        };
+
+        const diagnostics = () =>
+          runtime.log.mock.calls.filter(([message]) =>
+            String(message).includes('reason="from me"'),
+          );
+
+        for (let index = 0; index < 256; index += 1) {
+          emitFromMe(index + 1, index + 1);
+        }
+        await vi.waitFor(() => expect(diagnostics()).toHaveLength(256), { timeout: 10_000 });
+
+        for (let index = 256; index < 513; index += 1) {
+          emitFromMe(index + 1, index + 1);
+        }
+        await vi.waitFor(() => expect(diagnostics()).toHaveLength(513), { timeout: 10_000 });
+
+        emitFromMe(1, 10_000);
+        await vi.waitFor(() => expect(diagnostics()).toHaveLength(514), { timeout: 10_000 });
+        emitFromMe(513, 10_001);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(diagnostics()).toHaveLength(514);
+        expect(
+          diagnostics().filter(([message]) => String(message).includes("chat_id=1 ")),
+        ).toHaveLength(2);
+        expect(
+          diagnostics().filter(([message]) => String(message).includes("chat_id=513 ")),
+        ).toHaveLength(1);
+      },
+    });
+    createIMessageRpcClientMock.mockImplementation(async (params) => {
+      onNotification = params.onNotification;
+      return client;
+    });
+
+    await monitorIMessageProvider({
+      config: { channels: { imessage: {} } } as never,
+      runtime: runtime as never,
+    });
+  });
+});
+
 describe("describeIMessageInboundDropDiagnostic", () => {
   it("describes echo-style drops without message content or sender handles", () => {
     const diagnostic = describeIMessageInboundDropDiagnostic({
