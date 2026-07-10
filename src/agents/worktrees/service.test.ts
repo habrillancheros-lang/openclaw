@@ -395,6 +395,28 @@ describe("ManagedWorktreeService", () => {
     expect(getRegistryWorktree(env, inactive.id)?.removedAt).toBeDefined();
   });
 
+  it("does not force-remove a session worktree that becomes active during idle removal", async () => {
+    const created = await service.create({
+      repoRoot: repo,
+      name: "resumed-session",
+      ownerKind: "session",
+      ownerId: "agent:main:resumed",
+    });
+    now += IDLE_GC_MS + 1;
+    let checks = 0;
+    const isOwnerActive = vi.fn((_ownerKind: string, _ownerId: string) => {
+      checks += 1;
+      return checks > 1;
+    });
+
+    const result = await service.gc({ isOwnerActive });
+
+    expect(result.removed).toEqual([]);
+    expect(isOwnerActive).toHaveBeenCalledTimes(2);
+    expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
+    expect(await fs.stat(created.path)).toBeTruthy();
+  });
+
   it("protects foreign locks during idle garbage collection", async () => {
     const created = await service.create({
       repoRoot: repo,

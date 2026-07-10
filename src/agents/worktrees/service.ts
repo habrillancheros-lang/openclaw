@@ -511,6 +511,7 @@ export class ManagedWorktreeService {
     id: string;
     reason: string;
     force?: boolean;
+    guardBeforeRemoval?: () => boolean | Promise<boolean>;
   }): Promise<RemoveManagedWorktreeResult> {
     const record = this.requireLiveRecord(params.id);
     const state = await lockState(record);
@@ -536,6 +537,13 @@ export class ManagedWorktreeService {
           cause: error,
         });
       }
+    }
+    if (!params.force && (await params.guardBeforeRemoval?.())) {
+      return {
+        removed: false,
+        ...(snapshotRef ? { snapshotRef } : {}),
+        ...(snapshotError ? { snapshotError } : {}),
+      };
     }
     const removed = await runGit(record.repoRoot, ["worktree", "remove", "--force", record.path]);
     if (removed.code !== 0) {
@@ -667,8 +675,19 @@ export class ManagedWorktreeService {
           if (state.kind === "dead") {
             await requireGit(record.repoRoot, ["worktree", "unlock", record.path]);
           }
-          await this.remove({ id: record.id, reason: "idle-gc" });
-          removed.push(record.id);
+          const ownerId = record.ownerId;
+          const guardBeforeRemoval =
+            ownerId !== undefined && params.isOwnerActive
+              ? () => params.isOwnerActive?.(record.ownerKind, ownerId) === true
+              : undefined;
+          const outcome = await this.remove({
+            id: record.id,
+            reason: "idle-gc",
+            ...(guardBeforeRemoval ? { guardBeforeRemoval } : {}),
+          });
+          if (outcome.removed) {
+            removed.push(record.id);
+          }
         }
       } catch (error) {
         log.warn(`idle cleanup failed for ${record.id}: ${String(error)}`);
