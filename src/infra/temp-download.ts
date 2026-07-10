@@ -1,6 +1,7 @@
 // Creates private temporary workspaces for downloads.
 import "./fs-safe-defaults.js";
 import crypto from "node:crypto";
+import { tmpdir as getOsTmpDir } from "node:os";
 import path from "node:path";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { tempWorkspace, type TempWorkspace } from "./private-temp-workspace.js";
@@ -20,8 +21,25 @@ type TempDownloadTarget = {
   [Symbol.asyncDispose](): Promise<void>;
 };
 
+/** Known shared system temp directories that must never be chmod'd directly. */
+const SHARED_SYSTEM_TMP_DIRS = new Set(["/tmp", "/private/tmp", "/var/tmp", "/dev/shm"]);
+
 function resolveTempRoot(tmpDir?: string): string {
   return tmpDir ?? resolvePreferredOpenClawTmpDir();
+}
+
+/** Redirects bare system temp directory to a subdirectory to avoid corrupting shared temp permissions. */
+function resolveSecureTempRoot(tmpDir?: string): string {
+  const root = resolveTempRoot(tmpDir);
+  // When callers pass the bare system temp directory (e.g. os.tmpdir()),
+  // redirect to a subdirectory so ensurePrivateDirectory does not chmod
+  // the shared system temp dir. resolvePreferredOpenClawTmpDir already
+  // handles this by preferring /tmp/openclaw, but callers that pass
+  // tmpDir directly bypass it.
+  if (SHARED_SYSTEM_TMP_DIRS.has(root) || root === getOsTmpDir()) {
+    return path.join(root, "openclaw");
+  }
+  return root;
 }
 
 function sanitizeTempPrefix(prefix: string): string {
@@ -88,7 +106,7 @@ export async function createTempDownloadTarget(params: {
   tmpDir?: string;
 }): Promise<TempDownloadTarget> {
   const workspace = await tempWorkspace({
-    rootDir: resolveTempRoot(params.tmpDir),
+    rootDir: resolveSecureTempRoot(params.tmpDir),
     prefix: sanitizeTempPrefix(params.prefix),
   });
   const target = buildTempDownloadTarget(workspace, params.fileName);
