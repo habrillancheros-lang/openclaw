@@ -2328,4 +2328,116 @@ describe("deferred channel reload abort generation", () => {
       hoisted.activeTaskBlockers.length = 0;
     }
   });
+
+  describe("hot reload activation atomicity", () => {
+    it("defers runtime config activation until after channel reload deferral when combined with hooks and cron", async () => {
+      const previousSkipChannels = process.env.OPENCLAW_SKIP_CHANNELS;
+      const previousSkipProviders = process.env.OPENCLAW_SKIP_PROVIDERS;
+      delete process.env.OPENCLAW_SKIP_CHANNELS;
+      delete process.env.OPENCLAW_SKIP_PROVIDERS;
+
+      const activatePreparedSnapshot = vi.fn();
+      const setState = vi.fn();
+      const startChannel = vi.fn(async () => {});
+      const stopChannel = vi.fn(async () => {});
+      const logReload = { info: vi.fn(), warn: vi.fn() };
+      const preparedSnapshot = {
+        sourceConfig: { gateway: { port: 1234 } } as OpenClawConfig,
+        config: { gateway: { port: 1234 } } as OpenClawConfig,
+        authStores: [],
+        warnings: [],
+        webTools: {},
+      };
+      const { applyHotReload } = createGatewayReloadHandlers({
+        deps: {} as never,
+        broadcast: vi.fn(),
+        getState: () => ({
+          hooksConfig: { path: "/old-hook" } as never,
+          hookClientIpConfig: {} as never,
+          heartbeatRunner: { stop: vi.fn(), updateConfig: vi.fn() } as never,
+          cronState: {
+            cron: { start: vi.fn(async () => {}), stop: vi.fn() },
+            storePath: "/tmp/cron.json",
+            cronEnabled: false,
+          } as never,
+          channelHealthMonitor: null,
+        }),
+        setState,
+        startChannel,
+        stopChannel,
+        reloadPlugins: vi.fn(
+          async (): Promise<GatewayPluginReloadResult> => ({
+            restartChannels: new Set(),
+            activeChannels: new Set(),
+          }),
+        ),
+        logHooks: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        logChannels: { info: vi.fn(), error: vi.fn() },
+        logCron: { error: vi.fn() },
+        logReload,
+        createHealthMonitor: () => null,
+        activatePreparedSnapshot,
+      });
+
+      hoisted.activeEmbeddedRunCount.value = 1;
+      vi.useFakeTimers();
+
+      const reloadPromise = applyHotReload(
+        {
+          changedPaths: ["cron", "hooks", "channels.discord.token"],
+          restartGateway: false,
+          restartReasons: [],
+          hotReasons: ["cron", "hooks", "channels.discord.token"],
+          reloadHooks: true,
+          restartGmailWatcher: false,
+          restartCron: true,
+          restartHeartbeat: false,
+          restartHealthMonitor: false,
+          reloadPlugins: false,
+          restartChannels: new Set(["discord"]),
+          disposeMcpRuntimes: false,
+          noopPaths: [],
+        },
+        {
+          gateway: { reload: { deferralTimeoutMs: 60_000 } },
+        },
+        // Simulate onHotReload behavior: pass onBeforePublish that activates prepared snapshot
+        () => activatePreparedSnapshot(preparedSnapshot),
+      );
+
+      try {
+        await Promise.resolve();
+        // Advance into the deferral poll loop — active work still present
+        await vi.advanceTimersByTimeAsync(500);
+        // Runtime config should NOT be activated yet — it waits for drain
+        expect(activatePreparedSnapshot).toHaveBeenCalledTimes(0);
+        // Subsystem state should NOT be published yet
+        expect(setState).toHaveBeenCalledTimes(0);
+
+        // Drain the active work
+        hoisted.activeEmbeddedRunCount.value = 0;
+        await vi.advanceTimersByTimeAsync(500);
+        await reloadPromise;
+
+        // After drain: config activated and subsystems published
+        expect(activatePreparedSnapshot).toHaveBeenCalledTimes(1);
+        expect(setState).toHaveBeenCalledTimes(1);
+      } finally {
+        hoisted.activeEmbeddedRunCount.value = 0;
+        await vi.advanceTimersByTimeAsync(500).catch(() => {});
+        vi.useRealTimers();
+        await reloadPromise.catch(() => {});
+        if (previousSkipChannels === undefined) {
+          delete process.env.OPENCLAW_SKIP_CHANNELS;
+        } else {
+          process.env.OPENCLAW_SKIP_CHANNELS = previousSkipChannels;
+        }
+        if (previousSkipProviders === undefined) {
+          delete process.env.OPENCLAW_SKIP_PROVIDERS;
+        } else {
+          process.env.OPENCLAW_SKIP_PROVIDERS = previousSkipProviders;
+        }
+      }
+    });
+  });
 });

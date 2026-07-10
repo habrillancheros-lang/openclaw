@@ -200,6 +200,12 @@ type GatewayReloadHandlerParams = {
   createGmailRestartAbortController?: () => GatewayGmailRestartAbortController;
   clearGmailRestartAbortController?: (controller: GatewayGmailRestartAbortController) => void;
   onCronRestart?: () => void;
+  /**
+   * Activates a prepared secrets runtime snapshot atomically with subsystem state publish.
+   * Called inside applyHotReload immediately before setState so getRuntimeConfig() and
+   * live subsystem references (hooks, cron, heartbeat) never diverge.
+   */
+  activatePreparedSnapshot?: (snapshot: PreparedSecretsRuntimeSnapshot) => void;
 };
 
 type ManagedGatewayConfigReloaderParams = Omit<
@@ -346,7 +352,11 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
     }
   };
 
-  const applyHotReload = async (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => {
+  const applyHotReload = async (
+    plan: GatewayReloadPlan,
+    nextConfig: OpenClawConfig,
+    onBeforePublish?: () => void | Promise<void>,
+  ) => {
     setGatewaySigusr1RestartPolicy({ allowExternal: isRestartEnabled(nextConfig) });
     const state = params.getState();
     const nextState = { ...state };
@@ -631,6 +641,11 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
       params.logReload.info(`config change applied (dynamic reads: ${plan.noopPaths.join(", ")})`);
     }
 
+    // Commit runtime config atomically with subsystem state publish so
+    // getRuntimeConfig() and live hooks/cron/heartbeat references never diverge.
+    // The callback may be async (lazy-importing the secrets runtime module);
+    // ensure it completes before setState to preserve the atomic transaction.
+    await onBeforePublish?.();
     params.setState(nextState);
   };
 
@@ -795,21 +810,21 @@ export function startManagedGatewayConfigReloader(
       const previousSnapshot = getActiveSecretsRuntimeSnapshot();
       const prepared = await params.activateRuntimeSecrets(nextConfig, {
         reason: "reload",
-        activate: true,
+        activate: false, // Prepare only; commit atomically with subsystem state in applyHotReload
       });
       const nextSharedGatewaySessionGeneration =
         params.resolveSharedGatewaySessionGenerationForConfig(prepared.config);
-      params.sharedGatewaySessionGenerationState.current = nextSharedGatewaySessionGeneration;
-      const sharedGatewaySessionGenerationChanged =
-        previousSharedGatewaySessionGeneration !== nextSharedGatewaySessionGeneration;
-      if (sharedGatewaySessionGenerationChanged) {
-        disconnectStaleSharedGatewayAuthClients({
-          clients: params.clients,
-          expectedGeneration: nextSharedGatewaySessionGeneration,
-        });
-      }
       try {
-        await applyHotReload(plan, prepared.config);
+        await applyHotReload(plan, prepared.config, async () => {
+          // Atomically activate runtime config with subsystem publish so
+          // getRuntimeConfig() and live hooks/cron/heartbeat references
+          // are updated in the same transaction.
+          if (params.activatePreparedSnapshot) {
+            params.activatePreparedSnapshot(prepared);
+          } else {
+            await activateSecretsRuntimeSnapshot(prepared);
+          }
+        });
       } catch (err) {
         if (previousSnapshot) {
           await activateSecretsRuntimeSnapshot(previousSnapshot);
@@ -819,14 +834,16 @@ export function startManagedGatewayConfigReloader(
         if (previousSnapshot && shouldRefreshContextWindowCache(plan)) {
           await refreshContextWindowCache(previousSnapshot.config);
         }
-        params.sharedGatewaySessionGenerationState.current = previousSharedGatewaySessionGeneration;
-        if (sharedGatewaySessionGenerationChanged) {
-          disconnectStaleSharedGatewayAuthClients({
-            clients: params.clients,
-            expectedGeneration: previousSharedGatewaySessionGeneration,
-          });
-        }
         throw err;
+      }
+      const sharedGatewaySessionGenerationChanged =
+        previousSharedGatewaySessionGeneration !== nextSharedGatewaySessionGeneration;
+      params.sharedGatewaySessionGenerationState.current = nextSharedGatewaySessionGeneration;
+      if (sharedGatewaySessionGenerationChanged) {
+        disconnectStaleSharedGatewayAuthClients({
+          clients: params.clients,
+          expectedGeneration: nextSharedGatewaySessionGeneration,
+        });
       }
       setCurrentSharedGatewaySessionGeneration(
         params.sharedGatewaySessionGenerationState,
