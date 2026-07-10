@@ -3,9 +3,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   formatSessionArchiveTimestamp,
+  isArchivedTrajectoryRuntimeArtifactName,
   parseSessionArchiveTimestamp,
   type SessionArchiveReason,
 } from "../config/sessions/artifacts.js";
@@ -15,8 +17,13 @@ import {
   resolveSessionTranscriptPath,
   resolveSessionTranscriptPathInDir,
 } from "../config/sessions/paths.js";
-import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { resolveHomeRelativePath, resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import {
+  resolveTrajectoryFilePath,
+  resolveTrajectoryPointerFilePath,
+  safeTrajectorySessionFileName,
+} from "../trajectory/paths.js";
 
 type ArchiveFileReason = SessionArchiveReason;
 type ResetArchiveCandidate = { archivePath: string; name: string; timestamp: number };
@@ -372,6 +379,172 @@ export function archiveFileOnDisk(filePath: string, reason: ArchiveFileReason): 
   return archived;
 }
 
+// Validate that a pointer-resolved runtime file path is actually a trajectory
+// runtime file for the given session. The pointer JSON shape/session checks in
+// readArchiveTrajectoryPointerRuntimeFile confirm the pointer is well-formed, but
+// the runtimeFile field can name any writable path. This gate requires the
+// resolved basename to match the expected session-scoped trajectory name and the
+// first line to carry a matching session event before the file is trusted.
+function isValidPointerResolvedTrajectoryRuntime(filePath: string, sessionId: string): boolean {
+  const expectedName = `${safeTrajectorySessionFileName(sessionId)}.jsonl`;
+  if (path.basename(path.resolve(filePath)) !== expectedName) {
+    return false;
+  }
+  return isTrajectoryRuntimeFileHeader(filePath, sessionId);
+}
+
+function readTrajectoryRuntimeHeader(filePath: string): unknown {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const buffer = Buffer.alloc(64 * 1024);
+    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    fs.closeSync(fd);
+    if (bytesRead <= 0) {
+      return undefined;
+    }
+    const firstLine = buffer
+      .subarray(0, bytesRead)
+      .toString("utf8")
+      .split(/\r?\n/u)
+      .find((line) => line.trim());
+    if (!firstLine) {
+      return undefined;
+    }
+    return JSON.parse(firstLine.trim());
+  } catch {
+    return undefined;
+  }
+}
+
+function isTrajectoryRuntimeFileHeader(filePath: string, sessionId?: string): boolean {
+  const parsed = readTrajectoryRuntimeHeader(filePath);
+  if (!isRecord(parsed)) {
+    return false;
+  }
+  if (
+    parsed.traceSchema !== "openclaw-trajectory" ||
+    parsed.schemaVersion !== 1 ||
+    parsed.source !== "runtime"
+  ) {
+    return false;
+  }
+  if (sessionId !== undefined && parsed.sessionId !== sessionId) {
+    return false;
+  }
+  return true;
+}
+
+// Rename the trajectory runtime file and its pointer sidecar next to a reset
+// transcript into `.reset.<ts>` archives. A reset preserves the transcript as
+// `.jsonl.reset.<ts>`, but the sibling trajectory (assistant tool calls/results)
+// is otherwise lost — overwritten when the session file path is reused, or left
+// dangling and reclaimed as an orphan — which makes post-incident forensics on
+// outbound actions impossible (#90707). The shared `.reset.<ts>` suffix is what
+// the retention sweep keys on, so these archives ride the existing
+// reset-archive cleanup instead of growing unbounded. Best-effort: a missing or
+// locked sibling must not fail the transcript reset that already succeeded.
+function readArchiveTrajectoryPointerRuntimeFile(
+  pointerPath: string,
+  sessionId: string,
+): string | null {
+  try {
+    const lst = fs.lstatSync(pointerPath);
+    if (!lst.isFile() || lst.isSymbolicLink()) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(fs.readFileSync(pointerPath, "utf8"));
+    if (!isRecord(parsed)) {
+      return null;
+    }
+    if (
+      parsed.traceSchema !== "openclaw-trajectory-pointer" ||
+      parsed.schemaVersion !== 1 ||
+      parsed.sessionId !== sessionId ||
+      typeof parsed.runtimeFile !== "string" ||
+      !parsed.runtimeFile.trim()
+    ) {
+      return null;
+    }
+    return path.resolve(parsed.runtimeFile);
+  } catch {
+    return null;
+  }
+}
+
+function archiveResetTrajectorySiblings(
+  transcriptPath: string,
+  sessionId: string,
+): ArchivedSessionTranscript[] {
+  const ts = formatSessionArchiveTimestamp();
+  const pointerPath = resolveTrajectoryPointerFilePath(transcriptPath);
+  const defaultRuntimePath = resolveTrajectoryFilePath({
+    env: process.env,
+    sessionFile: transcriptPath,
+    sessionId,
+  });
+  // Also archive the env-free sibling path. If OPENCLAW_TRAJECTORY_DIR was
+  // enabled after the session was created, the live runtime may still live next
+  // to the transcript while the pointer names the override dir (#94593).
+  const envFreeSiblingRuntimePath = resolveTrajectoryFilePath({
+    env: {},
+    sessionFile: transcriptPath,
+    sessionId,
+  });
+  const trajectoryDirOverride = process.env.OPENCLAW_TRAJECTORY_DIR?.trim();
+  const overrideDirResolved = trajectoryDirOverride
+    ? path.resolve(resolveHomeRelativePath(trajectoryDirOverride))
+    : undefined;
+  const runtimeTargets = new Set<string>([defaultRuntimePath, envFreeSiblingRuntimePath]);
+  const pointerRuntime = readArchiveTrajectoryPointerRuntimeFile(pointerPath, sessionId);
+  if (
+    pointerRuntime &&
+    canonicalizePathForComparison(pointerRuntime) !==
+      canonicalizePathForComparison(defaultRuntimePath)
+  ) {
+    // The pointer can name any writable path; only trust it when the resolved
+    // file looks like a session-owned trajectory runtime.
+    if (isValidPointerResolvedTrajectoryRuntime(pointerRuntime, sessionId)) {
+      runtimeTargets.add(pointerRuntime);
+    }
+  }
+  const archived: ArchivedSessionTranscript[] = [];
+  const renameArchive = (filePath: string, archivedName?: string) => {
+    try {
+      if (fs.existsSync(filePath)) {
+        let archivedPath: string;
+        if (archivedName) {
+          // Override runtimes live as <sessionId>.jsonl inside OPENCLAW_TRAJECTORY_DIR.
+          // If that directory overlaps with the sessions directory, a plain
+          // .jsonl.reset.<ts> name would be discovered as a transcript archive.
+          // Archive with an unambiguous trajectory name instead (#94593).
+          archivedPath = path.join(path.dirname(filePath), archivedName);
+        } else {
+          archivedPath = `${filePath}.reset.${ts}`;
+        }
+        fs.renameSync(filePath, archivedPath);
+        archived.push({ sourcePath: filePath, archivedPath });
+      }
+    } catch {
+      // Ignore: the transcript reset is the source of truth; a trajectory
+      // sibling that cannot be archived just falls back to prior behavior.
+    }
+  };
+  const safeSessionName = safeTrajectorySessionFileName(sessionId);
+  for (const runtimePath of runtimeTargets) {
+    const runtimeDir = path.dirname(path.resolve(runtimePath));
+    const isOverrideRuntime =
+      overrideDirResolved !== undefined &&
+      canonicalizePathForComparison(runtimeDir) ===
+        canonicalizePathForComparison(overrideDirResolved);
+    renameArchive(
+      runtimePath,
+      isOverrideRuntime ? `${safeSessionName}.trajectory.jsonl.reset.${ts}` : undefined,
+    );
+  }
+  renameArchive(pointerPath);
+  return archived;
+}
+
 export function archiveSessionTranscripts(opts: {
   sessionId: string;
   storePath: string | undefined;
@@ -427,10 +600,13 @@ export function archiveSessionTranscriptsDetailed(opts: {
       continue;
     }
     try {
-      archived.push({
-        sourcePath: candidatePath,
-        archivedPath: archiveFileOnDisk(candidatePath, opts.reason),
-      });
+      const archivedPath = archiveFileOnDisk(candidatePath, opts.reason);
+      archived.push({ sourcePath: candidatePath, archivedPath });
+      // Only a reset preserves the transcript; a deleted/pruned session still
+      // hands its trajectory to the existing removal path, so keep that as-is.
+      if (opts.reason === "reset") {
+        archived.push(...archiveResetTrajectorySiblings(candidatePath, opts.sessionId));
+      }
     } catch (err) {
       opts.onArchiveError?.(err, candidatePath);
     }
@@ -497,11 +673,38 @@ export async function cleanupArchivedSessionTranscripts(opts: {
     return { removed: 0, scanned: 0 };
   }
   const now = opts.nowMs ?? Date.now();
-  const directories = uniqueStrings(opts.directories.map((dir) => path.resolve(dir)));
+  // Reset-archived trajectory runtime files may live in the
+  // OPENCLAW_TRAJECTORY_DIR override directory, which is not part of the
+  // session store directory tree. Include it so
+  // `.trajectory.jsonl.reset.<ts>` archives are pruned by the existing reset
+  // retention rule (#90707).
+  const trajectoryDirOverride = process.env.OPENCLAW_TRAJECTORY_DIR?.trim();
+  const overrideDirResolved = trajectoryDirOverride
+    ? path.resolve(resolveHomeRelativePath(trajectoryDirOverride))
+    : undefined;
+  const originalDirs = new Set(opts.directories.map((dir) => path.resolve(dir)));
+  const dirs = opts.directories.map((dir) => path.resolve(dir));
+  if (overrideDirResolved) {
+    dirs.push(overrideDirResolved);
+  }
+  const directories = uniqueStrings(dirs);
   let removed = 0;
   let scanned = 0;
 
   for (const dir of directories) {
+    const isOverrideDir =
+      overrideDirResolved !== undefined &&
+      canonicalizePathForComparison(dir) === canonicalizePathForComparison(overrideDirResolved);
+    const isOriginalDir = originalDirs.has(dir);
+    // The override directory is operator-configured and may contain unrelated
+    // archive-looking files. Only remove trajectory runtime files that carry an
+    // OpenClaw trajectory runtime header when scanning the override-only
+    // directory; pointer archives are owned session artifacts and should follow
+    // normal retention rules. If the override directory is also an explicitly
+    // requested cleanup directory, normal transcript archive cleanup must
+    // continue to work there (#94593).
+    const requireTrajectoryHeader = (entry: string) =>
+      isOverrideDir && (!isOriginalDir || isArchivedTrajectoryRuntimeArtifactName(entry));
     const entries = await fs.promises.readdir(dir).catch(() => []);
     for (const entry of entries) {
       for (const rule of rules) {
@@ -514,6 +717,9 @@ export async function cleanupArchivedSessionTranscripts(opts: {
           const fullPath = path.join(dir, entry);
           const stat = await fs.promises.stat(fullPath).catch(() => null);
           if (stat?.isFile()) {
+            if (requireTrajectoryHeader(entry) && !isTrajectoryRuntimeFileHeader(fullPath)) {
+              continue;
+            }
             await fs.promises.rm(fullPath).catch(() => undefined);
             removed += 1;
           }
