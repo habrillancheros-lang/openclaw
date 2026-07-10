@@ -1837,6 +1837,13 @@ export const ja_JP: TranslationMap = {
       checksPassing: "CI checks passing",
       checksFailing: "CI checks failing",
       checksPending: "CI checks running",
+      ciMonitoring: "CI monitoring",
+      openChecks: "Open checks on GitHub",
+      checksPassed: "Passed",
+      checksFailed: "Failed",
+      checksRunning: "実行中",
+      checksSkipped: "Skipped",
+      showMore: "Show {count} more",
       rateLimited:
         "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
     },
