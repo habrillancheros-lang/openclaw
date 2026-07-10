@@ -996,6 +996,10 @@ function isJsonRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function normalizeCompactionTokensBefore(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function isSessionEntryType(type: unknown): boolean {
   switch (type) {
     case "message":
@@ -2465,7 +2469,7 @@ export class SessionManager {
       timestamp: new Date().toISOString(),
       summary,
       firstKeptEntryId,
-      tokensBefore,
+      tokensBefore: normalizeCompactionTokensBefore(tokensBefore),
       details,
       fromHook,
     };
