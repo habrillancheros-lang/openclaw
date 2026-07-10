@@ -2799,6 +2799,7 @@ export async function runEmbeddedAttempt(
           agent: activeSession.agent,
           contextWindowTokens: contextTokenBudgetForGuard,
           ...midTurnPrecheckOptions,
+          ownsCompaction: true,
         });
         removeToolResultContextGuard = () => {
           removeGuard();
