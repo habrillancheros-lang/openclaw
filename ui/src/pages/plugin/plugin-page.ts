@@ -3,12 +3,16 @@ import { html, nothing } from "lit";
 import { property, state } from "lit/decorators.js";
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../../api/gateway.ts";
 import type { RouteId } from "../../app-route-paths.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { applicationContext, type ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveEmbedSandbox } from "../../lib/chat/tool-display.ts";
 import { OpenClawLightDomContentsElement } from "../../lit/openclaw-element.ts";
 import { SubscriptionsController } from "../../lit/subscriptions-controller.ts";
-import { pluginTabKey } from "./route.ts";
+import { pluginTabKey, pluginTabSearch } from "./route.ts";
+
+/** Plugin id + tab id of the bundled logbook Control-UI tab (M2 blame deep link). */
+const LOGBOOK_TAB_REF = { pluginId: "logbook", id: "logbook" } as const;
 
 /**
  * Bundled plugin tab views ship with the Control UI and render natively; every
@@ -20,13 +24,30 @@ type BundledPluginTabView = {
     host: object;
     client: GatewayBrowserClient | null;
     connected: boolean;
+    embed?: {
+      embedSandboxMode: ApplicationContext<RouteId>["config"]["current"]["embedSandboxMode"];
+      allowExternalEmbedUrls: boolean;
+    };
     onRequestUpdate?: () => void;
+    // L5: custom widgets need the gateway HTTP base (iframe src) and the session
+    // key (prompt dispatch). Bundled views that don't use them ignore these.
+    basePath?: string;
+    sessionKey?: string;
+    // M2: dashboard blame line links to the logbook tab. Other bundled views ignore it.
+    logbookHref?: string | null;
   }) => unknown;
   stop: (host: object) => void;
 };
 
 // Keyed by pluginId/tabId: tab ids are only unique within their plugin.
 const BUNDLED_TAB_VIEWS: Record<string, () => Promise<BundledPluginTabView>> = {
+  "dashboard/workspaces": async () => {
+    const [view, controller] = await Promise.all([
+      import("./dashboard-view.ts"),
+      import("./dashboard-controller.ts"),
+    ]);
+    return { render: view.renderDashboard, stop: controller.stopDashboard };
+  },
   "codex-supervisor/sessions": async () => {
     const [view, controller] = await Promise.all([
       import("./codex-sessions-view.ts"),
@@ -140,6 +161,23 @@ export class PluginPage extends OpenClawLightDomContentsElement {
     return tabs.find((tab) => tab.pluginId === this.pluginId && tab.id === this.tabId);
   }
 
+  /**
+   * Deep link to the logbook tab for the dashboard blame line (M2), or null when
+   * the logbook tab is not advertised (plugin disabled or scope lacking). The
+   * logbook exposes no per-entry/day URL filter, so the tab root is the closest
+   * derivable target.
+   */
+  private logbookHref(): string | null {
+    const tabs = this.context?.gateway.snapshot.hello?.controlUiTabs ?? [];
+    const hasLogbook = tabs.some(
+      (tab) => tab.pluginId === LOGBOOK_TAB_REF.pluginId && tab.id === LOGBOOK_TAB_REF.id,
+    );
+    if (!hasLogbook) {
+      return null;
+    }
+    return `${pathForRoute("plugin", this.context?.basePath ?? "")}${pluginTabSearch(LOGBOOK_TAB_REF)}`;
+  }
+
   override render() {
     const context = this.context;
     if (!context) {
@@ -153,11 +191,23 @@ export class PluginPage extends OpenClawLightDomContentsElement {
         return nothing;
       }
       const snapshot = context.gateway.snapshot;
+      // Config may be absent in unit harnesses; the dashboard view defaults the
+      // embed policy to strict when `embed` is omitted.
+      const config = context.config?.current;
       return this.bundledView.render({
         host: this.bundledViewHost,
         client: snapshot.client,
         connected: snapshot.connected,
+        embed: config
+          ? {
+              embedSandboxMode: config.embedSandboxMode,
+              allowExternalEmbedUrls: config.allowExternalEmbedUrls,
+            }
+          : undefined,
         onRequestUpdate: () => this.requestUpdate(),
+        basePath: context.basePath,
+        sessionKey: snapshot.sessionKey,
+        logbookHref: this.logbookHref(),
       });
     }
     if (info?.path) {
