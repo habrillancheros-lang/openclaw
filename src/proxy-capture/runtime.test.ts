@@ -1,4 +1,5 @@
 // Proxy capture runtime tests cover session creation and capture lifecycle.
+import { Buffer } from "node:buffer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   registerSecretValueForRedaction,
@@ -10,6 +11,7 @@ import {
   captureWsEvent,
   finalizeDebugProxyCapture,
   initializeDebugProxyCapture,
+  readCapturedResponseBodyBounded,
   type DebugProxyCaptureRuntimeDeps,
 } from "./runtime.js";
 
@@ -524,5 +526,114 @@ describe("debug proxy runtime", () => {
     expect(response?.status).toBe(204);
     expect(response?.contentType).toBeUndefined();
     expect(JSON.parse(String(response?.metaJson))).toMatchObject({ bodyCapture: "unavailable" });
+  });
+});
+
+describe("readCapturedResponseBodyBounded", () => {
+  it("skips body read when content-length exceeds cap (body-less fallback)", async () => {
+    // Force the !body fallback with a mock clone so the content-length
+    // precheck, not the streaming path, rejects the oversized body.
+    // A real Response clone exposes body.getReader in Node 24 and would
+    // enter the streaming branch, never testing this guard.
+    const largeSize = 5 * 1024 * 1024;
+    const arrayBufferSpy = vi.fn();
+    const mockClone = {
+      headers: new Headers({ "content-length": String(largeSize) }),
+      body: null,
+      arrayBuffer: arrayBufferSpy,
+    };
+    const response = {
+      clone: () => mockClone,
+    } as unknown as Response;
+    const { buffer, truncated } = await readCapturedResponseBodyBounded(response, 1024);
+    expect(truncated).toBe(true);
+    expect(buffer.length).toBe(0);
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips body read when content-length is a huge non-safe integer (body-less fallback)", async () => {
+    // Very long digit-only Content-Length values overflow Number parsing and
+    // would bypass a naive Number.isFinite guard, still calling arrayBuffer().
+    const arrayBufferSpy = vi.fn();
+    const mockClone = {
+      headers: new Headers({ "content-length": "9".repeat(100) }),
+      body: null,
+      arrayBuffer: arrayBufferSpy,
+    };
+    const response = {
+      clone: () => mockClone,
+    } as unknown as Response;
+    const { buffer, truncated } = await readCapturedResponseBodyBounded(response, 1024);
+    expect(truncated).toBe(true);
+    expect(buffer.length).toBe(0);
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+  });
+
+  it("reads body via fallback when content-length is within cap", async () => {
+    // Body-less path with a declared length under the cap: must call
+    // arrayBuffer() and return the body.
+    const body = Buffer.from("small");
+    const arrayBufferSpy = vi
+      .fn()
+      .mockResolvedValue(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    const mockClone = {
+      headers: new Headers({ "content-length": String(body.length) }),
+      body: null,
+      arrayBuffer: arrayBufferSpy,
+    };
+    const response = {
+      clone: () => mockClone,
+    } as unknown as Response;
+    const result = await readCapturedResponseBodyBounded(response, 1024);
+    expect(result.truncated).toBe(false);
+    expect(result.buffer.equals(body)).toBe(true);
+    expect(arrayBufferSpy).toHaveBeenCalledOnce();
+  });
+
+  it("reads body via fallback when content-length is missing (within cap)", async () => {
+    // Body-less path without a content-length header: must fall through
+    // to arrayBuffer() and check the actual byte length.
+    const body = Buffer.from("no length header");
+    const arrayBufferSpy = vi
+      .fn()
+      .mockResolvedValue(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    const mockClone = {
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: arrayBufferSpy,
+    };
+    const response = {
+      clone: () => mockClone,
+    } as unknown as Response;
+    const result = await readCapturedResponseBodyBounded(response, 4096);
+    expect(result.truncated).toBe(false);
+    expect(result.buffer.equals(body)).toBe(true);
+    expect(arrayBufferSpy).toHaveBeenCalledOnce();
+  });
+
+  it("reads body when content-length is within cap", async () => {
+    const body = Buffer.from("small");
+    const response = new Response(body, {
+      headers: { "content-length": String(body.length) },
+    });
+    const { buffer, truncated } = await readCapturedResponseBodyBounded(response, 1024);
+    expect(truncated).toBe(false);
+    expect(buffer.equals(body)).toBe(true);
+  });
+
+  it("reads body when content-length is missing (within cap)", async () => {
+    const body = Buffer.from("no length header");
+    const response = new Response(body);
+    const { buffer, truncated } = await readCapturedResponseBodyBounded(response, 4096);
+    expect(truncated).toBe(false);
+    expect(buffer.equals(body)).toBe(true);
+  });
+
+  it("handles stream body (regression guard)", async () => {
+    const data = new Uint8Array(100).fill(97);
+    const response = new Response(new Blob([data]).stream());
+    const { buffer, truncated } = await readCapturedResponseBodyBounded(response, 200);
+    expect(truncated).toBe(false);
+    expect(buffer.length).toBe(100);
   });
 });
