@@ -57,4 +57,55 @@ describe("scpFile", () => {
     await expect(resultPromise).rejects.toThrow("spawn failed");
     expect(kill).not.toHaveBeenCalled();
   });
+
+  it("passes AbortSignal to spawn options when provided", async () => {
+    const { child } = createChild();
+    const ac = new AbortController();
+
+    const resultPromise = testing.scpFile("host", "/remote/path", "/local/path", ac.signal);
+    child.emit("close", 0);
+    await expect(resultPromise).resolves.toBeUndefined();
+
+    expect(spawnMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Array),
+      expect.objectContaining({ signal: ac.signal }),
+    );
+  });
+
+  it("calls scpFile without signal for backward compatibility", async () => {
+    const { child } = createChild();
+
+    const resultPromise = testing.scpFile("host", "/remote/path", "/local/path");
+    child.emit("close", 0);
+    await expect(resultPromise).resolves.toBeUndefined();
+
+    expect(spawnMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Array),
+      expect.not.objectContaining({ signal: expect.anything() }),
+    );
+  });
+
+  it("defers AbortError until close so tmp dir is not removed early", async () => {
+    const { child } = createChild();
+
+    const abortErr = Object.assign(new Error("The operation was aborted"), {
+      name: "AbortError",
+    });
+
+    const resultPromise = testing.scpFile("host", "/remote/path", "/local/path");
+    child.emit("error", abortErr);
+
+    // AbortError must not settle the promise — close is authoritative
+    const settled = await Promise.race([
+      resultPromise.then(() => "resolved"),
+      new Promise((r) => setTimeout(() => r("timeout"), 100)),
+    ]);
+    expect(settled).toBe("timeout");
+
+    // close fires afterward — now it rejects with the stored abort error
+    child.emit("close", null);
+    await expect(resultPromise).rejects.toThrow("The operation was aborted");
+  });
 });
