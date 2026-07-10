@@ -445,6 +445,7 @@ export const CronJobStateSchema = Type.Object(
     triggerEvalCount: Type.Optional(Type.Integer({ minimum: 0 })),
     lastTriggerFireAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     triggerState: Type.Optional(Type.Unknown()),
+    lastRunWasManual: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -472,6 +473,7 @@ const CronJobStatePatchSchema = Type.Object(
     triggerEvalCount: Type.Optional(Type.Integer({ minimum: 0 })),
     lastTriggerFireAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
     triggerState: Type.Optional(Type.Unknown()),
+    lastRunWasManual: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
