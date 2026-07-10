@@ -48,3 +48,4 @@ export {
 export { getInspectableActiveTaskRestartBlockers } from "../../tasks/task-registry.maintenance.js";
 export { reloadTaskRegistryFromStore } from "../../tasks/runtime-internal.js";
 export { abortPendingChannelReloads } from "../../gateway/server-reload-handlers.js";
+export { clearPluginCachesForInProcessRestart } from "../../plugins/loader.js";

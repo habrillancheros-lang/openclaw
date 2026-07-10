@@ -873,6 +873,7 @@ export async function runGatewayLoop(params: {
       // cancelled/completed work is not kept alive by old in-memory maps.
       const {
         abortActiveCronTaskRuns,
+        clearPluginCachesForInProcessRestart,
         advanceCronActiveJobGeneration,
         reloadTaskRegistryFromStore,
         retireActiveCronTaskRunTracking,
@@ -898,6 +899,10 @@ export async function runGatewayLoop(params: {
       resetCronActiveJobs();
       resetAllLanes();
       clearRuntimeConfigSnapshot();
+      // Plugin registries/manifests are process-stable; an explicit in-process restart
+      // is the reload boundary, so drop them or updated workspace plugin code on disk
+      // never loads while the restart still logs "registered" (#103571).
+      clearPluginCachesForInProcessRestart();
       resetGatewayRestartStateForInProcessRestart();
       reloadTaskRegistryFromStore();
       markGatewayRestartTrace("restart.next-start");
