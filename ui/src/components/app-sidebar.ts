@@ -205,6 +205,9 @@ class AppSidebar extends OpenClawLightDomContentsElement {
   @state() private sessionsResult: SessionsListResult | null = null;
   @state() private sessionsAgentId: string | null = null;
   @state() private sessionsLoading = false;
+  @state() private sessionsAllAgents = false;
+  @state() private allAgentsResult: SessionsListResult | null = null;
+  @state() private allAgentsLoading = false;
 
   private readonly subscriptions = new SubscriptionsController(this);
   private customizeMenuTrigger: HTMLElement | null = null;
@@ -215,8 +218,14 @@ class AppSidebar extends OpenClawLightDomContentsElement {
   private sessionCreatedOrder = new Map<string, number>();
   private sessionsSource: SessionCapability | null = null;
   private reconnectListRevision: number | null = null;
+  private allAgentsRequestId = 0;
+  private allAgentsRequestRevision: number | null = null;
+  private allAgentsRefreshRevision = -1;
+  private allAgentsRefreshQueued = false;
+  private allAgentsForceRefreshQueued = false;
   private gatewaySource: ApplicationContext<RouteId>["gateway"] | null = null;
   private gatewayClient: GatewayBrowserClient | null = null;
+  private gatewayConnected: boolean | null = null;
   private readonly routePreloadTimers = new Map<
     EventTarget,
     ReturnType<typeof globalThis.setTimeout>
@@ -237,7 +246,11 @@ class AppSidebar extends OpenClawLightDomContentsElement {
       )
       .effect(
         () => this.context?.sessions,
-        (sessions) => sessions.subscribeCreated((key) => this.promoteCreatedSession(key)),
+        (sessions) =>
+          sessions.subscribeCreated((key) => {
+            this.promoteCreatedSession(key);
+            this.refreshAllAgentsAfterSessionCreated(sessions);
+          }),
       )
       .watch(
         () => this.context?.agents,
@@ -251,8 +264,10 @@ class AppSidebar extends OpenClawLightDomContentsElement {
 
   override disconnectedCallback() {
     this.dismissTransientMenus();
+    this.resetAllAgentsState();
     this.gatewaySource = null;
     this.gatewayClient = null;
+    this.gatewayConnected = null;
     for (const timer of this.routePreloadTimers.values()) {
       globalThis.clearTimeout(timer);
     }
@@ -309,6 +324,7 @@ class AppSidebar extends OpenClawLightDomContentsElement {
       }
     }
     this.sessionsLoading = snapshot.loading;
+    this.refreshAllAgentsIfStale(sessions);
   };
 
   private synchronizeSessions(sessions: SessionCapability) {
@@ -321,18 +337,39 @@ class AppSidebar extends OpenClawLightDomContentsElement {
 
   private synchronizeGateway(gateway: ApplicationContext<RouteId>["gateway"]) {
     const client = gateway.snapshot.client;
-    if (gateway === this.gatewaySource && client === this.gatewayClient) {
+    const connected = gateway.snapshot.connected;
+    const sourceChanged = gateway !== this.gatewaySource;
+    const clientChanged = client !== this.gatewayClient;
+    const connectionChanged = connected !== this.gatewayConnected;
+    if (!sourceChanged && !clientChanged && !connectionChanged) {
       return;
     }
-    this.clearSessionCache();
+    if (sourceChanged || clientChanged) {
+      this.clearSessionCache();
+    } else {
+      this.resetAllAgentsState();
+    }
     this.gatewaySource = gateway;
     this.gatewayClient = client;
+    this.gatewayConnected = connected;
+  }
+
+  private resetAllAgentsState() {
+    this.allAgentsRequestId += 1;
+    this.allAgentsRequestRevision = null;
+    this.allAgentsRefreshRevision = -1;
+    this.allAgentsRefreshQueued = false;
+    this.allAgentsForceRefreshQueued = false;
+    this.sessionsAllAgents = false;
+    this.allAgentsResult = null;
+    this.allAgentsLoading = false;
   }
 
   private clearSessionCache() {
     this.reconnectListRevision = null;
     this.sessionsResult = null;
     this.sessionsAgentId = null;
+    this.resetAllAgentsState();
     this.sessionRowsByAgent = {};
     this.sessionCreatedOrder.clear();
   }
@@ -420,14 +457,16 @@ class AppSidebar extends OpenClawLightDomContentsElement {
   private getSessionNavigationState() {
     const context = this.context;
     const routeSessionKey = this.getRouteSessionKey();
+    const useAllAgentsResult = this.sessionsAllAgents && this.allAgentsResult !== null;
     const navigation = resolveSessionNavigation({
-      result: this.sessionsResult,
-      resultAgentId: this.sessionsAgentId,
+      result: useAllAgentsResult ? this.allAgentsResult : this.sessionsResult,
+      resultAgentId: useAllAgentsResult ? null : this.sessionsAgentId,
       sessionKey: routeSessionKey,
       assistantAgentId:
         context?.agentSelection.state.selectedId ?? context?.gateway.snapshot.assistantAgentId,
       hello: context?.gateway.snapshot.hello,
       compareSessions: this.compareSidebarSessionRows,
+      allAgents: useAllAgentsResult,
     });
     const highlightCurrentSession = this.activeRouteId === "chat";
     const toSidebarSession = (row: SessionsListResult["sessions"][number]) => ({
@@ -1609,6 +1648,19 @@ class AppSidebar extends OpenClawLightDomContentsElement {
           <div class="sidebar-recent-sessions__head sidebar-recent-sessions__head--root">
             <span class="sidebar-recent-sessions__label-text">${t("sessionsView.title")}</span>
             ${this.renderAgentScope(routeSessionKey, selectedAgentId)}
+            <button
+              type="button"
+              class="sidebar-recent-sessions__scope"
+              data-sidebar-all-agents="true"
+              aria-label=${t("workboard.allAgents")}
+              aria-pressed=${String(this.sessionsAllAgents)}
+              aria-busy=${String(this.sessionsAllAgents && this.allAgentsLoading)}
+              title=${t("workboard.allAgents")}
+              ?disabled=${!this.connected}
+              @click=${this.toggleSessionsAgentScope}
+            >
+              ${t("workboard.allAgents")}
+            </button>
             ${this.sessionsGrouping === "category"
               ? html`
                   <button
@@ -1648,6 +1700,135 @@ class AppSidebar extends OpenClawLightDomContentsElement {
       </section>
     `;
   }
+
+  private canApplyAllAgentsRequest(sessions: SessionCapability, requestId: number): boolean {
+    const gateway = this.context?.gateway;
+    if (!gateway) {
+      return false;
+    }
+    return (
+      requestId === this.allAgentsRequestId &&
+      this.sessionsAllAgents &&
+      this.sessionsSource === sessions &&
+      this.context?.sessions === sessions &&
+      gateway === this.gatewaySource &&
+      gateway.snapshot.client === this.gatewayClient &&
+      gateway.snapshot.connected
+    );
+  }
+
+  private refreshAllAgentsIfStale(sessions: SessionCapability) {
+    if (
+      !this.sessionsAllAgents ||
+      sessions.canonicalListRevision <= this.allAgentsRefreshRevision
+    ) {
+      return;
+    }
+    this.loadAllAgentsSessions(sessions);
+  }
+
+  private refreshAllAgentsAfterSessionCreated(sessions: SessionCapability) {
+    if (!this.sessionsAllAgents || this.sessionsSource !== sessions) {
+      return;
+    }
+    if (this.allAgentsRequestRevision !== null) {
+      this.allAgentsRefreshQueued = true;
+      this.allAgentsForceRefreshQueued = true;
+      return;
+    }
+    this.loadAllAgentsSessions(sessions, {
+      force: sessions.canonicalListRevision <= this.allAgentsRefreshRevision,
+    });
+  }
+
+  private loadAllAgentsSessions(
+    sessions: SessionCapability,
+    options: { force?: boolean; initial?: boolean } = {},
+  ) {
+    if (
+      !this.sessionsAllAgents ||
+      !this.connected ||
+      this.sessionsSource !== sessions ||
+      this.context?.sessions !== sessions
+    ) {
+      return;
+    }
+    const revision = sessions.canonicalListRevision;
+    if (this.allAgentsRequestRevision !== null) {
+      if (revision > this.allAgentsRequestRevision) {
+        this.allAgentsRefreshQueued = true;
+      }
+      return;
+    }
+    if (!options.force && revision <= this.allAgentsRefreshRevision) {
+      return;
+    }
+
+    const requestId = ++this.allAgentsRequestId;
+    this.allAgentsRequestRevision = revision;
+    this.allAgentsRefreshRevision = revision;
+    this.allAgentsLoading = true;
+    void sessions
+      .list({})
+      .then((result) => {
+        if (!this.canApplyAllAgentsRequest(sessions, requestId)) {
+          return;
+        }
+        if (sessions.canonicalListRevision !== revision) {
+          this.allAgentsRefreshQueued = true;
+          return;
+        }
+        if (!result) {
+          if (options.initial) {
+            this.resetAllAgentsState();
+          }
+          return;
+        }
+        this.allAgentsResult = result;
+        for (const row of result.sessions) {
+          if (row.key && !this.sessionCreatedOrder.has(row.key)) {
+            this.sessionCreatedOrder.set(row.key, this.sessionCreatedOrder.size);
+          }
+        }
+      })
+      .catch(() => {
+        if (options.initial && this.canApplyAllAgentsRequest(sessions, requestId)) {
+          this.resetAllAgentsState();
+        }
+      })
+      .finally(() => {
+        if (!this.canApplyAllAgentsRequest(sessions, requestId)) {
+          return;
+        }
+        this.allAgentsRequestRevision = null;
+        if (
+          this.allAgentsRefreshQueued ||
+          sessions.canonicalListRevision > this.allAgentsRefreshRevision
+        ) {
+          const force = this.allAgentsForceRefreshQueued;
+          this.allAgentsRefreshQueued = false;
+          this.allAgentsForceRefreshQueued = false;
+          this.loadAllAgentsSessions(sessions, { force });
+          return;
+        }
+        this.allAgentsLoading = false;
+      });
+  }
+
+  private readonly toggleSessionsAgentScope = () => {
+    const sessions = this.context?.sessions;
+    if (!sessions || !this.connected) {
+      return;
+    }
+    if (this.sessionsAllAgents) {
+      this.resetAllAgentsState();
+      return;
+    }
+
+    this.sessionsAllAgents = true;
+    this.allAgentsResult = null;
+    this.loadAllAgentsSessions(sessions, { force: true, initial: true });
+  };
 
   /** Compact agent scope switcher for the ungrouped session header. */
   private renderAgentScope(sessionKey: string, selectedAgentId: string) {
