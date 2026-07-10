@@ -48,6 +48,10 @@ openclaw approvals get --gateway
 
 `get` shows the effective exec policy for the target: the requested `tools.exec` policy, the host approvals-file policy, and the merged effective result. Nodes with a host-native policy, such as the Windows companion, show that policy directly instead of applying OpenClaw approvals-file policy math.
 
+<Note>
+Per-session `/exec` overrides are not included. Send `/exec` in the target chat or cron session to inspect them.
+</Note>
+
 Precedence:
 
 - The host approvals file is the enforceable source of truth.
