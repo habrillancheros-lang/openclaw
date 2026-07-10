@@ -1,6 +1,7 @@
 // Assistant visible text helpers strip hidden reasoning and control marker text.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
+import { escapeAssistantTranscriptRoleHeaders } from "./assistant-transcript-role-headers.js";
 import { findCodeRegions, isInsideCode } from "./code-regions.js";
 import { stripModelSpecialTokens } from "./model-special-tokens.js";
 import {
@@ -23,7 +24,6 @@ const INTERNAL_COMPACT_COMMAND_TRACE_LINE_RE =
   /^(?:>\s*)?🛠️\s*(?:(?:(?:elevated|pty)\b\s*(?:·|,)\s*)+)?(?:`{1,2}\s*\S|(?:run|check|fetch|pull|push|view|show|list|switch|create|merge|rebase|stage|restore|reset|stash|search|find|print|copy|move|remove|install|start|cd|git|pnpm|npm|yarn|bun|node|python|python3|bash|sh)\b)/i;
 const INTERNAL_CHANNEL_TRACE_LINE_RE =
   /^(?:>\s*)?(?:tool[-_ ]?call|tool[-_ ]?result|function[-_ ]?call)\s*[:=]/i;
-
 /**
  * Strip XML-style tool call tags that models sometimes emit as plain text.
  * This stateful pass hides content from an opening tag through the matching
@@ -296,7 +296,6 @@ function isAdjacentToStrippedToolCallBlock(
   }
   return true;
 }
-
 function findMatchingToolCallCloseIndex(text: string, start: number, tagName: string): number {
   for (let idx = start; idx < text.length; idx += 1) {
     if (text[idx] !== "<") {
@@ -1047,6 +1046,7 @@ function applyAssistantVisibleTextStagePipeline(
     if (!options.preserveDowngradedToolText) {
       cleaned = stripDowngradedToolCallText(cleaned);
     }
+    cleaned = escapeAssistantTranscriptRoleHeaders(cleaned);
     return cleaned;
   };
 

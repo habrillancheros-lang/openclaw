@@ -4,6 +4,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AssistantMessage } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { detectAssistantTranscriptRoleHeaderText } from "../shared/text/assistant-transcript-role-headers.js";
 import { detectToolCallShapedText } from "../shared/text/tool-call-shaped-text.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { normalizeToolName } from "./tool-policy.js";
@@ -87,6 +88,33 @@ export function warnIfAssistantEmittedToolText(
       pattern: detection.kind,
       ...(detection.toolName ? { toolName: detection.toolName } : {}),
       ...(registeredTool !== undefined ? { registeredTool } : {}),
+    },
+  );
+}
+
+/** Log a diagnostic when assistant text resembles a fresh transcript role turn. */
+export function warnIfAssistantEmittedTranscriptRoleHeader(
+  ctx: EmbeddedAgentSubscribeContext,
+  assistantMessage: AssistantMessage,
+) {
+  const detection = detectAssistantTranscriptRoleHeaderText(
+    extractAssistantTextForToolDiagnostics(assistantMessage),
+  );
+  if (!detection) {
+    return;
+  }
+  const provider = normalizeOptionalString((assistantMessage as { provider?: unknown }).provider);
+  const model = normalizeOptionalString((assistantMessage as { model?: unknown }).model);
+  const sessionId = normalizeOptionalString((ctx.params.session as { id?: unknown }).id);
+  ctx.log.warn(
+    "Assistant reply contains transcript-role-looking text; treating it as inert assistant text.",
+    {
+      runId: ctx.params.runId,
+      ...(sessionId ? { sessionId } : {}),
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      pattern: detection.kind,
+      ...(detection.role ? { role: detection.role } : {}),
     },
   );
 }

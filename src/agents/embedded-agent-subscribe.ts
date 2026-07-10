@@ -15,6 +15,7 @@ import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { formatToolAggregate } from "../auto-reply/tool-meta.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { escapeAssistantTranscriptRoleHeaders } from "../shared/text/assistant-transcript-role-headers.js";
 import { findFinalTagMatches } from "../shared/text/final-tags.js";
 import { hasOrphanReasoningCloseBoundary } from "../shared/text/reasoning-tags.js";
 import { parseInlineDirectives } from "../utils/directive-tags.js";
@@ -1001,12 +1002,13 @@ export function subscribeEmbeddedAgentSession(params: SubscribeEmbeddedAgentSess
     }
     // Strip <think> and <final> blocks across chunk boundaries to avoid leaking reasoning.
     // Also strip downgraded tool call text ([Tool Call: ...], [Historical context: ...], etc.).
-    const blockReplyText = stripDowngradedToolCallText(
+    const strippedBlockReplyText = stripDowngradedToolCallText(
       stripBlockTags(text, state.blockState, {
         final: options?.final === true,
         completeMarkdownChunk: options?.completeMarkdownChunk === true,
       }),
     ).trimEnd();
+    const blockReplyText = escapeAssistantTranscriptRoleHeaders(strippedBlockReplyText);
     if (!blockReplyText) {
       return;
     }
