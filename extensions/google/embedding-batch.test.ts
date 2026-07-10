@@ -70,7 +70,7 @@ function singleRequest(): GeminiBatchRequest[] {
   ];
 }
 
-function makeOversizedResponse(): {
+function makeOversizedResponse(opts?: { status?: number }): {
   response: Response;
   getReadCount: () => number;
   wasCanceled: () => boolean;
@@ -94,7 +94,7 @@ function makeOversizedResponse(): {
           canceled = true;
         },
       }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
+      { status: opts?.status ?? 200, headers: { "Content-Type": "application/json" } },
     ),
     getReadCount: () => readCount,
     wasCanceled: () => canceled,
@@ -160,6 +160,70 @@ describe("Google embedding-batch bounded JSON reads", () => {
 
     expect(streamed.wasCanceled()).toBe(true);
     expect(streamed.getReadCount()).toBeLessThan(20);
+  });
+
+  it("bounds a non-404 batch-create error response and cancels the stream (#103472)", async () => {
+    // Use error status (503) so the response hits the non-404 error branch
+    // that calls createProviderHttpError — the exact path this PR changes.
+    const oversized = makeOversizedResponse({ status: 503 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = fetchInputUrl(input);
+        if (url.includes("/upload/")) {
+          return jsonResponse({ name: "files/f-ok" });
+        }
+        if (url.includes(":asyncBatchEmbedContent")) {
+          return oversized.response;
+        }
+        return new Response("unexpected", { status: 500 });
+      }),
+    );
+
+    await expect(
+      runGeminiEmbeddingBatches({
+        gemini: makeGeminiClient(),
+        agentId: "main",
+        requests: singleRequest(),
+        wait: true,
+        concurrency: 1,
+        pollIntervalMs: 50,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toThrow(/gemini\.batch-create/);
+
+    // Error response body must be cancelled after the bounded read.
+    expect(oversized.wasCanceled()).toBe(true);
+    // Body consumption must stop early (before the full 20 MiB stream).
+    expect(oversized.getReadCount()).toBeLessThan(20);
+  });
+
+  it("preserves the specialized 404 guidance for batch-create (#103472)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = fetchInputUrl(input);
+        if (url.includes("/upload/")) {
+          return jsonResponse({ name: "files/f-ok" });
+        }
+        if (url.includes(":asyncBatchEmbedContent")) {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response("unexpected", { status: 500 });
+      }),
+    );
+
+    await expect(
+      runGeminiEmbeddingBatches({
+        gemini: makeGeminiClient(),
+        agentId: "main",
+        requests: singleRequest(),
+        wait: true,
+        concurrency: 1,
+        pollIntervalMs: 50,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toThrow(/asyncBatchEmbedContent not available/);
   });
 
   it("bounds oversized batch-status poll JSON response and cancels the stream", async () => {
