@@ -89,11 +89,34 @@ function isJsonRpcRequest(message: unknown): message is JsonRpcRequest {
   return isRecord(message) && message.jsonrpc === "2.0" && typeof message.method === "string";
 }
 
+function isJsonRpcNotification(message: JsonRpcRequest): boolean {
+  return !Object.hasOwn(message, "id");
+}
+
+function isPreResolutionJsonRpcNotification(message: unknown): message is JsonRpcRequest {
+  if (!isJsonRpcRequest(message) || !isJsonRpcNotification(message)) {
+    return false;
+  }
+  return (
+    message.method === "tools/list" ||
+    message.method === "notifications/initialized" ||
+    message.method === "notifications/cancelled"
+  );
+}
+
+function isPreResolutionJsonRpcNotificationBatch(messages: unknown[]): boolean {
+  return messages.every(isPreResolutionJsonRpcNotification);
+}
+
 function jsonRpcInternalError(parsed: JsonRpcRequest | JsonRpcRequest[] | undefined) {
   if (Array.isArray(parsed)) {
-    return parsed.map((message) =>
-      jsonRpcError(readJsonRpcRequestId(message), -32603, "Internal error"),
-    );
+    const responses = parsed
+      .filter((message) => !isJsonRpcRequest(message) || !isJsonRpcNotification(message))
+      .map((message) => jsonRpcError(readJsonRpcRequestId(message), -32603, "Internal error"));
+    return responses.length === 0 ? null : responses;
+  }
+  if (isJsonRpcRequest(parsed) && isJsonRpcNotification(parsed)) {
+    return null;
   }
   return jsonRpcError(readJsonRpcRequestId(parsed), -32603, "Internal error");
 }
@@ -202,6 +225,12 @@ export async function startMcpLoopbackServer(port = 0): Promise<{
         const body = await readMcpHttpBody(req, { timeoutMs: resolveMcpHttpBodyTimeoutMs() });
         parsed = parseMcpJsonBody(body);
         const messages = Array.isArray(parsed) ? parsed : [parsed];
+        if (isPreResolutionJsonRpcNotificationBatch(messages)) {
+          markMcpLoopbackRequestClassified(cliRequestCaptureHandle);
+          res.writeHead(202);
+          res.end();
+          return;
+        }
         cliCaptureHandles = messages.map((message) => {
           if (
             !cliRequestCaptureHandle ||
@@ -298,7 +327,7 @@ export async function startMcpLoopbackServer(port = 0): Promise<{
           } finally {
             markMcpLoopbackToolCallFinished(cliCaptureHandle);
           }
-          if (response !== null) {
+          if (response !== null && !isJsonRpcNotification(message)) {
             const responseToolName =
               message.method === "tools/call" && isRecord(message.params)
                 ? message.params.name
@@ -345,8 +374,14 @@ export async function startMcpLoopbackServer(port = 0): Promise<{
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify(jsonRpcError(null, -32700, "Parse error")));
           } else {
-            res.writeHead(500, { "Content-Type": "application/json" });
-            res.end(JSON.stringify(jsonRpcInternalError(parsed)));
+            const internalError = jsonRpcInternalError(parsed);
+            if (internalError === null) {
+              res.writeHead(202);
+              res.end();
+            } else {
+              res.writeHead(500, { "Content-Type": "application/json" });
+              res.end(JSON.stringify(internalError));
+            }
           }
         }
       } finally {
