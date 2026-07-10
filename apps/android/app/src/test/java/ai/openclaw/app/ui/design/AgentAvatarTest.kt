@@ -6,8 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AgentAvatarTest {
-  private fun agent(avatar: String? = null, avatarUrl: String? = null) =
-    GatewayAgentSummary(id = "a", name = "Agent", emoji = null, avatar = avatar, avatarUrl = avatarUrl)
+  private fun agent(
+    avatar: String? = null,
+    avatarUrl: String? = null,
+  ) = GatewayAgentSummary(id = "a", name = "Agent", emoji = null, avatar = avatar, avatarUrl = avatarUrl)
 
   @Test
   fun returnsBase64BodyFromDataImageUrl() {
