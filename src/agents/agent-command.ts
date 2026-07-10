@@ -112,6 +112,7 @@ import {
 import { resolveAgentRunContext } from "./command/run-context.js";
 import { clearRotatedSessionMetadata, resolveSession } from "./command/session.js";
 import type { AgentCommandIngressOpts, AgentCommandOpts } from "./command/types.js";
+import { releaseWorktreeLeaseAndSessionAdmission } from "./command/worktree-lease.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
@@ -2606,8 +2607,10 @@ async function agentCommandInternal(
       }
     });
   } finally {
-    await releaseWorktreeLease?.();
-    sessionWorkAdmission.release();
+    await releaseWorktreeLeaseAndSessionAdmission({
+      releaseWorktreeLease,
+      releaseSessionWorkAdmission: () => sessionWorkAdmission.release(),
+    });
     if (internalModelRunArtifacts) {
       // Compaction may rotate a private transcript. Clean every owned identity
       // only after delivery, then remove each transcript after its sidecars.
