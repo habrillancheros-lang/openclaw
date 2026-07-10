@@ -1396,6 +1396,7 @@ async function finalizeCronRun(params: {
     timeoutMs: prepared.timeoutMs,
     resolvedDelivery: prepared.resolvedDelivery,
     deliveryRequested: prepared.deliveryRequested,
+    deliveryTargetExplicit: hasExplicitCronDeliveryTarget(prepared.deliveryPlan),
     skipHeartbeatDelivery,
     sourceDeliveryOutcome,
     deliveryBestEffort: resolveCronDeliveryBestEffort(prepared.input.job),
@@ -1427,6 +1428,7 @@ async function finalizeCronRun(params: {
   if (deliveryResult.result) {
     const resultWithDeliveryMeta: RunCronAgentTurnResult = {
       ...deliveryResult.result,
+      delivered: deliveryResult.result.delivered ?? deliveryResult.delivered,
       deliveryAttempted:
         deliveryResult.result.deliveryAttempted ?? deliveryResult.deliveryAttempted,
       delivery: deliveryTrace,
@@ -1445,7 +1447,7 @@ async function finalizeCronRun(params: {
       return resultWithDeliveryMeta;
     }
     return resolveRunOutcome({
-      delivered: deliveryResult.result.delivered,
+      delivered: deliveryResult.result.delivered ?? deliveryResult.delivered,
       deliveryAttempted: resultWithDeliveryMeta.deliveryAttempted,
       delivery: deliveryTrace,
     });
