@@ -1,5 +1,6 @@
-// Web media tests cover loading media for web UI and browser surfaces.
 import fs from "node:fs/promises";
+// Web media tests cover loading media for web UI and browser surfaces.
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1188,6 +1189,59 @@ describe("loadWebMedia", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("aborts a real stalled HTTP server via the overall timeoutMs deadline", async () => {
+    // Real behavior proof for the shared-loader seam: start a Node.js HTTP
+    // server that accepts the connection but never sends response headers,
+    // then call loadWebMediaRaw with the shared `timeoutMs` option using the
+    // default fetch. Proves the AbortSignal fires at the deadline through
+    // the full production path (fetchWithSsrFGuard -> buildTimeoutAbortSignal
+    // -> init.signal -> globalThis.fetch), and surfaces the exact error
+    // shape the Tlon download/upload callers will propagate.
+    const timeoutMs = 400;
+    const startedAt = Date.now();
+    const server = http.createServer(() => {
+      // Intentionally never call res.writeHead/end — withhold headers forever.
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("expected a numeric port");
+    }
+    const port = address.port;
+    let surfacedError: unknown;
+    try {
+      try {
+        await loadWebMediaRaw(`http://127.0.0.1:${port}/photo.png`, {
+          maxBytes: 1024 * 1024,
+          timeoutMs,
+          readIdleTimeoutMs: 30_000,
+          ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        });
+      } catch (err) {
+        surfacedError = err;
+      }
+    } finally {
+      server.close();
+    }
+    const elapsed = Date.now() - startedAt;
+    expect(surfacedError).toBeDefined();
+    // Lower bound proves we waited for the timeout (not the 15-min default).
+    expect(elapsed).toBeGreaterThanOrEqual(timeoutMs - 50);
+    // Upper bound proves it didn't fall back to the production 15-min ceiling.
+    expect(elapsed).toBeLessThan(timeoutMs + 5_000);
+    // Assert the exact error shape the Tlon callers will propagate upstream.
+    const err = surfacedError as {
+      name?: string;
+      code?: string;
+      message?: string;
+      cause?: { name?: string; message?: string };
+    };
+    expect(err.name).toBe("MediaFetchError");
+    expect(err.code).toBe("fetch_failed");
+    expect(err.message).toMatch(/request timed out/i);
+    expect(err.cause?.name).toBe("TimeoutError");
   });
 
   it("loads a valid remote PDF when the raw web media read stays active", async () => {
