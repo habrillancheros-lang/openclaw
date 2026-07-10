@@ -220,7 +220,7 @@ describe("createCopilotByokProxy", () => {
           },
         }),
         duplex: "half",
-      });
+      } as RequestInit);
 
       expect(response.status).toBe(413);
       expect(await response.text()).toBe("Payload too large");
