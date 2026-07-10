@@ -5,9 +5,16 @@ import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  isRequestBodyLimitError,
+  readRequestBodyWithLimit,
+  requestBodyErrorToText,
+} from "openclaw/plugin-sdk/webhook-ingress";
 import type { ResolvedCopilotProvider } from "./provider-bridge.js";
 
 const LOOPBACK_HOST = "127.0.0.1";
+const PROXY_MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
+const PROXY_REQUEST_BODY_TIMEOUT_MS = 30_000;
 
 type CopilotByokProxyHandle = {
   close: () => Promise<void>;
@@ -115,6 +122,12 @@ async function handleProxyRequest(
       res.end("Not found");
       return;
     }
+    if (isProxyRequestBodyTooLarge(req)) {
+      res.writeHead(413);
+      res.end(requestBodyErrorToText("PAYLOAD_TOO_LARGE"));
+      req.resume();
+      return;
+    }
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
     guarded = await fetchWithSsrFGuard({
       url: url.toString(),
@@ -147,6 +160,17 @@ async function handleProxyRequest(
     );
   } catch (error) {
     if (res.destroyed || res.writableEnded) {
+      return;
+    }
+    if (isRequestBodyLimitError(error)) {
+      res.writeHead(error.statusCode);
+      res.end(requestBodyErrorToText(error.code));
+      // Stop ingesting the request body now that the error response has been
+      // flushed. destroyOnError was disabled so the shared socket stayed open
+      // for the response; the request stream is no longer needed.
+      if (!req.destroyed) {
+        req.destroy();
+      }
       return;
     }
     if (res.headersSent) {
@@ -210,12 +234,28 @@ function isNonceProtectedProxyRequest(req: IncomingMessage, proxyPathPrefix: str
   );
 }
 
-async function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+function isProxyRequestBodyTooLarge(req: IncomingMessage): boolean {
+  const header = req.headers["content-length"];
+  const raw = Array.isArray(header) ? header[0] : header;
+  if (typeof raw !== "string") {
+    return false;
   }
-  return chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+  const declaredLength = Number.parseInt(raw, 10);
+  return Number.isFinite(declaredLength) && declaredLength > PROXY_MAX_REQUEST_BODY_BYTES;
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer | undefined> {
+  const body = await readRequestBodyWithLimit(req, {
+    encoding: "latin1",
+    maxBytes: PROXY_MAX_REQUEST_BODY_BYTES,
+    timeoutMs: PROXY_REQUEST_BODY_TIMEOUT_MS,
+    // Keep the socket alive so the proxy can deliver a proper HTTP error
+    // response (413/408) before tearing down the connection. The catch
+    // block below destroys the request after writing the response to stop
+    // further data ingestion.
+    destroyOnError: false,
+  });
+  return body.length > 0 ? Buffer.from(body, "latin1") : undefined;
 }
 
 function toFetchBody(body: Buffer): Uint8Array<ArrayBuffer> {
