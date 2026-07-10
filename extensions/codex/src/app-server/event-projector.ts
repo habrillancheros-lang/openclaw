@@ -26,6 +26,7 @@ import { generatedImageAssetFromBase64 } from "openclaw/plugin-sdk/image-generat
 import type { AssistantMessage, Usage } from "openclaw/plugin-sdk/llm";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import { CODEX_TOOL_PROGRESS_KIND } from "openclaw/plugin-sdk/reply-payload";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveCodexToolAbortTerminalReason } from "./dynamic-tool-execution.js";
 import { resolveCodexLocalRuntimeAttribution } from "./local-runtime-attribution.js";
@@ -2016,6 +2017,9 @@ export class CodexAppServerEventProjector {
       void Promise.resolve(
         this.params.onToolResult?.({
           text,
+          ...(this.shouldMarkToolResultAsProgressChrome()
+            ? { channelData: { openclawProgressKind: CODEX_TOOL_PROGRESS_KIND } }
+            : {}),
           ...(params.isError === true ? { isError: true } : {}),
         }),
       ).catch(() => {
@@ -2024,6 +2028,10 @@ export class CodexAppServerEventProjector {
     } catch {
       // Tool progress delivery is best-effort and should not affect the turn.
     }
+  }
+
+  private shouldMarkToolResultAsProgressChrome(): boolean {
+    return this.params.verboseLevel !== "on" && this.params.verboseLevel !== "full";
   }
 
   private shouldEmitToolResult(): boolean {

@@ -785,6 +785,33 @@ describe("deliverReplies message_sent hook", () => {
     expect(triggerInternalHook).not.toHaveBeenCalled();
   });
 
+  it("maps canonical Codex tool progress payloads to typed Slack suppression", async () => {
+    messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
+    sendMock.mockResolvedValue({ messageId: "suppressed", channelId: "C123", suppressed: true });
+
+    const result = await deliverReplies(
+      baseParams({
+        replyThreadTs: "171234.000",
+        replies: [
+          {
+            text: "🛠️ `run tests (workspace)`",
+            channelData: { openclawProgressKind: "codex-tool-progress" },
+          },
+        ],
+      }),
+    );
+
+    expect(sendMock).toHaveBeenCalledOnce();
+    const options = requireSendCall()[2];
+    expect(options).toMatchObject({
+      progressChrome: true,
+      threadTs: "171234.000",
+    });
+    expect(result).toBeUndefined();
+    expect(messageHookRunner.runMessageSent).not.toHaveBeenCalled();
+    expect(triggerInternalHook).not.toHaveBeenCalled();
+  });
+
   it("preserves final reply delivery after a suppressed progress reply", async () => {
     messageHookRunner.hasHooks.mockImplementation((name: string) => name === "message_sent");
     sendMock

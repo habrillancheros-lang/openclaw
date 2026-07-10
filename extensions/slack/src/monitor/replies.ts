@@ -12,6 +12,7 @@ import {
 import {
   deliverTextOrMediaReply,
   getReplyPayloadTtsSupplement,
+  isCodexToolProgressPayload,
   isFastModeAutoProgressPayload,
   resolveSendableOutboundReplyParts,
   type ReplyPayload,
@@ -44,6 +45,7 @@ function isSlackProgressChromePayload(payload: ReplyPayload): boolean {
   const slackData = payload.channelData?.slack;
   return (
     isFastModeAutoProgressPayload(payload) ||
+    isCodexToolProgressPayload(payload) ||
     (Boolean(slackData) &&
       typeof slackData === "object" &&
       !Array.isArray(slackData) &&
