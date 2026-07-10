@@ -67,6 +67,7 @@ export function createAgentHarnessToolSurfaceRuntime(params: {
   isRawModelRun?: boolean;
   modelId?: string;
   modelProvider?: string;
+  modelBaseUrl?: string;
   modelToolsEnabled: boolean;
   prompt?: string;
   runId?: string;
@@ -82,6 +83,9 @@ export function createAgentHarnessToolSurfaceRuntime(params: {
     config: params.config,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
+    modelProvider: params.modelProvider,
+    modelBaseUrl: params.modelBaseUrl,
+    modelId: params.modelId,
   });
   const codeModeConfig = resolveCodeModeConfig(params.config, params.agentId);
   const toolSearchRuntimeConfig = forceDirectMessageTool
@@ -90,6 +94,9 @@ export function createAgentHarnessToolSurfaceRuntime(params: {
         config: params.config,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
+        modelProvider: params.modelProvider,
+        modelBaseUrl: params.modelBaseUrl,
+        modelId: params.modelId,
       });
   const toolSearchConfig = resolveToolSearchConfig(toolSearchRuntimeConfig);
   const toolsAvailable =
@@ -121,6 +128,7 @@ export function createAgentHarnessToolSurfaceRuntime(params: {
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     modelProvider: params.modelProvider,
+    modelBaseUrl: params.modelBaseUrl,
     modelId: params.modelId,
     runtimeToolAllowlist,
   });
@@ -142,6 +150,9 @@ export function createAgentHarnessToolSurfaceRuntime(params: {
           config: params.config,
           agentId: params.agentId,
           sessionKey: params.sessionKey,
+          modelProvider: params.modelProvider,
+          modelBaseUrl: params.modelBaseUrl,
+          modelId: params.modelId,
           preserveToolNames,
         });
     const uncompactedProjection = filterRuntimeCompatibleTools(projectedUncompactedTools);
@@ -219,6 +230,9 @@ export function createAgentHarnessToolSurfaceRuntime(params: {
           config: params.config,
           agentId: params.agentId,
           sessionKey: params.sessionKey,
+          modelProvider: params.modelProvider,
+          modelBaseUrl: params.modelBaseUrl,
+          modelId: params.modelId,
           preserveToolNames,
         });
     effectiveTools = [...filterRuntimeCompatibleTools(projectedCompactedTools).tools];
