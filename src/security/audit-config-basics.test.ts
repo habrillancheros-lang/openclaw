@@ -239,6 +239,76 @@ describe("security audit config basics", () => {
     );
   });
 
+  it("does not flag gateway password or hooks token when source config uses env references", async () => {
+    const report = await runSecurityAudit({
+      config: {
+        gateway: {
+          auth: { password: "actual-resolved-password" },
+        },
+        hooks: { enabled: true, token: "actual-resolved-token" },
+      },
+      sourceConfig: {
+        gateway: {
+          auth: { password: "${OPENCLAW_GATEWAY_PASSWORD}" },
+        },
+        hooks: { enabled: true, token: "${OPENCLAW_HOOKS_TOKEN}" },
+      },
+      env: {},
+      includeFilesystem: false,
+      includeChannelSecurity: false,
+    });
+
+    expect(
+      report.findings.some((f) => f.checkId === "config.secrets.gateway_password_in_config"),
+    ).toBe(false);
+    expect(report.findings.some((f) => f.checkId === "config.secrets.hooks_token_in_config")).toBe(
+      false,
+    );
+  });
+
+  it("still flags gateway password or hooks token when the env reference is authored in config.env", async () => {
+    const report = await runSecurityAudit({
+      config: {
+        env: {
+          vars: {
+            OPENCLAW_GATEWAY_PASSWORD: "config-owned-gateway-password",
+            OPENCLAW_HOOKS_TOKEN: "config-owned-hooks-token",
+          },
+        },
+        gateway: {
+          auth: { password: "config-owned-gateway-password" },
+        },
+        hooks: { enabled: true, token: "config-owned-hooks-token" },
+      },
+      sourceConfig: {
+        env: {
+          vars: {
+            OPENCLAW_GATEWAY_PASSWORD: "${OPENCLAW_GATEWAY_PASSWORD}",
+            OPENCLAW_HOOKS_TOKEN: "${OPENCLAW_HOOKS_TOKEN}",
+          },
+        },
+        gateway: {
+          auth: { password: "${OPENCLAW_GATEWAY_PASSWORD}" },
+        },
+        hooks: { enabled: true, token: "${OPENCLAW_HOOKS_TOKEN}" },
+      },
+      env: {},
+      includeFilesystem: false,
+      includeChannelSecurity: false,
+    });
+
+    expect(
+      report.findings.some(
+        (f) => f.checkId === "config.secrets.gateway_password_in_config" && f.severity === "warn",
+      ),
+    ).toBe(true);
+    expect(
+      report.findings.some(
+        (f) => f.checkId === "config.secrets.hooks_token_in_config" && f.severity === "info",
+      ),
+    ).toBe(true);
+  });
+
   it("emits a redacted security audit summary event", async () => {
     resetDiagnosticEventsForTest();
     const captured = captureSecurityEvents();
