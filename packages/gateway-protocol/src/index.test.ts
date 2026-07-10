@@ -17,6 +17,7 @@ import {
   validateSessionsUsageParams,
   validateTasksCancelParams,
   validateTasksListParams,
+  validateResponseFrame,
   validateTalkCatalogResult,
   validateTalkConfigResult,
   validateTalkEvent,
@@ -86,6 +87,22 @@ describe("lazy protocol validators", () => {
     expect(validateConnectParams.errors).toBeNull();
   });
 
+  it("accepts only the typed response replay metadata contract", () => {
+    const response = {
+      type: "res",
+      id: "request-1",
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "try later", retryable: true },
+    };
+
+    expect(validateResponseFrame({ ...response, meta: { replayed: true } })).toBe(true);
+    expect(validateResponseFrame({ ...response, meta: { replayed: false } })).toBe(false);
+    expect(validateResponseFrame({ ...response, meta: { cached: true } })).toBe(false);
+    expect(
+      validateResponseFrame({ ...response, meta: { replayed: true, runId: "private-log-field" } }),
+    ).toBe(false);
+  });
+
   it("accepts selected-agent scope on chat send, history, and abort params", () => {
     expect(
       validateChatHistoryParams({
@@ -137,9 +154,7 @@ describe("lazy protocol validators", () => {
   });
 
   it("accepts an IANA time zone for session usage while retaining UTC offsets", () => {
-    expect(validateSessionsUsageParams({ mode: "specific", timeZone: "Europe/Vienna" })).toBe(
-      true,
-    );
+    expect(validateSessionsUsageParams({ mode: "specific", timeZone: "Europe/Vienna" })).toBe(true);
     expect(validateSessionsUsageParams({ mode: "specific", utcOffset: "UTC+2" })).toBe(true);
     expect(validateSessionsUsageParams({ mode: "specific", timeZone: "" })).toBe(false);
     expect(validateSessionsUsageParams({ mode: "specific", timeZone: 2 })).toBe(false);

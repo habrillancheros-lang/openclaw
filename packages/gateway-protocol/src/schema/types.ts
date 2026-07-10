@@ -16,6 +16,7 @@ type SchemaType<TName extends ProtocolSchemaName> = Static<(typeof ProtocolSchem
 export type ConnectParams = SchemaType<"ConnectParams">;
 export type HelloOk = SchemaType<"HelloOk">;
 export type RequestFrame = SchemaType<"RequestFrame">;
+export type ResponseFrameMeta = SchemaType<"ResponseFrameMeta">;
 export type ResponseFrame = SchemaType<"ResponseFrame">;
 export type EventFrame = SchemaType<"EventFrame">;
 export type GatewayFrame = SchemaType<"GatewayFrame">;
