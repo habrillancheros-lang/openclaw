@@ -107,6 +107,7 @@ export async function launchChromeMeet(params: {
     | { type: "external-command" }
     | ({ type: "command-pair" } & ChromeRealtimeAudioBridgeHandle);
   browser?: GoogleMeetChromeHealth;
+  tab?: MeetTabIdentity;
 }> {
   const checkRealtimeAudioPrerequisites = async () => {
     if (!isGoogleMeetTalkBackMode(params.mode)) {
@@ -666,12 +667,13 @@ function parseMeetLeaveResult(result: unknown): boolean {
 
 // `leave` must remove the browser participant from the call, not just flip local
 // session state; otherwise the tab keeps sitting in the meeting after the CLI
-// reports "left" (#103386). Clicking Leave call is the graceful path; closing the
-// tab guarantees departure even when the button is not found.
+// reports "left" (#103386). It acts on the exact tab identity persisted at join:
+// clicking Leave call is the graceful path, and the tab is closed afterwards only
+// when the plugin opened it — a reused tab belongs to the user and stays open.
 async function leaveMeetWithBrowserRequest(params: {
   callBrowser: BrowserRequestCaller;
   config: GoogleMeetConfig;
-  url: string;
+  tab: MeetTabIdentity;
 }): Promise<{ left: boolean; notes: string[] }> {
   if (!params.config.chrome.launch) {
     return {
@@ -680,15 +682,15 @@ async function leaveMeetWithBrowserRequest(params: {
     };
   }
   const timeoutMs = Math.min(Math.max(1_000, params.config.chrome.joinTimeoutMs), 5_000);
+  const { targetId, openedByPlugin } = params.tab;
   try {
     const tabs = asBrowserTabs(
       await params.callBrowser({ method: "GET", path: "/tabs", timeoutMs }),
     );
-    const tab = tabs.find((entry) => isSameMeetUrlForReuse(entry.url, params.url));
-    if (!tab?.targetId) {
+    if (!tabs.some((entry) => entry.targetId === targetId)) {
       return {
-        left: false,
-        notes: ["No Meet tab matched the session URL; nothing to leave in the browser."],
+        left: true,
+        notes: ["Meet tab is already closed."],
       };
     }
     let clickedLeave = false;
@@ -696,16 +698,26 @@ async function leaveMeetWithBrowserRequest(params: {
       const evaluated = await params.callBrowser({
         method: "POST",
         path: "/act",
-        body: { kind: "evaluate", targetId: tab.targetId, fn: meetLeaveScript() },
+        body: { kind: "evaluate", targetId, fn: meetLeaveScript() },
         timeoutMs,
       });
       clickedLeave = parseMeetLeaveResult(evaluated);
     } catch {
-      // Closing the tab below still removes the participant when the click fails.
+      // For plugin-opened tabs, the close below still removes the participant.
+    }
+    if (!openedByPlugin) {
+      return {
+        left: clickedLeave,
+        notes: [
+          clickedLeave
+            ? "Clicked Meet's Leave call button; kept the reused browser tab open."
+            : "Could not find Meet's Leave call button in the reused browser tab; leave it manually.",
+        ],
+      };
     }
     await params.callBrowser({
       method: "DELETE",
-      path: `/tabs/${tab.targetId}`,
+      path: `/tabs/${targetId}`,
       timeoutMs,
     });
     return {
@@ -730,12 +742,12 @@ async function leaveMeetWithBrowserRequest(params: {
 
 export async function leaveChromeMeet(params: {
   config: GoogleMeetConfig;
-  url: string;
+  tab: MeetTabIdentity;
 }): Promise<{ left: boolean; notes: string[] }> {
   return await leaveMeetWithBrowserRequest({
     callBrowser: callLocalBrowserRequest,
     config: params.config,
-    url: params.url,
+    tab: params.tab,
   });
 }
 
@@ -743,7 +755,7 @@ export async function leaveChromeMeetOnNode(params: {
   runtime: PluginRuntime;
   nodeId?: string;
   config: GoogleMeetConfig;
-  url: string;
+  tab: MeetTabIdentity;
 }): Promise<{ left: boolean; notes: string[] }> {
   const nodeId =
     params.nodeId ??
@@ -762,9 +774,13 @@ export async function leaveChromeMeetOnNode(params: {
         timeoutMs: request.timeoutMs,
       }),
     config: params.config,
-    url: params.url,
+    tab: params.tab,
   });
 }
+
+// Persisted on the session at join so leave acts on the exact tab OpenClaw
+// used and only closes tabs OpenClaw opened, never a reused user-owned tab.
+export type MeetTabIdentity = { targetId: string; openedByPlugin: boolean };
 
 async function openMeetWithBrowserProxy(params: {
   runtime: PluginRuntime;
@@ -772,7 +788,7 @@ async function openMeetWithBrowserProxy(params: {
   config: GoogleMeetConfig;
   mode: GoogleMeetMode;
   url: string;
-}): Promise<{ launched: boolean; browser?: GoogleMeetChromeHealth }> {
+}): Promise<{ launched: boolean; browser?: GoogleMeetChromeHealth; tab?: MeetTabIdentity }> {
   return await openMeetWithBrowserRequest({
     callBrowser: async (request) =>
       await callBrowserProxyOnNode({
@@ -794,7 +810,7 @@ async function openMeetWithBrowserRequest(params: {
   config: GoogleMeetConfig;
   mode: GoogleMeetMode;
   url: string;
-}): Promise<{ launched: boolean; browser?: GoogleMeetChromeHealth }> {
+}): Promise<{ launched: boolean; browser?: GoogleMeetChromeHealth; tab?: MeetTabIdentity }> {
   if (!params.config.chrome.launch) {
     return { launched: false };
   }
@@ -802,6 +818,7 @@ async function openMeetWithBrowserRequest(params: {
   const timeoutMs = Math.max(1_000, params.config.chrome.joinTimeoutMs);
   let targetId: string | undefined;
   let tab: BrowserTab | undefined;
+  let openedByPlugin = false;
   if (params.config.chrome.reuseExistingTab) {
     const tabs = asBrowserTabs(
       await params.callBrowser({
@@ -831,6 +848,7 @@ async function openMeetWithBrowserRequest(params: {
       }),
     );
     targetId = tab?.targetId;
+    openedByPlugin = Boolean(targetId);
   }
   if (!targetId) {
     return {
@@ -844,6 +862,7 @@ async function openMeetWithBrowserRequest(params: {
     };
   }
 
+  const tabIdentity: MeetTabIdentity = { targetId, openedByPlugin };
   const permissionNotes = await grantMeetMediaPermissions({
     allowMicrophone: isGoogleMeetTalkBackMode(params.mode),
     callBrowser: params.callBrowser,
@@ -879,10 +898,10 @@ async function openMeetWithBrowserRequest(params: {
         browser?.inCall === true &&
         (!isGoogleMeetTalkBackMode(params.mode) || browser.micMuted !== true)
       ) {
-        return { launched: true, browser };
+        return { launched: true, browser, tab: tabIdentity };
       }
       if (browser?.manualActionRequired === true) {
-        return { launched: true, browser };
+        return { launched: true, browser, tab: tabIdentity };
       }
     } catch (error) {
       browser = {
@@ -908,7 +927,7 @@ async function openMeetWithBrowserRequest(params: {
       });
     }
   } while (Date.now() < deadline);
-  return { launched: true, browser };
+  return { launched: true, browser, tab: tabIdentity };
 }
 
 function isRecoverableMeetTab(tab: BrowserTab, url?: string): boolean {
@@ -1115,6 +1134,7 @@ export async function launchChromeMeetOnNode(params: {
     | { type: "external-command" }
     | ({ type: "node-command-pair" } & ChromeNodeRealtimeAudioBridgeHandle);
   browser?: GoogleMeetChromeHealth;
+  tab?: MeetTabIdentity;
 }> {
   const nodeId = await resolveChromeNode({
     runtime: params.runtime,
@@ -1190,6 +1210,7 @@ export async function launchChromeMeetOnNode(params: {
       launched: browserControl.launched || result.launched === true,
       audioBridge: bridge,
       browser: browserControl.browser ?? result.browser,
+      tab: browserControl.tab,
     };
   }
   if (result.audioBridge?.type === "external-command") {
@@ -1198,12 +1219,14 @@ export async function launchChromeMeetOnNode(params: {
       launched: browserControl.launched || result.launched === true,
       audioBridge: { type: "external-command" },
       browser: browserControl.browser ?? result.browser,
+      tab: browserControl.tab,
     };
   }
   return {
     nodeId,
     launched: browserControl.launched || result.launched === true,
     browser: browserControl.browser ?? result.browser,
+    tab: browserControl.tab,
   };
 }
 export { testing as __testing };

@@ -129,6 +129,10 @@ export type GoogleMeetSession = {
     launched: boolean;
     nodeId?: string;
     browserProfile?: string;
+    // Exact tab identity from join. leave acts on this target only, and only
+    // closes tabs the plugin opened; URL rediscovery can hit the wrong tab.
+    browserTargetId?: string;
+    browserTabOpenedByPlugin?: boolean;
     audioBridge?: {
       type: "command-pair" | "node-command-pair" | "external-command";
       provider?: string;

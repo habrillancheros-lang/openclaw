@@ -523,6 +523,8 @@ export class GoogleMeetRuntime {
           launched: result.launched,
           nodeId: "nodeId" in result ? result.nodeId : undefined,
           browserProfile: this.params.config.chrome.browserProfile,
+          browserTargetId: result.tab?.targetId,
+          browserTabOpenedByPlugin: result.tab?.openedByPlugin,
           health: "browser" in result ? result.browser : undefined,
         };
         this.#attachChromeAudioBridge(session, result.audioBridge);
@@ -650,32 +652,49 @@ export class GoogleMeetRuntime {
   // Chrome transports have no stop hook that touches the meeting itself, so
   // without this the browser participant stays in the call after `leave`
   // reports success (#103386). Twilio ends the real call via its stop hook.
+  // Acts only on the exact tab identity persisted at join; URL rediscovery
+  // could hit a different tab in another browser context.
   async #leaveBrowserMeetTab(session: GoogleMeetSession): Promise<void> {
     if (!isBrowserTransport(session.transport)) {
       return;
     }
+    const targetId = session.chrome?.browserTargetId;
+    if (!targetId) {
+      noteSession(
+        session,
+        "No tracked Meet browser tab for this session; close the Meet tab manually if it is still in the call.",
+      );
+      return;
+    }
+    // Same URL is not the same tab: only sessions on the same target in the
+    // same browser context (local vs a specific node) truly share it.
     const sharedWithActiveSession = this.list().some(
       (other) =>
         other.id !== session.id &&
         other.state === "active" &&
         isBrowserTransport(other.transport) &&
-        isSameMeetUrlForReuse(other.url, session.url),
+        other.chrome?.browserTargetId === targetId &&
+        other.chrome?.nodeId === session.chrome?.nodeId,
     );
     if (sharedWithActiveSession) {
       noteSession(session, "Kept the shared Meet tab open because another active session uses it.");
       return;
     }
+    const tab = {
+      targetId,
+      openedByPlugin: session.chrome?.browserTabOpenedByPlugin === true,
+    };
     const result =
       session.transport === "chrome-node"
         ? await leaveChromeMeetOnNode({
             runtime: this.params.runtime,
             nodeId: session.chrome?.nodeId,
             config: this.params.config,
-            url: session.url,
+            tab,
           })
         : await leaveChromeMeet({
             config: this.params.config,
-            url: session.url,
+            tab,
           });
     for (const note of result.notes) {
       noteSession(session, note);
