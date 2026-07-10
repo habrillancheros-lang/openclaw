@@ -2813,6 +2813,8 @@ export async function runEmbeddedAttempt(
           agent: activeSession.agent,
           contextWindowTokens: contextTokenBudgetForGuard,
           ...midTurnPrecheckOptions,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
         });
         removeToolResultContextGuard = () => {
           removeGuard();
@@ -2823,6 +2825,8 @@ export async function runEmbeddedAttempt(
           agent: activeSession.agent,
           contextWindowTokens: contextTokenBudgetForGuard,
           ...midTurnPrecheckOptions,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
         });
       }
       const removeLoopContextGuard = removeToolResultContextGuard;
