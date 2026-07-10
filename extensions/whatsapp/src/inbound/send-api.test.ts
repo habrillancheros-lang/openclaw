@@ -2,7 +2,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AnyMessageContent, MiscMessageGenerationOptions, WAMessage } from "baileys";
+import type {
+  AnyMessageContent,
+  MiscMessageGenerationOptions,
+  SignalKeyStoreWithTransaction,
+  WAMessage,
+} from "baileys";
 import { listMessageReceiptPlatformIds } from "openclaw/plugin-sdk/channel-outbound";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveWhatsAppOutboundMentions } from "./outbound-mentions.js";
@@ -636,6 +641,181 @@ describe("createWebSendApi LID resolution (issue #67378)", () => {
     });
     await api.sendMessage("+15555550000", "hello");
     expect(sendMessage).toHaveBeenCalledWith("987654@lid", { text: "hello" });
+  });
+
+  it("queries USync and persists PN to LID mappings before sendMessage", async () => {
+    const executeUSyncQuery = vi.fn(async () => ({
+      list: [{ id: "16666660000@s.whatsapp.net", lid: "777888@lid" }],
+      sideList: [],
+    }));
+    const api = createWebSendApi({
+      sock: { sendMessage, sendPresenceUpdate, executeUSyncQuery },
+      defaultAccountId: "main",
+      authDir,
+    });
+
+    await api.sendMessage("+16666660000", "hello");
+
+    expect(executeUSyncQuery).toHaveBeenCalledTimes(1);
+    const query = requireRecord(
+      requireMockArg(executeUSyncQuery, 0, 0, "USync query"),
+      "USync query",
+    );
+    const users = query.users as Array<{ id?: string; phone?: string }>;
+    expect(users[0]).toMatchObject({ id: "16666660000@s.whatsapp.net" });
+    expect(users[0]?.phone).toBeUndefined();
+    expect(sendMessage).toHaveBeenCalledWith("777888@lid", { text: "hello" });
+    expect(fs.readFileSync(path.join(authDir, "lid-mapping-16666660000.json"), "utf8")).toBe(
+      '"777888"\n',
+    );
+    expect(fs.readFileSync(path.join(authDir, "lid-mapping-777888_reverse.json"), "utf8")).toBe(
+      '"16666660000"\n',
+    );
+  });
+
+  it("uses Baileys LID lookup before direct USync", async () => {
+    const executeUSyncQuery = vi.fn(async () => ({
+      list: [{ id: "17777770000@s.whatsapp.net", lid: "111222@lid" }],
+      sideList: [],
+    }));
+    const getLIDForPN = vi.fn(async () => "999000@lid");
+    const api = createWebSendApi({
+      sock: { sendMessage, sendPresenceUpdate, executeUSyncQuery, getLIDForPN },
+      defaultAccountId: "main",
+      authDir,
+    });
+
+    await api.sendMessage("+17777770000", "hello");
+
+    expect(getLIDForPN).toHaveBeenCalledWith("17777770000@s.whatsapp.net");
+    expect(executeUSyncQuery).not.toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenCalledWith("999000@lid", { text: "hello" });
+    expect(fs.readFileSync(path.join(authDir, "lid-mapping-17777770000.json"), "utf8")).toBe(
+      '"999000"\n',
+    );
+    expect(fs.readFileSync(path.join(authDir, "lid-mapping-999000_reverse.json"), "utf8")).toBe(
+      '"17777770000"\n',
+    );
+  });
+
+  it("returns the discovered LID when the recipient is already a PN JID", async () => {
+    const getLIDForPN = vi.fn(async () => "222333@lid");
+    const api = createWebSendApi({
+      sock: { sendMessage, sendPresenceUpdate, getLIDForPN },
+      defaultAccountId: "main",
+      authDir,
+    });
+
+    await api.sendMessage("18888880000@s.whatsapp.net", "hello");
+
+    expect(getLIDForPN).toHaveBeenCalledWith("18888880000@s.whatsapp.net");
+    expect(sendMessage).toHaveBeenCalledWith("222333@lid", { text: "hello" });
+    expect(fs.readFileSync(path.join(authDir, "lid-mapping-18888880000.json"), "utf8")).toBe(
+      '"222333"\n',
+    );
+  });
+
+  it("overwrites stale local LID mappings with the live lookup result", async () => {
+    fs.writeFileSync(path.join(authDir, "lid-mapping-19999990000.json"), JSON.stringify("111111"));
+    const getLIDForPN = vi.fn(async () => "444555@lid");
+    const api = createWebSendApi({
+      sock: { sendMessage, sendPresenceUpdate, getLIDForPN },
+      defaultAccountId: "main",
+      authDir,
+    });
+
+    await api.sendMessage("+19999990000", "hello");
+
+    expect(sendMessage).toHaveBeenCalledWith("444555@lid", { text: "hello" });
+    expect(fs.readFileSync(path.join(authDir, "lid-mapping-19999990000.json"), "utf8")).toBe(
+      '"444555"\n',
+    );
+    expect(fs.readFileSync(path.join(authDir, "lid-mapping-444555_reverse.json"), "utf8")).toBe(
+      '"19999990000"\n',
+    );
+  });
+
+  it("fails before sendMessage when reachout timelock is active without a trusted-contact token", async () => {
+    const keysGet = vi.fn(async () => ({}));
+    const keys = {
+      get: keysGet,
+      set: vi.fn(async () => undefined),
+      isInTransaction: () => false,
+      transaction: vi.fn(async (exec: () => Promise<unknown>) => await exec()),
+    } as unknown as SignalKeyStoreWithTransaction;
+    const api = createWebSendApi({
+      sock: {
+        sendMessage,
+        sendPresenceUpdate,
+        getAuthState: () => ({ keys }),
+        getLIDForPN: vi.fn(async () => null),
+        fetchAccountReachoutTimelock: vi.fn(async () => ({
+          isActive: true,
+          timeEnforcementEnds: new Date("2026-07-07T00:00:00.000Z"),
+        })),
+        fetchNewChatMessageCap: vi.fn(async () => ({
+          total_quota: 10,
+          used_quota: 10,
+        })),
+      },
+      defaultAccountId: "main",
+    });
+
+    await expect(api.sendMessage("+14445550000", "hello")).rejects.toThrow(
+      "WhatsApp reachout timelock is active",
+    );
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(keysGet).toHaveBeenCalledWith("tctoken", ["14445550000@s.whatsapp.net"]);
+  });
+
+  it("logs missing trusted-contact token diagnostics without blocking inactive accounts", async () => {
+    const keys = {
+      get: vi.fn(async () => ({})),
+      set: vi.fn(async () => undefined),
+      isInTransaction: () => false,
+      transaction: vi.fn(async (exec: () => Promise<unknown>) => await exec()),
+    } as unknown as SignalKeyStoreWithTransaction;
+    const api = createWebSendApi({
+      sock: {
+        sendMessage,
+        sendPresenceUpdate,
+        getAuthState: () => ({ keys }),
+        getLIDForPN: vi.fn(async () => null),
+        fetchAccountReachoutTimelock: vi.fn(async () => ({ isActive: false })),
+        fetchNewChatMessageCap: vi.fn(async () => ({ total_quota: 10, used_quota: 1 })),
+      },
+      defaultAccountId: "main",
+    });
+
+    await api.sendMessage("+14445550001", "hello");
+
+    expect(sendMessage).toHaveBeenCalledWith("14445550001@s.whatsapp.net", { text: "hello" });
+  });
+
+  it("keeps sending when trusted-contact token JID lookup is between reconnects", async () => {
+    const keysGet = vi.fn(async () => ({}));
+    const keys = {
+      get: keysGet,
+      set: vi.fn(async () => undefined),
+      isInTransaction: () => false,
+      transaction: vi.fn(async (exec: () => Promise<unknown>) => await exec()),
+    } as unknown as SignalKeyStoreWithTransaction;
+    const api = createWebSendApi({
+      sock: {
+        sendMessage,
+        sendPresenceUpdate,
+        getAuthState: () => ({ keys }),
+        getLIDForPN: vi.fn(async () => {
+          throw new Error("no active socket - reconnection in progress");
+        }),
+      },
+      defaultAccountId: "main",
+    });
+
+    await api.sendMessage("+14445550002", "hello");
+
+    expect(sendMessage).toHaveBeenCalledWith("14445550002@s.whatsapp.net", { text: "hello" });
+    expect(keysGet).not.toHaveBeenCalled();
   });
 
   it("falls back to PN s.whatsapp.net when no LID mapping exists", async () => {
