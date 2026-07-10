@@ -675,6 +675,9 @@ export async function terminateStaleGatewayPids(pids: number[]): Promise<number[
     new Set(pids.filter((pid): pid is number => Number.isFinite(pid) && pid > 0)),
   );
   for (const pid of targets) {
+    // Use leader-checked default: gateway listener PIDs are resolved by argv/port ownership,
+    // not by spawn-time detached child fact, so we rely on the helper's process-group leader
+    // verification to avoid signaling the gateway's own process group.
     killProcessTree(pid, { graceMs: 300 });
   }
   if (targets.length > 0) {
