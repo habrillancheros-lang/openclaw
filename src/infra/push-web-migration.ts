@@ -93,7 +93,7 @@ export async function migrateLegacyWebPushStore(params: {
           }),
         );
       }
-    }, resolveWebPushStateDbOptions());
+      }, {});
     params.log.info("Imported VAPID keys from legacy JSON");
     await archiveLegacyFile(vapidKeysPath);
   }
