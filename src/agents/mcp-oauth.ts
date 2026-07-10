@@ -17,7 +17,6 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import { sanitizeServerName } from "./agent-bundle-mcp-names.js";
@@ -37,40 +36,6 @@ type McpOAuthConfig = {
   redirectUrl?: unknown;
   clientMetadataUrl?: unknown;
 };
-
-function wrapFetchWithTimeout(
-  fetchFn: FetchLike | undefined,
-  timeoutMs: number | undefined,
-): FetchLike | undefined {
-  if (!fetchFn || timeoutMs === undefined) {
-    return fetchFn;
-  }
-  return async (url, init) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => {
-      controller.abort(
-        Object.assign(new Error(`MCP OAuth request timed out after ${timeoutMs}ms`), {
-          name: "TimeoutError",
-        }),
-      );
-    }, timeoutMs);
-    const onAbort = () => {
-      controller.abort(init?.signal?.reason);
-    };
-    init?.signal?.addEventListener("abort", onAbort, { once: true });
-    try {
-      return await fetchFn(url, {
-        ...init,
-        signal: init?.signal
-          ? AbortSignal.any([init.signal, controller.signal])
-          : controller.signal,
-      });
-    } finally {
-      clearTimeout(timeout);
-      init?.signal?.removeEventListener("abort", onAbort);
-    }
-  };
-}
 
 /** Persisted OAuth credential presence flags for one MCP server. */
 export type McpOAuthCredentialsStatus = {
@@ -266,7 +231,6 @@ async function runMcpOAuthLoginAttempt(params: {
   config?: McpOAuthConfig;
   authorizationCode?: string;
   fetchFn?: FetchLike;
-  fetchTimeoutMs?: number;
   onAuthorizationUrl?: (url: URL) => void | Promise<void>;
 }): Promise<"authorized" | "redirect"> {
   const result = await auth(
@@ -278,7 +242,7 @@ async function runMcpOAuthLoginAttempt(params: {
       serverUrl: params.serverUrl,
       authorizationCode: normalizeOptionalString(params.authorizationCode),
       scope: normalizeOptionalString(params.config?.scope),
-      fetchFn: wrapFetchWithTimeout(params.fetchFn, params.fetchTimeoutMs),
+      fetchFn: params.fetchFn,
     },
   );
   return result === "AUTHORIZED" ? "authorized" : "redirect";
@@ -291,17 +255,12 @@ export async function runMcpOAuthLogin(params: {
   config?: McpOAuthConfig;
   authorizationCode?: string;
   fetchFn?: FetchLike;
-  fetchTimeoutMs?: number;
   onAuthorizationUrl?: (url: URL) => void | Promise<void>;
 }): Promise<"authorized" | "redirect"> {
   const filePath = oauthStorePath(params.serverName, params.serverUrl);
   const store = await readStore(filePath);
   const loginParams = {
     ...params,
-    fetchTimeoutMs:
-      params.fetchTimeoutMs === undefined
-        ? undefined
-        : resolveTimerTimeoutMs(params.fetchTimeoutMs, 1),
     config: {
       ...params.config,
       redirectUrl: normalizeOptionalString(params.config?.redirectUrl) ?? store.redirectUrl,

@@ -1,7 +1,7 @@
 // Covers MCP OAuth token persistence, isolation, and noninteractive behavior.
 import fs from "node:fs/promises";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import {
   clearMcpOAuthCredentials,
@@ -16,10 +16,6 @@ vi.mock("@modelcontextprotocol/sdk/client/auth.js", () => ({
 }));
 
 describe("MCP OAuth provider", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("stores token state under the OpenClaw state directory with restricted permissions", async () => {
     await withTempHome(
       async (home) => {
@@ -230,58 +226,6 @@ describe("MCP OAuth provider", () => {
         },
       },
     );
-  });
-
-  it("applies the configured fetch timeout to OAuth HTTP requests", async () => {
-    authMock.mockReset();
-    vi.useFakeTimers();
-
-    const baseFetch = vi.fn<Parameters<FetchLike>, ReturnType<FetchLike>>(async (_url, init) => {
-      return await new Promise<Response>((_resolve, reject) => {
-        const signal = init?.signal;
-        if (!signal) {
-          reject(new Error("expected signal"));
-          return;
-        }
-        if (signal.aborted) {
-          reject(signal.reason);
-          return;
-        }
-        signal.addEventListener(
-          "abort",
-          () => {
-            reject(signal.reason);
-          },
-          { once: true },
-        );
-      });
-    });
-
-    authMock.mockImplementationOnce(async (_provider, options) => {
-      const request = options.fetchFn as FetchLike;
-      const pending = request("https://mcp.example.com/token", { method: "POST" }).then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
-      await vi.advanceTimersByTimeAsync(25);
-      await expect(pending).resolves.toEqual({
-        ok: false,
-        error: expect.objectContaining({ name: "TimeoutError" }),
-      });
-      return "AUTHORIZED";
-    });
-
-    await expect(
-      runMcpOAuthLogin({
-        serverName: "Remote Docs",
-        serverUrl: "https://mcp.example.com/mcp",
-        fetchFn: baseFetch,
-        fetchTimeoutMs: 25,
-      }),
-    ).resolves.toBe("authorized");
-
-    expect(baseFetch).toHaveBeenCalledOnce();
-    expect(baseFetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("clears stored credentials for a configured server URL", async () => {
