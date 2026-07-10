@@ -2206,7 +2206,7 @@ describe("cron service timer regressions", () => {
     }
   });
 
-  it("sends setup-timeout notification when manual and scheduled runs both stall", async () => {
+  it("waits to start a scheduled run until a manual run releases the shared limit", async () => {
     vi.useFakeTimers();
     try {
       const store = timerRegressionFixtures.makeStorePath();
@@ -2226,9 +2226,8 @@ describe("cron service timer regressions", () => {
       await saveCronStore(store.storePath, { version: 1, jobs: [scheduledJob, manualJob] });
 
       let now = dueAt;
-      let startedCount = 0;
       const manualStarted = createDeferred<void>();
-      const bothStarted = createDeferred<void>();
+      const scheduledStarted = createDeferred<void>();
       const onIsolatedAgentSetupTimeout = vi.fn();
       const state = createCronServiceState({
         cronEnabled: true,
@@ -2243,13 +2242,11 @@ describe("cron service timer regressions", () => {
           async ({ job, abortSignal }: { job: CronJob; abortSignal?: AbortSignal }) => {
             if (job.id === manualJob.id) {
               manualStarted.resolve();
+              abortSignal?.addEventListener("abort", () => undefined, { once: true });
+              return await new Promise<never>(() => {});
             }
-            startedCount += 1;
-            if (startedCount === 2) {
-              bothStarted.resolve();
-            }
-            abortSignal?.addEventListener("abort", () => undefined, { once: true });
-            return await new Promise<never>(() => {});
+            scheduledStarted.resolve();
+            return { status: "ok" as const, summary: "scheduled after manual" };
           },
         ),
       });
@@ -2257,13 +2254,18 @@ describe("cron service timer regressions", () => {
       const manualRun = runManualCronJob(state, manualJob.id, "force");
       await manualStarted.promise;
       const timerRun = onTimer(state);
-      await bothStarted.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(state.runAdmission.active).toBe(1);
 
       await vi.advanceTimersByTimeAsync(60_100);
       now += 60_100;
-      await Promise.all([manualRun, timerRun]);
+      await manualRun;
+      await scheduledStarted.promise;
+      await timerRun;
 
-      expect(onIsolatedAgentSetupTimeout).toHaveBeenCalled();
+      expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledTimes(1);
       expect(onIsolatedAgentSetupTimeout).toHaveBeenCalledWith({
         job: expect.objectContaining({
           id: expect.stringMatching(/^mixed-setup-timeout-/),
@@ -2500,7 +2502,7 @@ describe("cron service timer regressions", () => {
     ).toBe(replacementReservationMs);
   });
 
-  it("continues an active scheduled batch after manual setup-timeout notification", async () => {
+  it("starts the scheduled batch after manual setup-timeout notification", async () => {
     vi.useFakeTimers();
     try {
       const store = timerRegressionFixtures.makeStorePath();
@@ -2562,11 +2564,11 @@ describe("cron service timer regressions", () => {
       const manualRun = runManualCronJob(state, manualJob.id, "force");
       await manualStarted.promise;
       const timerRun = onTimer(state);
-      await firstScheduledStarted.promise;
 
       await vi.advanceTimersByTimeAsync(60_100);
       now += 60_100;
       await manualRun;
+      await firstScheduledStarted.promise;
       expect(state.restartRecoveryPending).toBe(false);
 
       finishFirstScheduled.resolve();

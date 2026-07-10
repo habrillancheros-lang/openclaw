@@ -51,6 +51,7 @@ import type {
 } from "./list-page-types.js";
 import { locked } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
+import { runWithCronAdmission } from "./run-admission.js";
 import type {
   CronAddOptions,
   CronServiceState,
@@ -799,12 +800,17 @@ type PreparedManualRun =
       ran: true;
       jobId: string;
       runId?: string;
-      taskRunId?: string;
-      activeJobMarker?: CronActiveJobMarker;
       startedAt: number;
-      executionJob: CronJob;
+      wasEnabled: boolean;
+      payload?: CronPayload;
     }
   | { ok: false };
+
+type ActivatedManualRun = Extract<PreparedManualRun, { ran: true }> & {
+  taskRunId?: string;
+  activeJobMarker?: CronActiveJobMarker;
+  executionJob: CronJob;
+};
 
 type ManualRunOptions = {
   runId?: string;
@@ -1021,28 +1027,36 @@ async function prepareManualRun(
   mode?: "due" | "force",
   opts?: ManualRunOptions,
 ): Promise<PreparedManualRun> {
-  const preflight = await inspectManualRunPreflight(state, id, mode);
-  if (!preflight.ok) {
-    return preflight;
-  }
-  if ("reason" in preflight) {
-    return {
-      ok: true,
-      ran: false,
-      reason: preflight.reason,
-    } as const;
-  }
   return await locked(state, async () => {
     // Reserve this run under lock, then execute outside lock so read ops
     // (`list`, `status`) stay responsive while the run is in progress.
+    warnIfDisabled(state, "run");
+    await ensureLoaded(state, { skipRecompute: true });
     if (state.stopped) {
       return { ok: true, ran: false, reason: "stopped" as const };
     }
+    if (state.restartRecoveryPending) {
+      return { ok: true, ran: false, reason: "restart-recovery-pending" as const };
+    }
+    // Revalidate under this reservation lock. enqueueRun's earlier preflight
+    // is advisory only; an update or timer tick may have changed the job while
+    // its request waited for execution capacity.
+    recomputeNextRunsForMaintenance(state);
     const job = findJobOrThrow(state, id);
+    try {
+      assertSupportedJobSpec(job);
+    } catch (error) {
+      await skipInvalidPersistedManualRun({ state, job, mode, error });
+      return { ok: true, ran: false, reason: "invalid-spec" as const };
+    }
     if (typeof job.state.runningAtMs === "number") {
       return { ok: true, ran: false, reason: "already-running" as const };
     }
-    job.state.runningAtMs = preflight.now;
+    const startedAt = state.deps.nowMs();
+    if (!isJobDue(job, startedAt, { forced: mode === "force" })) {
+      return { ok: true, ran: false, reason: "not-due" as const };
+    }
+    job.state.runningAtMs = startedAt;
     job.state.lastError = undefined;
     // Persist the running marker before releasing lock so timer ticks that
     // force-reload from disk cannot start the same job concurrently.
@@ -1050,17 +1064,62 @@ async function prepareManualRun(
     if (state.stopped) {
       await ensureLoaded(state, { forceReload: true, skipRecompute: true });
       const persistedJob = state.store?.jobs.find((entry) => entry.id === id);
-      if (persistedJob?.state.runningAtMs === preflight.now) {
+      if (persistedJob?.state.runningAtMs === startedAt) {
         delete persistedJob.state.runningAtMs;
         await persist(state);
       }
       return { ok: true, ran: false, reason: "stopped" as const };
     }
-    emit(state, { jobId: job.id, action: "started", job, runAtMs: preflight.now });
+    return {
+      ok: true,
+      ran: true,
+      jobId: job.id,
+      runId: opts?.runId,
+      startedAt,
+      wasEnabled: isJobEnabled(job),
+      ...(opts?.payload ? { payload: structuredClone(opts.payload) } : {}),
+    } as const;
+  });
+}
+
+async function activatePreparedManualRun(
+  state: CronServiceState,
+  prepared: Extract<PreparedManualRun, { ran: true }>,
+  mode?: "due" | "force",
+): Promise<ActivatedManualRun | Extract<PreparedManualRun, { ran: false }>> {
+  return await locked(state, async () => {
+    // The reservation can wait behind another cron run. Reload under lock so a
+    // disable/remove during that wait cannot execute the stale snapshot.
+    await ensureLoaded(state, { forceReload: true, skipRecompute: true });
+    if (state.stopped) {
+      await releasePreparedManualReservation(state, prepared);
+      return { ok: true, ran: false, reason: "stopped" as const };
+    }
+    if (state.restartRecoveryPending) {
+      await releasePreparedManualReservation(state, prepared);
+      return { ok: true, ran: false, reason: "restart-recovery-pending" as const };
+    }
+    const job = state.store?.jobs.find((entry) => entry.id === prepared.jobId);
+    const dueProbe = job ? structuredClone(job) : undefined;
+    if (dueProbe) {
+      delete dueProbe.state.runningAtMs;
+    }
+    if (
+      !job ||
+      !dueProbe ||
+      (prepared.wasEnabled && !isJobEnabled(job)) ||
+      job.state.runningAtMs !== prepared.startedAt ||
+      !isJobDue(dueProbe, state.deps.nowMs(), { forced: mode === "force" })
+    ) {
+      await releasePreparedManualReservation(state, prepared);
+      return { ok: true, ran: false, reason: "not-due" as const };
+    }
+
+    emit(state, { jobId: job.id, action: "started", job, runAtMs: prepared.startedAt });
     const taskRunId = tryCreateManualTaskRun({
       state,
       job,
-      startedAt: preflight.now,
+      startedAt: prepared.startedAt,
     });
     const activeJobMarker = markManualCronJobActive(state, job);
     // Execute against a snapshot so later reload/merge can preserve delivery
@@ -1071,25 +1130,34 @@ async function prepareManualRun(
       // so persisted trigger state and future due evaluations stay intact.
       delete executionJob.trigger;
     }
-    if (opts?.payload) {
-      executionJob.payload = structuredClone(opts.payload);
+    if (prepared.payload) {
+      executionJob.payload = structuredClone(prepared.payload);
     }
     return {
-      ok: true,
-      ran: true,
-      jobId: job.id,
-      runId: opts?.runId ?? taskRunId,
+      ...prepared,
+      runId: prepared.runId ?? taskRunId,
       taskRunId,
       activeJobMarker,
-      startedAt: preflight.now,
       executionJob,
     } as const;
   });
 }
 
-async function finishPreparedManualRun(
+async function releasePreparedManualReservation(
   state: CronServiceState,
   prepared: Extract<PreparedManualRun, { ran: true }>,
+): Promise<void> {
+  const job = state.store?.jobs.find((entry) => entry.id === prepared.jobId);
+  if (job?.state.runningAtMs !== prepared.startedAt) {
+    return;
+  }
+  delete job.state.runningAtMs;
+  await persist(state);
+}
+
+async function finishPreparedManualRun(
+  state: CronServiceState,
+  prepared: ActivatedManualRun,
   mode?: "due" | "force",
 ): Promise<void> {
   const executionJob = prepared.executionJob;
@@ -1246,8 +1314,14 @@ export async function run(
   if (!prepared.ok || !prepared.ran) {
     return prepared;
   }
-  await finishPreparedManualRun(state, prepared, mode);
-  return { ok: true, ran: true } as const;
+  return await runWithCronAdmission(state, async () => {
+    const activeRun = await activatePreparedManualRun(state, prepared, mode);
+    if (!activeRun.ran) {
+      return activeRun;
+    }
+    await finishPreparedManualRun(state, activeRun, mode);
+    return { ok: true, ran: true } as const;
+  });
 }
 
 /** Queues a manual cron run behind the cron command lane and returns an immediate run id. */

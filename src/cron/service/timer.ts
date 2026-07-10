@@ -79,6 +79,7 @@ import {
   resolveJobPayloadTextForMain,
 } from "./jobs.js";
 import { locked } from "./locked.js";
+import { runWithCronAdmission } from "./run-admission.js";
 import type { CronEvent, CronServiceState, CronSystemEventEnqueueResult } from "./state.js";
 import { ensureLoaded, persist } from "./store.js";
 import {
@@ -1504,8 +1505,47 @@ export async function onTimer(state: CronServiceState) {
         if (!due) {
           return;
         }
-        claimedIndexes.add(index);
-        const result = await runDueJob(due);
+        const result = await runWithCronAdmission(state, async () => {
+          // Jobs are reserved before they wait for the shared service limit.
+          // Do not start a newly admitted job after stop/recovery won the wait;
+          // leave its marker for the batch's reservation-release path instead.
+          if (state.stopped || state.restartRecoveryPending) {
+            stopAdmittingDueJobs = true;
+            return null;
+          }
+          const currentDueJob = await locked(state, async () => {
+            await ensureLoaded(state, { forceReload: true, skipRecompute: true });
+            const job = state.store?.jobs.find((entry) => entry.id === due.id);
+            if (!job || job.state.runningAtMs !== due.reservedAtMs) {
+              return undefined;
+            }
+            const dueProbe = structuredClone(job);
+            delete dueProbe.state.runningAtMs;
+            if (
+              isJobEnabled(job) &&
+              isRunnableJob({ state, job: dueProbe, nowMs: state.deps.nowMs() })
+            ) {
+              return { ...due, job };
+            }
+            // A schedule edit can preserve this batch's running marker while
+            // making its reserved slot ineligible. Clear only the matching
+            // marker so the updated job can be considered on a later tick.
+            delete job.state.runningAtMs;
+            await persist(state);
+            return undefined;
+          });
+          if (!currentDueJob) {
+            return undefined;
+          }
+          claimedIndexes.add(index);
+          return await runDueJob(currentDueJob);
+        });
+        if (result === null) {
+          return;
+        }
+        if (!result) {
+          continue;
+        }
         if (result.isolatedAgentSetupTimeout) {
           let finalizedResults: TimedCronRunOutcome[];
           try {

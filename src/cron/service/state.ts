@@ -196,6 +196,12 @@ export type CronServiceDepsInternal = Omit<CronServiceDeps, "nowMs"> & {
   nowMs: () => number;
 };
 
+/** Process-local admission state shared by every execution entry point of one cron service. */
+export type CronRunAdmission = {
+  active: number;
+  waiters: Array<(release: () => void) => void>;
+};
+
 /** Mutable cron service state shared across store, job, timer, and ops helpers. */
 export type CronServiceState = {
   deps: CronServiceDepsInternal;
@@ -209,6 +215,8 @@ export type CronServiceState = {
   pendingCatchupDeferralJobIds: Set<string>;
   activeManualRunJobIds: Set<string>;
   manualSetupTimeoutNotified: boolean;
+  /** Bounds scheduled, manual, and on-exit work with one shared cron limit. */
+  runAdmission: CronRunAdmission;
   /** Serializes mutating service operations so store writes and timers stay ordered. */
   op: Promise<unknown>;
   warnedDisabled: boolean;
@@ -234,6 +242,7 @@ export function createCronServiceState(deps: CronServiceDeps): CronServiceState 
     pendingCatchupDeferralJobIds: new Set<string>(),
     activeManualRunJobIds: new Set<string>(),
     manualSetupTimeoutNotified: false,
+    runAdmission: { active: 0, waiters: [] },
     op: Promise.resolve(),
     warnedDisabled: false,
     warnedInvalidPersistedJobKeys: new Set<string>(),
