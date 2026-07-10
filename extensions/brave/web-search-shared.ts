@@ -21,7 +21,7 @@ function resolveLegacyTopLevelBraveCredential(
   const tools = isRecord(config.tools) ? config.tools : undefined;
   const web = isRecord(tools?.web) ? tools.web : undefined;
   const search = isRecord(web?.search) ? web.search : undefined;
-  if (!search || !("apiKey" in search)) {
+  if (!search || !Object.hasOwn(search, "apiKey")) {
     return undefined;
   }
   return { path: "tools.web.search.apiKey", value: search.apiKey };
