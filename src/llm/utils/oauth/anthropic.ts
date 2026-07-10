@@ -6,6 +6,7 @@
  */
 
 import type { Server } from "node:http";
+import { assertOkOrThrowProviderError } from "../../../agents/provider-http-errors.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import { readResponseWithLimit } from "../../../infra/http-body.js";
 import {
@@ -247,18 +248,14 @@ async function postJson(
     signal: buildOAuthRequestSignal({ signal: options.signal, timeoutMs }),
   });
 
+  if (!response.ok) {
+    await assertOkOrThrowProviderError(response, "Anthropic OAuth request");
+  }
+
   const buffer = await readResponseWithLimit(response, OAUTH_RESPONSE_MAX_BYTES, {
     onOverflow: ({ size }) => new Error(`Anthropic OAuth response too large: ${size} bytes`),
   });
-  const responseBody = new TextDecoder().decode(buffer);
-
-  if (!response.ok) {
-    throw new Error(
-      `HTTP request failed. status=${response.status}; url=${url}; body=${responseBody}`,
-    );
-  }
-
-  return responseBody;
+  return new TextDecoder().decode(buffer);
 }
 
 async function exchangeAuthorizationCode(
@@ -442,10 +439,8 @@ export async function refreshAnthropicToken(refreshToken: string): Promise<OAuth
       refresh_token: refreshToken,
     });
   } catch (error) {
-    throw new Error(
-      `Anthropic token refresh request failed. url=${TOKEN_URL}; details=${formatErrorDetails(error)}`,
-      { cause: error },
-    );
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(`Anthropic token refresh request failed: ${msg}`, { cause: error });
   }
 
   return parseTokenCredentials(responseBody, {
