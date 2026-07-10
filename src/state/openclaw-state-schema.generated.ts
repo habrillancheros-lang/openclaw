@@ -1323,4 +1323,47 @@ CREATE INDEX IF NOT EXISTS idx_worktrees_repo_fingerprint
   ON worktrees(repo_fingerprint);
 
 CREATE INDEX IF NOT EXISTS idx_worktrees_removed_at
-  ON worktrees(removed_at);\n`;
+  ON worktrees(removed_at);
+
+CREATE TABLE IF NOT EXISTS transcript_sessions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   TEXT NOT NULL,
+  provider_id  TEXT NOT NULL,
+  title        TEXT,
+  account_id   TEXT,
+  guild_id     TEXT,
+  channel_id   TEXT,
+  meeting_url  TEXT,
+  thread_ts    TEXT,
+  file_id      TEXT,
+  source_json  TEXT,
+  started_at   TEXT NOT NULL,
+  stopped_at   TEXT,
+  metadata_json TEXT,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transcript_sessions_session_id_started
+  ON transcript_sessions(session_id, started_at);
+
+CREATE TABLE IF NOT EXISTS transcript_utterances (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id      TEXT NOT NULL,
+  session_started TEXT NOT NULL,
+  utterance_id    TEXT,
+  speaker_label   TEXT,
+  speaker_id      TEXT,
+  text            TEXT NOT NULL,
+  started_at      TEXT,
+  ended_at      TEXT,
+  final         INTEGER NOT NULL DEFAULT 1,
+  metadata_json TEXT,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_transcript_utterances_session
+  ON transcript_utterances(session_id, session_started, id);
+
+-- transcript_summaries is stored as user-visible summary.json + summary.md
+-- on the filesystem; SQLite storage is deferred until a read-path exists.\n`;

@@ -926,6 +926,40 @@ export interface TaskRuns {
   terminal_summary: string | null;
 }
 
+export interface TranscriptSessions {
+  account_id: string | null;
+  channel_id: string | null;
+  created_at: number;
+  file_id: string | null;
+  guild_id: string | null;
+  id: Generated<number>;
+  meeting_url: string | null;
+  metadata_json: string | null;
+  provider_id: string;
+  session_id: string;
+  source_json: string | null;
+  started_at: string;
+  stopped_at: string | null;
+  thread_ts: string | null;
+  title: string | null;
+  updated_at: number;
+}
+
+export interface TranscriptUtterances {
+  created_at: number;
+  ended_at: string | null;
+  final: Generated<number>;
+  id: Generated<number>;
+  metadata_json: string | null;
+  session_id: string;
+  session_started: string;
+  speaker_id: string | null;
+  speaker_label: string | null;
+  started_at: string | null;
+  text: string;
+  utterance_id: string | null;
+}
+
 export interface TuiLastSessions {
   scope_key: string;
   session_key: string;
@@ -1081,6 +1115,8 @@ export interface DB {
   subagent_runs: SubagentRuns;
   task_delivery_state: TaskDeliveryState;
   task_runs: TaskRuns;
+  transcript_sessions: TranscriptSessions;
+  transcript_utterances: TranscriptUtterances;
   tui_last_sessions: TuiLastSessions;
   update_check_state: UpdateCheckState;
   voicewake_routing_config: VoicewakeRoutingConfig;
