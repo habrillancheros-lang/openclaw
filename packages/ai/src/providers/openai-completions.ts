@@ -1,4 +1,5 @@
 // OpenAI completions provider adapts chat completions to the agent runtime.
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import OpenAI from "openai";
 import type {
   ChatCompletionAssistantMessageParam,
@@ -70,6 +71,11 @@ import { transformMessages } from "./transform-messages.js";
  * This is needed because Anthropic (via proxy) requires the tools param
  * to be present when messages include tool_calls or tool role messages.
  */
+function isLiteLLMAnthropicModel(modelId: string): boolean {
+  const normalized = normalizeLowercaseStringOrEmpty(modelId);
+  return normalized.startsWith("anthropic/") || normalized.includes("claude");
+}
+
 function hasToolHistory(messages: Message[]): boolean {
   for (const msg of messages) {
     if (msg.role === "toolResult") {
@@ -124,6 +130,7 @@ type ResolvedOpenAICompletionsCompat = Omit<
   "cacheControlFormat"
 > & {
   cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
+  requiresExplicitCacheConfigForCacheControl: boolean;
 };
 
 type ChatCompletionInstructionMessageParam =
@@ -409,7 +416,9 @@ export const streamOpenAICompletions: StreamFunction<
         // Fallback: some providers (e.g., Moonshot) return usage
         // in choice.usage instead of the standard chunk.usage
         const choiceUsage = (
-          choice as typeof choice & { usage?: Parameters<typeof parseChunkUsage>[0] }
+          choice as typeof choice & {
+            usage?: Parameters<typeof parseChunkUsage>[0];
+          }
         ).usage;
         if (!chunk.usage && choiceUsage) {
           output.usage = parseChunkUsage(choiceUsage, model);
@@ -429,7 +438,11 @@ export const streamOpenAICompletions: StreamFunction<
         // the same way the managed agent transport does.
         const choiceDelta =
           choice.delta ??
-          (choice as { message?: ChatCompletionChunk["choices"][number]["delta"] }).message;
+          (
+            choice as {
+              message?: ChatCompletionChunk["choices"][number]["delta"];
+            }
+          ).message;
         if (choiceDelta) {
           // Some endpoints return reasoning in reasoning_content (llama.cpp),
           // or reasoning (other openai compatible endpoints)
@@ -668,7 +681,9 @@ function buildParams(
   compat: ResolvedOpenAICompletionsCompat = getCompat(model),
   cacheRetention: CacheRetention = resolveCacheRetention(options?.cacheRetention),
 ) {
-  const cacheControl = getCompatCacheControl(compat, cacheRetention);
+  const cacheControl = getCompatCacheControl(compat, cacheRetention, {
+    hasExplicitCacheConfig: options?.cacheRetention !== undefined,
+  });
   // Transient runtime-context carrier indexes skip cache anchoring so the breakpoint
   // stays on the last stable user turn; conversion-to-policy must not splice messages.
   const cacheOptOutIndexes = new Set<number>();
@@ -688,7 +703,10 @@ function buildParams(
     prompt_cache_retention?: "24h";
     tool_stream?: boolean;
     enable_thinking?: boolean;
-    chat_template_kwargs?: { enable_thinking: boolean; preserve_thinking: boolean };
+    chat_template_kwargs?: {
+      enable_thinking: boolean;
+      preserve_thinking: boolean;
+    };
     thinking?: { type: string };
     provider?: unknown;
     providerOptions?: unknown;
@@ -777,20 +795,26 @@ function buildParams(
       preserve_thinking: true,
     };
   } else if (compat.thinkingFormat === "deepseek" && model.reasoning) {
-    params.thinking = { type: options?.reasoningEffort ? "enabled" : "disabled" };
+    params.thinking = {
+      type: options?.reasoningEffort ? "enabled" : "disabled",
+    };
     if (options?.reasoningEffort && compat.supportsReasoningEffort) {
       params.reasoning_effort =
         model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort;
     }
   } else if (compat.thinkingFormat === "openrouter" && model.reasoning) {
     // OpenRouter normalizes reasoning across providers via a nested reasoning object.
-    const openRouterParams = params as typeof params & { reasoning?: { effort?: string } };
+    const openRouterParams = params as typeof params & {
+      reasoning?: { effort?: string };
+    };
     if (options?.reasoningEffort) {
       openRouterParams.reasoning = {
         effort: model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort,
       };
     } else if (model.thinkingLevelMap?.off !== null) {
-      openRouterParams.reasoning = { effort: model.thinkingLevelMap?.off ?? "none" };
+      openRouterParams.reasoning = {
+        effort: model.thinkingLevelMap?.off ?? "none",
+      };
     }
   } else if (compat.thinkingFormat === "together" && model.reasoning) {
     const togetherParams = params as Omit<typeof params, "reasoning_effort"> & {
@@ -852,8 +876,12 @@ function clampOpenAICompletionsMaxTokens(
 function getCompatCacheControl(
   compat: ResolvedOpenAICompletionsCompat,
   cacheRetention: CacheRetention,
+  options: { hasExplicitCacheConfig: boolean },
 ): OpenAICompatCacheControl | undefined {
   if (compat.cacheControlFormat !== "anthropic" || cacheRetention === "none") {
+    return undefined;
+  }
+  if (compat.requiresExplicitCacheConfigForCacheControl && !options.hasExplicitCacheConfig) {
     return undefined;
   }
 
@@ -1167,7 +1195,9 @@ export function convertMessages(
           .filter(Boolean);
         if (reasoningDetails.length > 0) {
           (
-            assistantMsg as typeof assistantMsg & { reasoning_details?: unknown }
+            assistantMsg as typeof assistantMsg & {
+              reasoning_details?: unknown;
+            }
           ).reasoning_details = reasoningDetails;
         }
       }
@@ -1192,7 +1222,10 @@ export function convertMessages(
       }
       params.push(assistantMsg);
     } else if (msg.role === "toolResult") {
-      const imageBlocks: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+      const imageBlocks: Array<{
+        type: "image_url";
+        image_url: { url: string };
+      }> = [];
       let j = i;
 
       for (; j < transformedMessages.length && transformedMessages[j].role === "toolResult"; j++) {
@@ -1294,7 +1327,10 @@ function parseChunkUsage(
     prompt_tokens?: number;
     completion_tokens?: number;
     prompt_cache_hit_tokens?: number;
-    prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+    prompt_tokens_details?: {
+      cached_tokens?: number;
+      cache_write_tokens?: number;
+    };
     cost?: unknown;
   },
   model: Model<"openai-completions">,
@@ -1370,8 +1406,11 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
   const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
   const isDeepSeek = provider === "deepseek" || baseUrl.includes("deepseek.com");
   const isXiaomi = provider === "xiaomi" || baseUrl.includes("xiaomimimo.com");
-  const cacheControlFormat =
-    provider === "openrouter" && model.id.startsWith("anthropic/") ? "anthropic" : undefined;
+  const isLiteLLM = provider === "litellm";
+  const usesAnthropicCacheControl =
+    (provider === "openrouter" && model.id.startsWith("anthropic/")) ||
+    (isLiteLLM && isLiteLLMAnthropicModel(model.id));
+  const cacheControlFormat = usesAnthropicCacheControl ? "anthropic" : undefined;
 
   return {
     supportsStore: !isNonStandard,
@@ -1400,6 +1439,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
     zaiToolStream: false,
     supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway,
     cacheControlFormat,
+    requiresExplicitCacheConfigForCacheControl: isLiteLLM,
     sendSessionAffinityHeaders: false,
     supportsPromptCacheKey: false,
     supportsLongCacheRetention: !(isTogether || isCloudflareWorkersAI || isCloudflareAiGateway),
@@ -1437,6 +1477,7 @@ function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletion
     zaiToolStream: model.compat.zaiToolStream ?? detected.zaiToolStream,
     supportsStrictMode: model.compat.supportsStrictMode ?? detected.supportsStrictMode,
     cacheControlFormat: model.compat.cacheControlFormat ?? detected.cacheControlFormat,
+    requiresExplicitCacheConfigForCacheControl: detected.requiresExplicitCacheConfigForCacheControl,
     sendSessionAffinityHeaders:
       model.compat.sendSessionAffinityHeaders ?? detected.sendSessionAffinityHeaders,
     supportsPromptCacheKey: model.compat.supportsPromptCacheKey ?? detected.supportsPromptCacheKey,

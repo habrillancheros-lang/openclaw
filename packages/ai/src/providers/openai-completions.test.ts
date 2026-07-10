@@ -33,7 +33,11 @@ const mockChunksRef: {
   chunks: OpenAICompatibleChatCompletionChunk[];
   stream?: AsyncIterable<OpenAICompatibleChatCompletionChunk>;
 } = { chunks: [] };
-const mockOpenAIOptionsRef: { options: unknown[]; payloads: unknown[]; requests: unknown[] } = {
+const mockOpenAIOptionsRef: {
+  options: unknown[];
+  payloads: unknown[];
+  requests: unknown[];
+} = {
   options: [],
   payloads: [],
   requests: [],
@@ -167,7 +171,14 @@ function makeToolCallChunk(
       {
         index: 0,
         delta: {
-          tool_calls: [{ index: 0, id, function: { name, arguments: args }, type: "function" }],
+          tool_calls: [
+            {
+              index: 0,
+              id,
+              function: { name, arguments: args },
+              type: "function",
+            },
+          ],
         },
         finish_reason: finishReason as ChatCompletionChunk.Choice["finish_reason"],
       },
@@ -530,10 +541,23 @@ describe("OpenAI-compatible completions params", () => {
               cacheRead: 0,
               cacheWrite: 0,
               totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
             },
             stopReason: "toolUse",
-            content: [{ type: "toolCall", id: "call_plan", name: "update_plan", arguments: {} }],
+            content: [
+              {
+                type: "toolCall",
+                id: "call_plan",
+                name: "update_plan",
+                arguments: {},
+              },
+            ],
             timestamp: 1,
           },
           {
@@ -584,10 +608,23 @@ describe("OpenAI-compatible completions params", () => {
               cacheRead: 0,
               cacheWrite: 0,
               totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
             },
             stopReason: "toolUse",
-            content: [{ type: "toolCall", id: "call_shot", name: "screenshot", arguments: {} }],
+            content: [
+              {
+                type: "toolCall",
+                id: "call_shot",
+                name: "screenshot",
+                arguments: {},
+              },
+            ],
             timestamp: 1,
           },
           {
@@ -779,7 +816,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: "Stable prefix\nDynamic suffix",
@@ -811,7 +851,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     expect(messages[0]).toEqual({
       role: "system",
       content: [
@@ -861,7 +904,10 @@ describe("OpenAI-compatible completions params", () => {
     const result = await stream.result();
 
     expect(result.stopReason).toBe("error");
-    const messages = capturedMessages as Array<{ role: string; content: unknown }>;
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
     const stableMsg = messages.find((m) => JSON.stringify(m.content).includes("stable question"));
     const carrierMsg = messages.find((m) =>
       JSON.stringify(m.content).includes("volatile current-turn metadata"),
@@ -869,6 +915,169 @@ describe("OpenAI-compatible completions params", () => {
     // The stable user turn carries the cache breakpoint; the trailing carrier does not.
     expect(JSON.stringify(stableMsg)).toContain("cache_control");
     expect(JSON.stringify(carrierMsg)).not.toContain("cache_control");
+  });
+
+  it("applies Anthropic cache control for explicit LiteLLM Claude cacheRetention", async () => {
+    let capturedMessages: unknown;
+    const stream = streamOpenAICompletions(
+      {
+        ...createModel(32_000),
+        id: "claude-sonnet-4-6",
+        provider: "litellm",
+        baseUrl: "https://litellm.example.com/v1",
+      },
+      {
+        systemPrompt: `Stable prefix${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic suffix`,
+        messages: [{ role: "user", content: "hi", timestamp: 1 }],
+      },
+      {
+        apiKey: "sk-test",
+        cacheRetention: "short",
+        onPayload(payload) {
+          capturedMessages = (payload as { messages?: unknown }).messages;
+          throw new Error("stop before network");
+        },
+      },
+    );
+
+    const result = await stream.result();
+
+    expect(result.stopReason).toBe("error");
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
+    expect(messages[0]).toEqual({
+      role: "system",
+      content: [
+        {
+          type: "text",
+          text: "Stable prefix",
+          cache_control: { type: "ephemeral" },
+        },
+        {
+          type: "text",
+          text: "Dynamic suffix",
+        },
+      ],
+    });
+  });
+
+  it("adds long-retention ttl for explicit LiteLLM Claude cacheRetention", async () => {
+    let capturedMessages: unknown;
+    const stream = streamOpenAICompletions(
+      {
+        ...createModel(32_000),
+        id: "anthropic/claude-opus-4-6",
+        provider: "litellm",
+        baseUrl: "https://litellm.example.com/v1",
+      },
+      {
+        systemPrompt: `Stable prefix${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic suffix`,
+        messages: [{ role: "user", content: "hi", timestamp: 1 }],
+      },
+      {
+        apiKey: "sk-test",
+        cacheRetention: "long",
+        onPayload(payload) {
+          capturedMessages = (payload as { messages?: unknown }).messages;
+          throw new Error("stop before network");
+        },
+      },
+    );
+
+    const result = await stream.result();
+
+    expect(result.stopReason).toBe("error");
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
+    expect(messages[0]).toEqual({
+      role: "system",
+      content: [
+        {
+          type: "text",
+          text: "Stable prefix",
+          cache_control: { type: "ephemeral", ttl: "1h" },
+        },
+        {
+          type: "text",
+          text: "Dynamic suffix",
+        },
+      ],
+    });
+  });
+
+  it("does not inject LiteLLM Claude cache control without explicit cacheRetention", async () => {
+    let capturedMessages: unknown;
+    const stream = streamOpenAICompletions(
+      {
+        ...createModel(32_000),
+        id: "claude-sonnet-4-6",
+        provider: "litellm",
+        baseUrl: "https://litellm.example.com/v1",
+      },
+      {
+        systemPrompt: `Stable prefix${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic suffix`,
+        messages: [{ role: "user", content: "hi", timestamp: 1 }],
+      },
+      {
+        apiKey: "sk-test",
+        onPayload(payload) {
+          capturedMessages = (payload as { messages?: unknown }).messages;
+          throw new Error("stop before network");
+        },
+      },
+    );
+
+    const result = await stream.result();
+
+    expect(result.stopReason).toBe("error");
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
+    expect(messages[0]).toEqual({
+      role: "system",
+      content: "Stable prefix\nDynamic suffix",
+    });
+  });
+
+  it("does not inject Anthropic cache control for non-Claude LiteLLM models", async () => {
+    let capturedMessages: unknown;
+    const stream = streamOpenAICompletions(
+      {
+        ...createModel(32_000),
+        id: "gpt-5.5",
+        provider: "litellm",
+        baseUrl: "https://litellm.example.com/v1",
+      },
+      {
+        systemPrompt: `Stable prefix${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic suffix`,
+        messages: [{ role: "user", content: "hi", timestamp: 1 }],
+      },
+      {
+        apiKey: "sk-test",
+        cacheRetention: "short",
+        onPayload(payload) {
+          capturedMessages = (payload as { messages?: unknown }).messages;
+          throw new Error("stop before network");
+        },
+      },
+    );
+
+    const result = await stream.result();
+
+    expect(result.stopReason).toBe("error");
+    const messages = capturedMessages as Array<{
+      role: string;
+      content: unknown;
+    }>;
+    expect(messages[0]).toEqual({
+      role: "system",
+      content: "Stable prefix\nDynamic suffix",
+    });
   });
 
   it("adds reasoning_content replay fields for Xiaomi MiMo assistant tool history", async () => {
@@ -900,7 +1109,13 @@ describe("OpenAI-compatible completions params", () => {
               cacheRead: 0,
               cacheWrite: 0,
               totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
             },
             stopReason: "toolUse",
             content: [
@@ -1264,7 +1479,10 @@ describe("openai-completions stop-reason tool-call guard", () => {
       thinking: "Let me think. Still thinking.",
       thinkingSignature: "reasoning_content",
     });
-    expect(result.content).toContainEqual({ type: "text", text: "The answer is 42." });
+    expect(result.content).toContainEqual({
+      type: "text",
+      text: "The answer is 42.",
+    });
   });
 
   it("seals the native reasoning block before a following tool call", async () => {
@@ -1450,7 +1668,11 @@ describe("openai-completions stop-reason tool-call guard", () => {
     const result = await stream.result();
 
     expect(result.content[0]).toEqual({ type: "text", text: "Use <" });
-    expect(result.content[1]).toMatchObject({ type: "toolCall", id: "call_1", name: "bash" });
+    expect(result.content[1]).toMatchObject({
+      type: "toolCall",
+      id: "call_1",
+      name: "bash",
+    });
   });
 
   it("strips toolCall blocks when finish_reason is length but tool_calls were accumulated", async () => {
@@ -1490,7 +1712,12 @@ describe("openai-completions stop-reason tool-call guard", () => {
             role: "toolResult",
             toolCallId: "call_1",
             toolName: "session_status",
-            content: [{ type: "json", payload: { sessionKey: "current", status: "ok" } }],
+            content: [
+              {
+                type: "json",
+                payload: { sessionKey: "current", status: "ok" },
+              },
+            ],
             isError: false,
             timestamp: 0,
           },
